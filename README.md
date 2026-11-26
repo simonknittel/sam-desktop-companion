@@ -38,7 +38,24 @@ The local stack of SAM runs in WSL2. The Windows program reaches it on `localhos
 | `SAM_DEFAULT_BASE_URL` | The build | The SAM address of the program. The build sets it. The value is not in the repository. |
 | `SAM_BASE_URL` | The start | Replaces the SAM address, for example `http://localhost:3000` for the local stack. |
 
-Without both variables, the login gives an error. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
+Without both variables, the program does not start. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
+
+## Command line of the program
+
+| Argument | Content |
+| - | - |
+| `--autostart` | The start with the operating system: the program opens no window and stays in the tray. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
+| `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entry in the autostart has it for an address that is not the address of the build, because the run key of Windows cannot set an environment variable. |
+
+## Run in the background
+
+- Closing the window keeps the program in the tray. The menu of the tray icon opens the window, starts or stops the runtime, and quits the program. A click on the icon opens the window.
+- Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
+- The option "Mit dem System starten" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
+
+## Fonts
+
+The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
 
 Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy and the diagnostics log of the last 7 days.
 
