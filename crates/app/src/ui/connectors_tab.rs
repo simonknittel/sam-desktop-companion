@@ -73,9 +73,11 @@ impl MainWindow {
         // itself: the owner who does the next step is in the middle of it.
         let is_needed = needs_owner(&snapshot);
         if is_needed && !self.did_game_logs_need_owner {
-            self.open_parts.game_logs = true;
+            self.open_parts.insert(Part::GameLogs);
             // Without a type that is on, the list is the next step
-            self.open_parts.types |= !has_type_on(&snapshot);
+            if !has_type_on(&snapshot) {
+                self.open_parts.insert(Part::Types);
+            }
         }
         self.did_game_logs_need_owner = is_needed;
 

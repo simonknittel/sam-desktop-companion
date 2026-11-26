@@ -9,7 +9,7 @@ mod message_window;
 mod older_entries_part;
 mod runtime_tab;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use gpui_kit::base::{Tab, Tabs, h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -51,18 +51,7 @@ impl MainTab {
     }
 }
 
-/// The parts that the owner opened. The parts of the next steps open by
-/// themselves, like in the sharing popover.
-#[derive(Clone, Copy, Debug, Default)]
-struct OpenParts {
-    game_logs: bool,
-    guide: bool,
-    types: bool,
-    older_entries: bool,
-    grpc: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
     GameLogs,
     Guide,
@@ -74,7 +63,9 @@ enum Part {
 pub struct MainWindow {
     companion: Entity<Companion>,
     tab: MainTab,
-    open_parts: OpenParts,
+    /// The parts that the owner opened. The parts of the next steps open by
+    /// themselves, like in the sharing popover.
+    open_parts: HashSet<Part>,
     /// The connector needed the owner at the last render
     did_game_logs_need_owner: bool,
     first_day_input: Entity<InputState>,
@@ -117,7 +108,7 @@ impl MainWindow {
         Self {
             companion,
             tab: MainTab::Runtime,
-            open_parts: OpenParts::default(),
+            open_parts: HashSet::new(),
             did_game_logs_need_owner: false,
             first_day_input,
             last_day_input,
@@ -129,24 +120,7 @@ impl MainWindow {
     }
 
     fn is_open(&self, part: Part) -> bool {
-        match part {
-            Part::GameLogs => self.open_parts.game_logs,
-            Part::Guide => self.open_parts.guide,
-            Part::Types => self.open_parts.types,
-            Part::OlderEntries => self.open_parts.older_entries,
-            Part::Grpc => self.open_parts.grpc,
-        }
-    }
-
-    fn set_open(&mut self, part: Part, is_open: bool) {
-        let open = match part {
-            Part::GameLogs => &mut self.open_parts.game_logs,
-            Part::Guide => &mut self.open_parts.guide,
-            Part::Types => &mut self.open_parts.types,
-            Part::OlderEntries => &mut self.open_parts.older_entries,
-            Part::Grpc => &mut self.open_parts.grpc,
-        };
-        *open = is_open;
+        self.open_parts.contains(&part)
     }
 
     fn toggle_listener(
@@ -155,8 +129,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |view, _, _, cx| {
-            let is_open = view.is_open(part);
-            view.set_open(part, !is_open);
+            if !view.open_parts.remove(&part) {
+                view.open_parts.insert(part);
+            }
             cx.notify();
         })
     }
