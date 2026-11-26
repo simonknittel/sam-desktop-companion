@@ -17,11 +17,11 @@ Then run: cargo update --package <crate>@<version> --precise <older version>
 import argparse
 import datetime
 import json
+import subprocess
 import sys
 import time
 import tomllib
 import urllib.parse
-import urllib.request
 
 USER_AGENT = "sam-desktop-companion-dependency-age-check"
 
@@ -49,12 +49,27 @@ def read_registry_packages(path):
 
 
 def get_json(path):
+    """curl and not urllib: urllib tries each IPv6 address until its timeout
+    before it tries IPv4, thus a broken IPv6 route (for example in WSL2) makes
+    each request take minutes. curl tries IPv4 shortly after IPv6."""
     time.sleep(SECONDS_BETWEEN_REQUESTS)
-    request = urllib.request.Request(
-        f"https://crates.io/api/v1/{path}", headers={"User-Agent": USER_AGENT}
+    result = subprocess.run(
+        [
+            "curl",
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--max-time",
+            str(REQUEST_TIMEOUT_SECONDS),
+            "--user-agent",
+            USER_AGENT,
+            f"https://crates.io/api/v1/{path}",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
     )
-    with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
-        return json.load(response)
+    return json.loads(result.stdout)
 
 
 def parse_time(value):
@@ -75,9 +90,14 @@ def find_recently_updated_crates(names, cutoff):
     return recently_updated
 
 
+def get_version_core(version):
+    """Without the build metadata, which can contain a dash: 1.2.3+spec-1.1.0 -> 1.2.3"""
+    return version.split("+")[0]
+
+
 def get_compatible_prefix(version):
     """The part of a version that Cargo keeps for a caret requirement: 1.2.3 -> 1, 0.2.3 -> 0.2"""
-    parts = version.split("-")[0].split(".")
+    parts = get_version_core(version).split("-")[0].split(".")
     return parts[0] if parts[0] != "0" else ".".join(parts[:2])
 
 
@@ -88,7 +108,7 @@ def find_old_enough_version(name, version, cutoff):
     )["versions"]
     prefix = get_compatible_prefix(version)
     for entry in versions:
-        is_stable = "-" not in entry["num"]
+        is_stable = "-" not in get_version_core(entry["num"])
         if (
             is_stable
             and not entry["yanked"]
@@ -119,11 +139,17 @@ def main():
         return 0
 
     recently_updated = find_recently_updated_crates({name for name, _ in packages}, cutoff)
+    candidates = sorted(
+        (name, version) for name, version in packages if name in recently_updated
+    )
+    print(
+        f"{len(candidates)} of {len(packages)} versions belong to a crate with a new version.",
+        file=sys.stderr,
+    )
 
     young = []
-    for name, version in sorted(packages):
-        if name not in recently_updated:
-            continue
+    for index, (name, version) in enumerate(candidates, start=1):
+        print(f"Checking {index} of {len(candidates)}: {name} {version}", file=sys.stderr)
         crate_version = get_json(f"crates/{urllib.parse.quote(name)}/{urllib.parse.quote(version)}")
         created_at = parse_time(crate_version["version"]["created_at"])
         if created_at > cutoff:
