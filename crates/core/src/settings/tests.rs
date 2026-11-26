@@ -90,6 +90,8 @@ fn keeps_the_runtime_id_of_the_first_start() {
 
     let mut settings = first_start.settings.clone();
     settings.log_folder = Some(PathBuf::from("Game folder"));
+    settings.is_runtime_started = true;
+    settings.starts_with_system = true;
     file.save(&settings).unwrap();
 
     let second_start = file.load();

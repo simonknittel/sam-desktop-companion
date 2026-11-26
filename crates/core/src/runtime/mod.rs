@@ -17,10 +17,11 @@
 //!   waits until the runtime wrote its last values.
 //!
 //! The program keeps the log folder and the running state in its own
-//! settings: it gives the folder in [`RuntimeConfiguration::log_folder`], and
-//! after a quit it sends `RuntimeCommand::Start` at the next start of the
-//! program when the snapshot showed a running runtime at the quit. The
-//! snapshot tells a new folder after `RuntimeCommand::SelectLogFolder`.
+//! settings (`Settings::log_folder` and `Settings::is_runtime_started`): it
+//! gives the folder in [`RuntimeConfiguration::log_folder`], and sends
+//! `RuntimeCommand::Start` after the spawn when the owner started the runtime
+//! and did not stop it. The snapshot tells a new folder after
+//! `RuntimeCommand::SelectLogFolder`.
 
 mod commands;
 mod entry_store;

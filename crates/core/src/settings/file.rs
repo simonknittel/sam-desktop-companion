@@ -25,14 +25,21 @@ pub struct Settings {
     pub runtime_id: RuntimeId,
     /// The folder of `Game.log` that the owner selected
     pub log_folder: Option<PathBuf>,
+    /// The owner started the runtime and did not stop it. The next start of
+    /// the program starts the runtime again.
+    pub is_runtime_started: bool,
+    /// The program has an entry in the autostart of the user
+    pub starts_with_system: bool,
 }
 
 impl Settings {
-    /// A new runtime id and no log folder
+    /// A new runtime id, no log folder, and the options off
     fn new() -> Self {
         Self {
             runtime_id: RuntimeId::generate(),
             log_folder: None,
+            is_runtime_started: false,
+            starts_with_system: false,
         }
     }
 }
@@ -66,6 +73,10 @@ struct StoredSettings {
     runtime_id: String,
     #[serde(default)]
     log_folder: Option<PathBuf>,
+    #[serde(default)]
+    is_runtime_started: bool,
+    #[serde(default)]
+    starts_with_system: bool,
 }
 
 #[derive(Debug)]
@@ -107,6 +118,8 @@ impl SettingsFile {
             version: SETTINGS_VERSION,
             runtime_id: settings.runtime_id.as_str().to_owned(),
             log_folder: settings.log_folder.clone(),
+            is_runtime_started: settings.is_runtime_started,
+            starts_with_system: settings.starts_with_system,
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
@@ -138,6 +151,8 @@ impl SettingsFile {
         Ok(Some(Settings {
             runtime_id,
             log_folder: stored.log_folder,
+            is_runtime_started: stored.is_runtime_started,
+            starts_with_system: stored.starts_with_system,
         }))
     }
 }
