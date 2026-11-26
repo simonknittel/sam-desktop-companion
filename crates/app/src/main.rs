@@ -3,15 +3,22 @@
 
 mod arguments;
 mod autostart;
+mod command_line;
 mod companion;
+#[cfg(target_os = "linux")]
+mod files;
+mod handover;
 mod older_entries;
 mod texts;
 mod theme;
 mod tokio_bridge;
 mod tray;
 mod ui;
+mod url_scheme;
 
-use companion_core::protocol::RuntimeVersion;
+use std::path::Path;
+
+use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
 use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
     SingleCopyLockError, start_diagnostics_log,
@@ -26,6 +33,7 @@ use crate::companion::{Companion, GlobalCompanion, ProgramStart};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{OpenMainWindow, QuitProgram, ToggleRuntime};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::url_scheme::OpenUrl;
 
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
@@ -37,7 +45,8 @@ pub const APP_ID: &str = "sam-desktop-companion";
 enum StartProblem {
     NoAddress(SamAddressError),
     NoSettingsFolder,
-    AlreadyRunning,
+    /// A different copy holds the lock of the settings folder
+    AlreadyRunning(SettingsFolder),
     NotStarted,
 }
 
@@ -55,7 +64,7 @@ impl StartProblem {
             Self::NoSettingsFolder => {
                 "Der Ordner für die Einstellungen konnte nicht angelegt werden.".to_owned()
             }
-            Self::AlreadyRunning => format!(
+            Self::AlreadyRunning(_) => format!(
                 "Der {PROGRAM_NAME} läuft schon. Öffne ihn über sein Symbol im Infobereich der Taskleiste."
             ),
             Self::NotStarted => {
@@ -74,7 +83,28 @@ struct PreparedProgram {
     diagnostics_log: Option<DiagnosticsLog>,
 }
 
-fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
+/// The URL that the operating system gave the program
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UrlArgument {
+    None,
+    /// The open URL: the window opens, nothing else happens
+    OpenUrl,
+    /// A different URL or text, for example of a website that changed the
+    /// link. The program does not write it into the log.
+    Ignored,
+}
+
+impl UrlArgument {
+    fn new(argument: Option<&str>, open_url: Option<&OpenUrl>) -> Self {
+        match (argument, open_url) {
+            (None, _) => Self::None,
+            (Some(argument), Some(open_url)) if open_url.is_open_url(argument) => Self::OpenUrl,
+            (Some(_), _) => Self::Ignored,
+        }
+    }
+}
+
+fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, StartProblem> {
     let address = match &arguments.base_url {
         Some(base_url) => SamAddress::parse(base_url),
         None => SamAddress::from_environment(),
@@ -82,12 +112,13 @@ fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
     .map_err(StartProblem::NoAddress)?;
     let settings_folder =
         SettingsFolder::open(&address).map_err(|_| StartProblem::NoSettingsFolder)?;
-    let lock = settings_folder
-        .lock_single_copy()
-        .map_err(|error| match error {
-            SingleCopyLockError::AlreadyRunning => StartProblem::AlreadyRunning,
-            SingleCopyLockError::NotUsable(_) => StartProblem::NotStarted,
-        })?;
+    let lock = match settings_folder.lock_single_copy() {
+        Ok(lock) => lock,
+        Err(SingleCopyLockError::AlreadyRunning) => {
+            return Err(StartProblem::AlreadyRunning(settings_folder));
+        }
+        Err(SingleCopyLockError::NotUsable(_)) => return Err(StartProblem::NotStarted),
+    };
 
     let diagnostics_log = match start_diagnostics_log(&settings_folder) {
         Ok(log) => Some(log),
@@ -101,6 +132,13 @@ fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
         is_autostart = arguments.is_autostart,
         "the program started"
     );
+    match url {
+        UrlArgument::None => {}
+        UrlArgument::OpenUrl => tracing::info!("the open URL started the program"),
+        UrlArgument::Ignored => {
+            tracing::info!("the program ignored an argument that is not the open URL");
+        }
+    }
 
     let settings_file = SettingsFile::new(&settings_folder);
     let loaded = settings_file.load();
@@ -205,13 +243,51 @@ fn register_actions(cx: &mut App) {
     cx.on_action(|_: &QuitProgram, cx| quit_program(cx));
 }
 
+/// The running copy opens its window for a second start
+fn start_handover(settings_folder: &Path, cx: &mut App) {
+    let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let listening = {
+        let _runtime_context = tokio_bridge::handle(cx).enter();
+        handover::listen(settings_folder, requests)
+    };
+    match listening {
+        Ok(accept_loop) => tokio_bridge::spawn_detached(cx, accept_loop),
+        Err(error) => {
+            tracing::warn!(%error, "the hand-over of a second start is not available");
+            return;
+        }
+    }
+    cx.spawn(async move |cx| {
+        while received.recv().await.is_some() {
+            cx.update(open_main_window);
+        }
+    })
+    .detach();
+}
+
+/// Again at each start: a portable program can move
+fn register_url_scheme(open_url: OpenUrl, address: SamAddress, cx: &mut App) {
+    let registration = cx.background_spawn(async move { open_url.register(&address) });
+    cx.spawn(async move |_| {
+        if let Err(error) = registration.await {
+            tracing::warn!(%error, "the URL scheme was not registered");
+        }
+    })
+    .detach();
+}
+
 fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
-    is_autostart: bool,
+    opens_window: bool,
+    open_url: Option<OpenUrl>,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
+    start_handover(program.settings_folder.path(), cx);
+    if let Some(open_url) = open_url {
+        register_url_scheme(open_url, program.address.clone(), cx);
+    }
     let companion = cx.new(|cx| Companion::new(program, cx));
     cx.set_global(GlobalCompanion(companion.clone()));
     register_actions(cx);
@@ -237,7 +313,7 @@ fn run_program(
     })
     .detach();
 
-    if !is_autostart || !has_tray {
+    if opens_window || !has_tray {
         open_main_window(cx);
     } else {
         open_main_window_without_tray_host(cx);
@@ -262,9 +338,28 @@ fn open_main_window_without_tray_host(cx: &mut App) {
 #[cfg(not(target_os = "linux"))]
 fn open_main_window_without_tray_host(_cx: &mut App) {}
 
+/// Asks the running copy to show its window. False when it did not confirm.
+fn hand_over(settings_folder: &SettingsFolder) -> bool {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    match runtime {
+        Ok(runtime) => runtime
+            .block_on(handover::request_open_window(settings_folder.path()))
+            .is_ok(),
+        Err(_) => false,
+    }
+}
+
 fn main() {
     let arguments = Arguments::parse(std::env::args_os());
-    let prepared = prepare(&arguments);
+    let open_url = SharedDefinitions::load()
+        .ok()
+        .as_ref()
+        .and_then(OpenUrl::new);
+    let url = UrlArgument::new(arguments.url.as_deref(), open_url.as_ref());
+    let opens_window = !arguments.is_autostart || url == UrlArgument::OpenUrl;
+    let prepared = prepare(&arguments, url);
 
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -278,11 +373,10 @@ fn main() {
             diagnostics_log,
         }) => {
             let tokio_handle = tokio.handle();
-            let is_autostart = arguments.is_autostart;
             application.run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
-                run_program(start, tokio_handle, is_autostart, cx);
+                run_program(start, tokio_handle, opens_window, open_url, cx);
             });
             tracing::info!("the program ended");
             tokio.shut_down();
@@ -290,6 +384,9 @@ fn main() {
             drop(lock);
             drop(diagnostics_log);
         }
+        // A start with the operating system while the program runs already
+        Err(StartProblem::AlreadyRunning(_)) if !opens_window => {}
+        Err(StartProblem::AlreadyRunning(settings_folder)) if hand_over(&settings_folder) => {}
         Err(problem) => {
             let text = problem.text();
             application.run(move |cx| {

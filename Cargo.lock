@@ -5818,8 +5818,10 @@ dependencies = [
  "gpui-kit",
  "gpui-tray",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
+ "url",
  "windows-registry 0.6.1",
  "zbus 6.3.0",
 ]
