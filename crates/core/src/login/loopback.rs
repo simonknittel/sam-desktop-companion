@@ -26,9 +26,10 @@ const CALLBACK_PATH: &str = "/callback";
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// For one connection of the browser, with the wait for the exchange of the
-/// code (at most the request timeout of the HTTP client)
-const CONNECTION_TIMEOUT: Duration = Duration::from_secs(30);
+/// For one connection of the browser: the read of the request, then the wait
+/// for the exchange of the code and the save of the refresh token (the
+/// timeouts of the HTTP client and of the credential store)
+const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The browser also sends the cookies of `127.0.0.1` of other programs
 const MAXIMUM_REQUEST_BYTES: usize = 64 * 1024;
