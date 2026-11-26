@@ -160,4 +160,11 @@ impl LogFileRules {
             .find(entry_type)
             .map(|pattern| pattern.oldest_type.as_str())
     }
+
+    /// Each type with its oldest type, in the order of the definitions
+    pub fn entry_types(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.patterns
+            .iter()
+            .map(|pattern| (pattern.entry_type.as_str(), pattern.oldest_type.as_str()))
+    }
 }

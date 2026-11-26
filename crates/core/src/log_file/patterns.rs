@@ -203,6 +203,10 @@ impl LogEntryPatterns {
         self.patterns.get(index)
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = &LogEntryPattern> {
+        self.patterns.iter()
+    }
+
     pub fn find(&self, entry_type: &str) -> Option<&LogEntryPattern> {
         self.patterns
             .iter()
