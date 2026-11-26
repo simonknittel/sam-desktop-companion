@@ -1,0 +1,622 @@
+//! The parts of the login without a browser: PKCE, the redirect, and the
+//! tokens against a fake SAM
+
+use std::collections::VecDeque;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex as BlockingMutex, MutexGuard};
+use std::time::Duration;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header::AUTHORIZATION;
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use serde_json::json;
+use tokio::net::TcpListener;
+
+use super::loopback::LoopbackListener;
+use super::pkce::{AuthorizationSecrets, create_code_challenge};
+use super::redirect::{AuthorizationError, RedirectCheck, check_redirect};
+use super::*;
+use crate::channel::{ConnectionTokenError, ConnectionTokenSource};
+use crate::protocol::RuntimeId;
+use crate::settings::SamAddress;
+
+const STATE: &str = "state-of-this-login-with-43-characters-0000";
+const ISSUER: &str = "https://sam.example.com";
+const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
+const FIRST_CITIZEN_ID: &str = "citizen-1";
+const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn check(query: &str) -> RedirectCheck {
+    check_redirect(query, STATE, ISSUER)
+}
+
+fn finished_with(error: AuthorizationError) -> RedirectCheck {
+    RedirectCheck::Finished(Err(error))
+}
+
+#[test]
+fn makes_the_code_challenge_of_rfc_7636() {
+    // Appendix B of RFC 7636
+    assert_eq!(
+        create_code_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+
+    let secrets = AuthorizationSecrets::create().unwrap();
+    let other_secrets = AuthorizationSecrets::create().unwrap();
+    for value in [&secrets.code_verifier, &secrets.state] {
+        assert_eq!(value.len(), 43);
+        assert!(
+            value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        );
+    }
+    assert_eq!(
+        secrets.code_challenge,
+        create_code_challenge(&secrets.code_verifier)
+    );
+    assert_ne!(secrets.code_verifier, secrets.state);
+    assert_ne!(secrets.code_verifier, other_secrets.code_verifier);
+}
+
+#[test]
+fn accepts_only_the_redirect_of_this_login() {
+    let iss = "iss=https%3A%2F%2Fsam.example.com";
+    let RedirectCheck::Finished(Ok(code)) = check(&format!("code=the-code&state={STATE}&{iss}"))
+    else {
+        panic!("expected a code");
+    };
+    assert_eq!(code.as_str(), "the-code");
+
+    for not_for_this_login in [
+        format!("code=the-code&{iss}"),
+        format!("code=the-code&state=a-different-state&{iss}"),
+        format!("code=the-code&state={STATE}&state={STATE}&{iss}"),
+        format!("code=the-code&code=other-code&state={STATE}&{iss}"),
+    ] {
+        assert_eq!(
+            check(&not_for_this_login),
+            RedirectCheck::NotForThisLogin,
+            "{not_for_this_login}"
+        );
+    }
+
+    assert_eq!(
+        check(&format!("code=the-code&state={STATE}")),
+        finished_with(AuthorizationError::IssuerNotValid)
+    );
+    assert_eq!(
+        check(&format!(
+            "code=the-code&state={STATE}&iss=https%3A%2F%2Fother.example.com"
+        )),
+        finished_with(AuthorizationError::IssuerNotValid)
+    );
+    assert_eq!(
+        check(&format!("error=access_denied&state={STATE}&{iss}")),
+        finished_with(AuthorizationError::AccessDenied)
+    );
+    assert_eq!(
+        check(&format!("error=invalid_scope&state={STATE}&{iss}")),
+        finished_with(AuthorizationError::Refused("invalid_scope".to_owned()))
+    );
+    assert_eq!(
+        check(&format!("error=%3Cscript%3E&state={STATE}&{iss}")),
+        finished_with(AuthorizationError::Refused("unknown".to_owned()))
+    );
+    assert_eq!(
+        check(&format!("state={STATE}&{iss}")),
+        finished_with(AuthorizationError::NoValidCode)
+    );
+}
+
+#[tokio::test]
+async fn answers_the_browser_after_the_exchange_of_the_code() {
+    let listener = LoopbackListener::bind().await.unwrap();
+    let redirect_uri = listener.redirect_uri().to_owned();
+    assert!(redirect_uri.starts_with("http://127.0.0.1:"));
+    assert!(redirect_uri.ends_with("/callback"));
+    let waiting = tokio::spawn(listener.wait_for_redirect(STATE.to_owned(), ISSUER.to_owned()));
+
+    let http = crate::http::HttpClient::default();
+    let browser = http.get().await.unwrap().clone();
+    let other_page = browser
+        .get(redirect_uri.replace("/callback", "/favicon.ico"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_page.status(), reqwest::StatusCode::NOT_FOUND);
+    let old_link = browser
+        .get(format!("{redirect_uri}?code=old&state=old&iss={ISSUER}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(old_link.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let redirect = tokio::spawn(
+        browser
+            .get(format!(
+                "{redirect_uri}?code=the-code&state={STATE}&iss={ISSUER}"
+            ))
+            .send(),
+    );
+    let (result, browser_answer) = tokio::time::timeout(WAIT_TIMEOUT, waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(result.unwrap().as_str(), "the-code");
+    browser_answer.send(true);
+
+    let page = redirect.await.unwrap().unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::OK);
+    assert!(
+        page.text()
+            .await
+            .unwrap()
+            .contains("Anmeldung abgeschlossen. Du kannst dieses Fenster schließen.")
+    );
+}
+
+/// The refresh token in memory
+#[derive(Default)]
+struct MemoryStore {
+    refresh_token: BlockingMutex<Option<String>>,
+}
+
+impl MemoryStore {
+    fn get(&self) -> Option<String> {
+        self.refresh_token.lock().unwrap().clone()
+    }
+}
+
+impl RefreshTokenStore for MemoryStore {
+    fn load(&self) -> Result<Option<String>, CredentialStoreError> {
+        Ok(self.get())
+    }
+
+    fn save(&self, refresh_token: &str) -> Result<(), CredentialStoreError> {
+        *self.refresh_token.lock().unwrap() = Some(refresh_token.to_owned());
+        Ok(())
+    }
+
+    fn remove(&self) -> Result<(), CredentialStoreError> {
+        *self.refresh_token.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+struct FakeSamState {
+    /// The only refresh token that SAM accepts. Each refresh replaces it.
+    refresh_token: String,
+    access_token: String,
+    token_number: u32,
+    /// The refresh tokens of the refresh requests, in their order
+    used_refresh_tokens: Vec<String>,
+    /// SAM refuses each refresh token, like after a sign-out in SAM
+    is_grant_revoked: bool,
+    refresh_delay: Duration,
+    /// The next answers of the connection token route. Then the route
+    /// accepts only the current access token.
+    route_answers: VecDeque<(StatusCode, String)>,
+    citizen_id: String,
+    relay_url: Option<String>,
+    revoked_tokens: Vec<String>,
+}
+
+/// The authorization server and the connection token route of SAM
+struct FakeSam {
+    address: SamAddress,
+    state: Arc<BlockingMutex<FakeSamState>>,
+}
+
+fn create_response(status: StatusCode, body: String) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = status;
+    response
+}
+
+fn get_field<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
+    form.iter()
+        .find(|(field, _)| field == name)
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_default()
+}
+
+fn refresh_tokens(state: &mut FakeSamState, form: &[(String, String)]) -> Response<Full<Bytes>> {
+    let refresh_token = get_field(form, "refresh_token").to_owned();
+    state.used_refresh_tokens.push(refresh_token.clone());
+    // The reuse of an old refresh token revokes the grant
+    if state.is_grant_revoked || refresh_token != state.refresh_token {
+        state.is_grant_revoked = true;
+        return create_response(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": "invalid_grant" }).to_string(),
+        );
+    }
+
+    state.token_number += 1;
+    state.refresh_token = format!("refresh-{}", state.token_number);
+    state.access_token = format!("access-{}", state.token_number);
+    create_response(
+        StatusCode::OK,
+        json!({
+            "access_token": state.access_token,
+            "token_type": "Bearer",
+            "expires_in": 3600,
+            "refresh_token": state.refresh_token,
+            "scope": "remote_control_program",
+        })
+        .to_string(),
+    )
+}
+
+fn answer_route(state: &mut FakeSamState, authorization: Option<&str>) -> Response<Full<Bytes>> {
+    if let Some((status, body)) = state.route_answers.pop_front() {
+        return create_response(status, body);
+    }
+    if authorization != Some(format!("Bearer {}", state.access_token).as_str()) {
+        return create_response(
+            StatusCode::UNAUTHORIZED,
+            json!({ "error": "invalid_token" }).to_string(),
+        );
+    }
+    create_response(
+        StatusCode::OK,
+        json!({
+            "token": "connection-token",
+            "expires_at": "2026-11-26T12:00:00.000Z",
+            "relay_url": state.relay_url,
+            "citizen_id": state.citizen_id,
+            "handle": "Test-Handle",
+        })
+        .to_string(),
+    )
+}
+
+async fn answer(
+    request: Request<Incoming>,
+    state: &BlockingMutex<FakeSamState>,
+    issuer: &str,
+) -> Response<Full<Bytes>> {
+    let method = request.method().clone();
+    let path = request.uri().path().to_owned();
+    let authorization = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+    let form: Vec<(String, String)> = url::form_urlencoded::parse(&body)
+        .map(|(name, value)| (name.into_owned(), value.into_owned()))
+        .collect();
+
+    match (method, path.as_str()) {
+        (Method::GET, "/.well-known/oauth-authorization-server") => create_response(
+            StatusCode::OK,
+            json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/app/oauth/authorize"),
+                "token_endpoint": format!("{issuer}/api/oauth/token"),
+                "revocation_endpoint": format!("{issuer}/api/oauth/revoke"),
+                "code_challenge_methods_supported": ["S256"],
+            })
+            .to_string(),
+        ),
+        (Method::GET, "/.well-known/oauth-protected-resource/api/remote-control-program") => {
+            create_response(
+                StatusCode::OK,
+                json!({
+                    "resource": format!("{issuer}/api/remote-control-program"),
+                    "authorization_servers": [issuer],
+                })
+                .to_string(),
+            )
+        }
+        (Method::POST, "/api/oauth/token") => {
+            let delay = state.lock().unwrap().refresh_delay;
+            tokio::time::sleep(delay).await;
+            assert_eq!(get_field(&form, "grant_type"), "refresh_token");
+            assert_eq!(
+                get_field(&form, "resource"),
+                format!("{issuer}/api/remote-control-program")
+            );
+            refresh_tokens(&mut state.lock().unwrap(), &form)
+        }
+        (Method::POST, "/api/oauth/revoke") => {
+            state
+                .lock()
+                .unwrap()
+                .revoked_tokens
+                .push(get_field(&form, "token").to_owned());
+            create_response(StatusCode::OK, String::new())
+        }
+        (Method::POST, "/api/remote-control-program/connection-token") => {
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                json!({ "runtime_id": RUNTIME_ID })
+            );
+            answer_route(&mut state.lock().unwrap(), authorization.as_deref())
+        }
+        _ => create_response(StatusCode::NOT_FOUND, String::new()),
+    }
+}
+
+impl FakeSam {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address =
+            SamAddress::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let state = Arc::new(BlockingMutex::new(FakeSamState {
+            refresh_token: "refresh-0".to_owned(),
+            access_token: String::new(),
+            token_number: 0,
+            used_refresh_tokens: Vec::new(),
+            is_grant_revoked: false,
+            refresh_delay: Duration::ZERO,
+            route_answers: VecDeque::new(),
+            citizen_id: FIRST_CITIZEN_ID.to_owned(),
+            relay_url: Some("ws://127.0.0.1:1/".to_owned()),
+            revoked_tokens: Vec::new(),
+        }));
+
+        let server_state = Arc::clone(&state);
+        let issuer = address.issuer().to_owned();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let state = Arc::clone(&server_state);
+                let issuer = issuer.clone();
+                tokio::spawn(async move {
+                    let service = service_fn(move |request| {
+                        let state = Arc::clone(&state);
+                        let issuer = issuer.clone();
+                        async move { Ok::<_, Infallible>(answer(request, &state, &issuer).await) }
+                    });
+                    let _ = http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+
+        Self { address, state }
+    }
+
+    fn state(&self) -> MutexGuard<'_, FakeSamState> {
+        self.state.lock().unwrap()
+    }
+
+    fn answer_route_with(&self, status: StatusCode, body: &str) {
+        self.state()
+            .route_answers
+            .push_back((status, body.to_owned()));
+    }
+
+    /// A sign-in with the refresh token `refresh-0`
+    async fn open_login(&self) -> (Login, Arc<MemoryStore>) {
+        let store = Arc::new(MemoryStore::default());
+        store.save("refresh-0").unwrap();
+        let login = Login::open_with_store(
+            self.address.clone(),
+            Some(Arc::clone(&store) as Arc<dyn RefreshTokenStore>),
+        )
+        .await;
+        assert_eq!(login.state().borrow().status, LoginStatus::SignedIn);
+        (login, store)
+    }
+}
+
+fn create_source(login: &Login) -> HttpConnectionTokenSource {
+    login.connection_token_source(RuntimeId::parse(RUNTIME_ID).unwrap())
+}
+
+#[tokio::test]
+async fn refreshes_with_the_new_refresh_token_each_time() {
+    let sam = FakeSam::start().await;
+    let (login, store) = sam.open_login().await;
+    let source = create_source(&login);
+
+    let grant = source.request_connection_token().await.unwrap();
+    assert_eq!(grant.token.as_str(), "connection-token");
+    assert_eq!(store.get().as_deref(), Some("refresh-1"));
+
+    // SAM does not accept the access token any more, for example after its
+    // expiry
+    sam.state().access_token = "expired".to_owned();
+    source.request_connection_token().await.unwrap();
+
+    assert_eq!(sam.state().used_refresh_tokens, ["refresh-0", "refresh-1"]);
+    assert!(!sam.state().is_grant_revoked);
+    assert_eq!(store.get().as_deref(), Some("refresh-2"));
+
+    let identity = login.state().borrow().identity.clone().unwrap();
+    assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
+    assert_eq!(identity.handle, "Test-Handle");
+}
+
+#[tokio::test]
+async fn refreshes_once_for_parallel_requests() {
+    let sam = FakeSam::start().await;
+    let (login, _store) = sam.open_login().await;
+    let source = create_source(&login);
+
+    let (first, second) = tokio::join!(
+        source.request_connection_token(),
+        source.request_connection_token()
+    );
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(sam.state().used_refresh_tokens, ["refresh-0"]);
+}
+
+#[tokio::test]
+async fn keeps_the_refresh_token_of_a_cancelled_request() {
+    let sam = FakeSam::start().await;
+    let (login, store) = sam.open_login().await;
+    let source = create_source(&login);
+    sam.state().refresh_delay = Duration::from_millis(300);
+
+    // Like the timeout of the token request of the channel
+    tokio::time::timeout(Duration::from_millis(50), source.request_connection_token())
+        .await
+        .unwrap_err();
+    tokio::time::timeout(WAIT_TIMEOUT, async {
+        while store.get().as_deref() != Some("refresh-1") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    source.request_connection_token().await.unwrap();
+    assert_eq!(sam.state().used_refresh_tokens, ["refresh-0"]);
+}
+
+#[tokio::test]
+async fn ends_the_sign_in_when_sam_refuses_the_refresh_token() {
+    let sam = FakeSam::start().await;
+    let (login, store) = sam.open_login().await;
+    let source = create_source(&login);
+    sam.state().is_grant_revoked = true;
+
+    assert_eq!(
+        source.request_connection_token().await.unwrap_err(),
+        ConnectionTokenError::SessionEnded
+    );
+    assert_eq!(login.state().borrow().status, LoginStatus::SessionEnded);
+    assert_eq!(store.get(), None);
+}
+
+#[tokio::test]
+async fn ends_the_sign_in_when_sam_refuses_a_new_access_token() {
+    let sam = FakeSam::start().await;
+    let (login, store) = sam.open_login().await;
+    let source = create_source(&login);
+    let refused = json!({ "error": "invalid_token" }).to_string();
+    sam.answer_route_with(StatusCode::UNAUTHORIZED, &refused);
+    sam.answer_route_with(StatusCode::UNAUTHORIZED, &refused);
+
+    assert_eq!(
+        source.request_connection_token().await.unwrap_err(),
+        ConnectionTokenError::SessionEnded
+    );
+    assert_eq!(sam.state().used_refresh_tokens, ["refresh-0", "refresh-1"]);
+    assert_eq!(sam.state().revoked_tokens, ["refresh-2"]);
+    assert_eq!(login.state().borrow().status, LoginStatus::SessionEnded);
+    assert_eq!(store.get(), None);
+}
+
+#[tokio::test]
+async fn maps_the_answers_of_the_route() {
+    let sam = FakeSam::start().await;
+    let (login, _store) = sam.open_login().await;
+    let source = create_source(&login);
+
+    for (status, body, error) in [
+        (
+            StatusCode::FORBIDDEN,
+            "{}",
+            ConnectionTokenError::AccessDenied,
+        ),
+        (StatusCode::CONFLICT, "{}", ConnectionTokenError::Temporary),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{}",
+            ConnectionTokenError::Temporary,
+        ),
+        (
+            StatusCode::BAD_REQUEST,
+            "{}",
+            ConnectionTokenError::Temporary,
+        ),
+        (
+            StatusCode::OK,
+            "{\"token\": \"\"}",
+            ConnectionTokenError::Temporary,
+        ),
+    ] {
+        sam.answer_route_with(status, body);
+        assert_eq!(
+            source.request_connection_token().await.unwrap_err(),
+            error,
+            "{status}"
+        );
+    }
+
+    sam.state().relay_url = None;
+    assert_eq!(
+        source.request_connection_token().await.unwrap_err(),
+        ConnectionTokenError::NoRelay
+    );
+    let identity = source.request_identity().await.unwrap();
+    assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
+}
+
+#[tokio::test]
+async fn refuses_a_token_of_a_different_citizen() {
+    let sam = FakeSam::start().await;
+    let (login, _store) = sam.open_login().await;
+    let source = create_source(&login);
+    source.request_connection_token().await.unwrap();
+
+    sam.state().citizen_id = "citizen-2".to_owned();
+    assert_eq!(
+        source.request_connection_token().await.unwrap_err(),
+        ConnectionTokenError::AccessDenied
+    );
+    let identity = login.state().borrow().identity.clone().unwrap();
+    assert_eq!(identity.citizen_id, "citizen-2");
+}
+
+/// Writes into the credential store of the operating system of the user, thus
+/// only on request: `cargo test -p companion-core -- --ignored`
+#[test]
+#[ignore = "uses the credential store of the operating system"]
+fn keeps_the_refresh_token_in_the_credential_store() {
+    let address = SamAddress::parse("https://credential-store-test.example.com").unwrap();
+    let store = CredentialStore::open(&address).unwrap();
+    store.remove().unwrap();
+    assert_eq!(store.load().unwrap(), None);
+
+    store.save("refresh-1").unwrap();
+    store.save("refresh-2").unwrap();
+    assert_eq!(
+        CredentialStore::open(&address).unwrap().load().unwrap(),
+        Some("refresh-2".to_owned())
+    );
+
+    store.remove().unwrap();
+    assert_eq!(store.load().unwrap(), None);
+}
+
+/// The UI and the runtime run the futures in other tasks
+#[allow(dead_code)]
+fn check_that_the_futures_are_send(login: Login, pending_login: PendingLogin) {
+    fn assert_send(_: impl Send) {}
+    assert_send(login.start_log_in());
+    assert_send(login.log_out());
+    assert_send(pending_login.finish());
+}
+
+#[tokio::test]
+async fn revokes_the_sign_in_at_the_log_out() {
+    let sam = FakeSam::start().await;
+    let (login, store) = sam.open_login().await;
+    let source = create_source(&login);
+    source.request_connection_token().await.unwrap();
+
+    login.log_out().await.unwrap();
+    assert_eq!(sam.state().revoked_tokens, ["refresh-1"]);
+    assert_eq!(store.get(), None);
+    let state = login.state().borrow().clone();
+    assert_eq!(state.status, LoginStatus::SignedOut);
+    assert_eq!(state.identity, None);
+    assert_eq!(
+        source.request_connection_token().await.unwrap_err(),
+        ConnectionTokenError::SessionEnded
+    );
+}
