@@ -40,12 +40,25 @@ The local stack of SAM runs in WSL2. The Windows program reaches it on `localhos
 
 Without both variables, the program does not start. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
 
+Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy, the endpoint of the hand-over (Linux) and the diagnostics log of the last 7 days.
+
 ## Command line of the program
 
 | Argument | Content |
 | - | - |
 | `--autostart` | The start with the operating system: the program opens no window and stays in the tray. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
-| `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entry in the autostart has it for an address that is not the address of the build, because the run key of Windows cannot set an environment variable. |
+| `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
+| `<URL>` | The URL of a link. Only the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`, also with a trailing slash) shows the window. The program ignores each other URL and writes no URL into the log. |
+
+## URL scheme and second start
+
+Each website can open a link of the scheme, thus the open URL only shows the window. It never starts, stops, changes or logs in anything.
+
+- At each start, the program registers the scheme of the shared definitions (`desktop_companion_url_scheme`) for the user, without the rights of an administrator. One scheme has one program: the last start wins, also for a different SAM address.
+  - Windows: the key `HKCU\Software\Classes\<scheme>` with `URL Protocol`, `DefaultIcon` and `shell\open\command` (the program file, `--sam-base-url` for an address that is not the address of the build, and `"%1"`).
+  - Linux: the file `sam-desktop-companion.desktop` in `~/.local/share/applications` with `MimeType=x-scheme-handler/<scheme>`, and the default handler of `x-scheme-handler/<scheme>` in `~/.config/mimeapps.list`.
+- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without the open URL ends without a message.
+- The endpoint of this hand-over is local, and only the user reaches it: on Linux the socket `handover/open_window.sock` in the settings folder (folder mode 0700, socket mode 0600), on Windows a named pipe with a hash of the path of the settings folder in its name, which refuses remote clients. The running copy accepts only one fixed request of a maximum of 64 bytes.
 
 ## Run in the background
 
@@ -57,7 +70,7 @@ Without both variables, the program does not start. The address is an origin wit
 
 The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
 
-Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy and the diagnostics log of the last 7 days.
+The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`). The build script embeds it.
 
 ## Commands
 
