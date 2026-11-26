@@ -373,6 +373,10 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         &configuration.citizen_id,
         &rules,
     )?;
+    if let Some(problem) = &load_problem {
+        // The display of the problem has no value of the file
+        tracing::warn!(%problem, "the local access layer was not loaded");
+    }
     let layer = Arc::new(Mutex::new(layer));
     let timings = configuration
         .timings
@@ -624,7 +628,12 @@ impl RuntimeTask {
                 self.problem = None;
             }
             Ok(()) => {}
-            Err(_) => self.problem = Some(RuntimeProblem::LocalAccessNotSaved),
+            Err(error) => {
+                if self.problem != Some(RuntimeProblem::LocalAccessNotSaved) {
+                    tracing::warn!(kind = ?error.kind(), "the local access layer was not saved");
+                }
+                self.problem = Some(RuntimeProblem::LocalAccessNotSaved);
+            }
         }
     }
 
@@ -862,6 +871,7 @@ impl RuntimeTask {
             Ok(_) => {}
             // A panic of the reader
             Err(_) => {
+                tracing::error!("the read of the log folder stopped with a panic");
                 if let Some(path) = self.log_folder_state.path().cloned() {
                     self.set_log_folder_state(LogFolderState::NotReadable { path })
                         .await;
@@ -891,7 +901,10 @@ impl RuntimeTask {
         };
         let output = match read.result {
             Ok(output) => output,
-            Err(_) => {
+            Err(error) => {
+                if !matches!(self.log_folder_state, LogFolderState::NotReadable { .. }) {
+                    tracing::warn!(kind = ?error.kind(), "the log folder cannot be read");
+                }
                 self.set_log_folder_state(LogFolderState::NotReadable { path })
                     .await;
                 if let Some(id) = read.older_request_id {
