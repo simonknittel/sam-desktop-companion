@@ -1,0 +1,303 @@
+//! The messages of the protocol: the envelope and the content of each type
+
+use serde::ser::SerializeStruct;
+use serde::{Serialize, Serializer};
+
+use super::enums::{
+    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
+    RuntimeKind, UpMessageType,
+};
+use super::values::{
+    ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct HelloContent {
+    pub token: ConnectionToken,
+    /// The relay service refuses an id that is different from the id in the
+    /// token
+    pub runtime_id: RuntimeId,
+    pub runtime_kind: RuntimeKind,
+    pub runtime_version: RuntimeVersion,
+}
+
+/// The connectors that can read their interface now, and a summary of the
+/// local access layer
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AnnounceContent {
+    pub connectors: Vec<AnnouncedConnector>,
+    pub local_access_layer: LocalAccessLayerSummary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AnnouncedConnector {
+    pub id: ConnectorId,
+    pub version: u32,
+    pub capabilities: Vec<AnnouncedCapability>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AnnouncedCapability {
+    pub id: CapabilityId,
+    pub version: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LocalAccessLayerSummary {
+    pub capability_rules: Vec<CapabilityRule>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CapabilityRule {
+    pub capability_id: CapabilityId,
+    /// The capability leaves the machine
+    pub is_on: bool,
+    /// Only a part leaves the machine, for example some log entry types
+    pub is_filtered: bool,
+}
+
+impl AnnounceContent {
+    /// The relay service refuses a batch of a source that the runtime did
+    /// not announce with the same versions
+    pub fn is_feed_source_announced(&self, source: &FeedEntriesSource) -> bool {
+        self.connectors.iter().any(|connector| {
+            connector.id == source.connector_id
+                && connector.version == source.connector_version
+                && connector.capabilities.iter().any(|capability| {
+                    capability.id == source.capability_id
+                        && capability.version == source.capability_version
+                })
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct HeartbeatContent {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TokenRenewalContent {
+    pub token: ConnectionToken,
+}
+
+/// The capability and the connector of a batch, with their versions
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FeedEntriesSource {
+    pub capability_id: CapabilityId,
+    pub capability_version: u32,
+    pub connector_id: ConnectorId,
+    pub connector_version: u32,
+}
+
+/// One batch of `log_entries`, the only feed capability of the catalog
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FeedEntriesContent {
+    #[serde(flatten)]
+    pub source: FeedEntriesSource,
+    pub entries: Vec<LogEntry>,
+}
+
+/// One line of `log_entries`. The relay service calculates the hash itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LogEntry {
+    /// The newest type of the pattern that matches the line
+    #[serde(rename = "type")]
+    pub entry_type: String,
+    /// The full text that the pattern matched, with the IP marker
+    pub raw_line: String,
+    /// The time of the observation
+    pub event_at: IsoDateTime,
+    /// The first line of the file has the number 1
+    pub line_number: u32,
+}
+
+/// The keys of the own entries that the relay service has, for a time window
+/// on the time of the observation. Protocol version 2.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FeedEntryKeysRequestContent {
+    pub capability_id: CapabilityId,
+    /// Inclusive. None: no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<IsoDateTime>,
+    /// Exclusive. None: no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end: Option<IsoDateTime>,
+    /// The `next_page_cursor` of the previous page. None for the first page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page_cursor: Option<FeedEntryKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpMessageBody {
+    Hello(HelloContent),
+    Announce(AnnounceContent),
+    Heartbeat(HeartbeatContent),
+    TokenRenewal(TokenRenewalContent),
+    FeedEntries(FeedEntriesContent),
+    FeedEntryKeysRequest(FeedEntryKeysRequestContent),
+}
+
+impl UpMessageBody {
+    pub fn message_type(&self) -> UpMessageType {
+        match self {
+            Self::Hello(_) => UpMessageType::Hello,
+            Self::Announce(_) => UpMessageType::Announce,
+            Self::Heartbeat(_) => UpMessageType::Heartbeat,
+            Self::TokenRenewal(_) => UpMessageType::TokenRenewal,
+            Self::FeedEntries(_) => UpMessageType::FeedEntries,
+            Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
+        }
+    }
+}
+
+/// A message from a runtime to the relay service
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpMessage {
+    pub id: MessageId,
+    /// The version of the sender, the same in each message of the connection
+    pub protocol_version: u32,
+    pub body: UpMessageBody,
+}
+
+impl UpMessage {
+    /// Wraps the content into an envelope with a new message id
+    pub fn new(body: UpMessageBody, protocol_version: u32) -> Self {
+        Self {
+            id: MessageId::generate(),
+            protocol_version,
+            body,
+        }
+    }
+}
+
+impl Serialize for UpMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut envelope = serializer.serialize_struct("UpMessage", 4)?;
+        envelope.serialize_field("type", self.body.message_type().as_str())?;
+        envelope.serialize_field("id", &self.id)?;
+        envelope.serialize_field("protocol_version", &self.protocol_version)?;
+        match &self.body {
+            UpMessageBody::Hello(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::Announce(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::Heartbeat(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::TokenRenewal(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::FeedEntries(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::FeedEntryKeysRequest(content) => {
+                envelope.serialize_field("content", content)?
+            }
+        }
+        envelope.end()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WelcomeContent {}
+
+/// The content of `refusal` and of `close`
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CloseReasonContent {
+    pub reason: RelayCloseReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum AcknowledgementContent {
+    Accepted {
+        message_id: MessageId,
+        /// For `feed_entries`: the entries that the relay service did not
+        /// have before
+        #[serde(skip_serializing_if = "Option::is_none")]
+        new_entry_count: Option<u32>,
+    },
+    Refused {
+        message_id: MessageId,
+        error_code: AcknowledgementErrorCode,
+    },
+}
+
+impl AcknowledgementContent {
+    /// The id of the message that the relay service answers
+    pub fn message_id(&self) -> &MessageId {
+        match self {
+            Self::Accepted { message_id, .. } | Self::Refused { message_id, .. } => message_id,
+        }
+    }
+}
+
+/// The answer to an accepted `feed_entry_keys_request`. Protocol version 2.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FeedEntryKeysContent {
+    /// The id of the `feed_entry_keys_request`
+    pub message_id: MessageId,
+    /// In ascending order
+    pub keys: Vec<FeedEntryKey>,
+    /// The `page_cursor` of the next page. None on the last page.
+    pub next_page_cursor: Option<FeedEntryKey>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DownMessageBody {
+    Welcome(WelcomeContent),
+    /// The relay service closes the connection with the code of the reason
+    /// after it
+    Refusal(CloseReasonContent),
+    Acknowledgement(AcknowledgementContent),
+    /// The relay service sends it right before it closes the connection. A
+    /// proxy can change the close code, thus the reason of this message has
+    /// priority.
+    Close(CloseReasonContent),
+    FeedEntryKeys(FeedEntryKeysContent),
+}
+
+impl DownMessageBody {
+    pub fn message_type(&self) -> DownMessageType {
+        match self {
+            Self::Welcome(_) => DownMessageType::Welcome,
+            Self::Refusal(_) => DownMessageType::Refusal,
+            Self::Acknowledgement(_) => DownMessageType::Acknowledgement,
+            Self::Close(_) => DownMessageType::Close,
+            Self::FeedEntryKeys(_) => DownMessageType::FeedEntryKeys,
+        }
+    }
+}
+
+/// A message from the relay service to a runtime
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownMessage {
+    pub id: MessageId,
+    /// The protocol version of the relay service
+    pub protocol_version: u32,
+    pub body: DownMessageBody,
+}
+
+impl DownMessage {
+    /// Wraps the content into an envelope with a new message id
+    pub fn new(body: DownMessageBody, protocol_version: u32) -> Self {
+        Self {
+            id: MessageId::generate(),
+            protocol_version,
+            body,
+        }
+    }
+}
+
+impl Serialize for DownMessage {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut envelope = serializer.serialize_struct("DownMessage", 4)?;
+        envelope.serialize_field("type", self.body.message_type().as_str())?;
+        envelope.serialize_field("id", &self.id)?;
+        envelope.serialize_field("protocol_version", &self.protocol_version)?;
+        match &self.body {
+            DownMessageBody::Welcome(content) => envelope.serialize_field("content", content)?,
+            DownMessageBody::Refusal(content) | DownMessageBody::Close(content) => {
+                envelope.serialize_field("content", content)?
+            }
+            DownMessageBody::Acknowledgement(content) => {
+                envelope.serialize_field("content", content)?
+            }
+            DownMessageBody::FeedEntryKeys(content) => {
+                envelope.serialize_field("content", content)?
+            }
+        }
+        envelope.end()
+    }
+}
