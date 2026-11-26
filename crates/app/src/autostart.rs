@@ -82,13 +82,14 @@ mod platform {
 
 #[cfg(target_os = "linux")]
 mod platform {
+    use std::fs;
     use std::io;
     use std::path::PathBuf;
 
+    use companion_core::atomic_file::write_atomically;
     use directories::BaseDirs;
 
     use super::{AutostartEntry, desktop_entry};
-    use crate::files::{remove_if_present, write_by_rename};
 
     const FILE_STEM: &str = "sam-desktop-companion";
 
@@ -103,11 +104,14 @@ mod platform {
     }
 
     pub fn write(entry: &AutostartEntry) -> io::Result<()> {
-        write_by_rename(&file_path(entry)?, &desktop_entry(entry))
+        write_atomically(&file_path(entry)?, desktop_entry(entry).as_bytes())
     }
 
     pub fn remove(entry: &AutostartEntry) -> io::Result<()> {
-        remove_if_present(&file_path(entry)?)
+        match fs::remove_file(file_path(entry)?) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
     }
 }
 

@@ -144,11 +144,11 @@ mod platform {
     use std::fs;
     use std::io;
 
+    use companion_core::atomic_file::write_atomically;
     use directories::BaseDirs;
 
     use super::{desktop_entry, set_default_application};
     use crate::command_line::ProgramCommand;
-    use crate::files::write_by_rename;
 
     /// Also the application id of the windows, thus the desktop can show its
     /// name for them
@@ -157,12 +157,12 @@ mod platform {
     pub fn register(scheme: &str, command: &ProgramCommand) -> io::Result<()> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
-        write_by_rename(
+        write_atomically(
             &base_folders
                 .data_dir()
                 .join("applications")
                 .join(DESKTOP_FILE_NAME),
-            &desktop_entry(scheme, command),
+            desktop_entry(scheme, command).as_bytes(),
         )?;
 
         let mime_apps_path = base_folders.config_dir().join("mimeapps.list");
@@ -179,7 +179,7 @@ mod platform {
         if changed == content {
             return Ok(());
         }
-        write_by_rename(&mime_apps_path, &changed)
+        write_atomically(&mime_apps_path, changed.as_bytes())
     }
 }
 

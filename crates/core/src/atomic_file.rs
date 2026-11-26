@@ -1,4 +1,5 @@
-//! The write of the files of the settings folder
+//! The write of a file that a reader can read at any time: the files of the
+//! settings folder and the entries of the program on a Linux desktop
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -17,7 +18,7 @@ fn get_temporary_path(path: &Path) -> PathBuf {
 
 /// Writes a temporary file in the same folder and renames it, thus a crash
 /// never leaves a part of the file. Makes the folder when it does not exist.
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }

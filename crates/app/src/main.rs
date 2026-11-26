@@ -5,8 +5,6 @@ mod arguments;
 mod autostart;
 mod command_line;
 mod companion;
-#[cfg(target_os = "linux")]
-mod files;
 mod handover;
 mod older_entries;
 mod texts;
