@@ -1,0 +1,89 @@
+# The checks of the desktop companion.
+#
+# The Linux job runs on each pull request. The Windows job runs only on main
+# and on a manual start, because the repository is private and Windows
+# runners use more of the minutes of GitHub Actions. It keeps the Windows
+# program as a private artifact for the manual tests.
+
+name: Continuous integration
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The age check compares Cargo.lock with the base of the pull request
+          fetch-depth: 0
+
+      - name: Install the system packages of GPUI
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libdbus-1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
+            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev pkg-config
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Check the format
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Check the age of the new dependency versions
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        # Without Cargo.lock in the base, the script checks all versions
+        run: |
+          git show "$BASE_SHA:Cargo.lock" > "$RUNNER_TEMP/base-Cargo.lock" 2>/dev/null || true
+          python3 -I scripts/check-dependency-age.py Cargo.lock --base "$RUNNER_TEMP/base-Cargo.lock"
+
+  windows:
+    name: Windows
+    if: github.event_name != 'pull_request'
+    runs-on: windows-2025
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Run the tests
+        run: cargo test --locked
+
+      - name: Build the program
+        run: cargo build --release --locked --package sam-desktop-companion
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sam-desktop-companion-windows
+          path: target/release/sam-desktop-companion.exe
+          if-no-files-found: error
+          retention-days: 7

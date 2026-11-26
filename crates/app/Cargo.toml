@@ -1,0 +1,13 @@
+[package]
+name = "sam-desktop-companion"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+companion-core = { path = "../core" }
+gpui-kit = "=0.10.0"
