@@ -6,6 +6,7 @@
 
 use std::collections::BTreeSet;
 
+use companion_core::channel::CHANNEL_PROTOCOL_VERSION;
 use companion_core::protocol::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
     RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message, parse_up_message,
@@ -182,4 +183,14 @@ fn the_enums_agree_with_the_shared_definitions() {
     );
     assert!(!schema_types.is_empty());
     assert_eq!(pattern_types, schema_types);
+}
+
+#[test]
+fn the_relay_service_accepts_the_protocol_version_of_the_channel() {
+    let definitions = SharedDefinitions::load().expect("the definitions load");
+
+    assert!(definitions.accepts_protocol_version(CHANNEL_PROTOCOL_VERSION));
+    for message_type in UpMessageType::ALL {
+        assert!(definitions.up_message_protocol_version(*message_type) <= CHANNEL_PROTOCOL_VERSION);
+    }
 }
