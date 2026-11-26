@@ -494,3 +494,57 @@ pub fn parse_down_message(
         body,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::Value;
+
+    use super::{MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS};
+    use crate::protocol::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
+
+    const UP_MESSAGE_SCHEMA: &str =
+        include_str!("../../../../shared/definitions/up-message.schema.json");
+
+    /// The properties of the content of the message type
+    fn content_properties<'schema>(schema: &'schema Value, message_type: &str) -> &'schema Value {
+        let message = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| message["properties"]["type"]["const"] == message_type)
+            .unwrap();
+        &message["properties"]["content"]["properties"]
+    }
+
+    /// The limits are copies of the Zod schemas of `protocol.ts`, because the
+    /// shared definitions have them only in the JSON Schema
+    #[test]
+    fn the_limits_agree_with_the_json_schema() {
+        let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).unwrap();
+
+        let hello = content_properties(&schema, "hello");
+        assert_eq!(hello["token"]["maxLength"], MAXIMUM_TOKEN_LENGTH);
+        assert_eq!(
+            hello["runtime_version"]["maxLength"],
+            MAXIMUM_RUNTIME_VERSION_LENGTH
+        );
+        assert_eq!(
+            content_properties(&schema, "token_renewal")["token"]["maxLength"],
+            MAXIMUM_TOKEN_LENGTH
+        );
+
+        let announce = content_properties(&schema, "announce");
+        assert_eq!(
+            announce["connectors"]["maxItems"],
+            MAXIMUM_ANNOUNCED_CONNECTORS
+        );
+        assert_eq!(
+            announce["connectors"]["items"]["properties"]["capabilities"]["maxItems"],
+            MAXIMUM_ANNOUNCED_CAPABILITIES
+        );
+        assert_eq!(
+            announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
+            MAXIMUM_ANNOUNCED_CAPABILITIES
+        );
+    }
+}

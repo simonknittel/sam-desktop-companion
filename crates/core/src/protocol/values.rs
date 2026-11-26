@@ -11,9 +11,9 @@ use uuid::Uuid;
 pub struct ValueNotValidError(pub(crate) &'static str);
 
 /// An ES256 token of SAM has approximately 600 characters (see `protocol.ts`)
-const MAXIMUM_TOKEN_LENGTH: usize = 4_096;
+pub(super) const MAXIMUM_TOKEN_LENGTH: usize = 4_096;
 
-const MAXIMUM_RUNTIME_VERSION_LENGTH: usize = 64;
+pub(super) const MAXIMUM_RUNTIME_VERSION_LENGTH: usize = 64;
 
 /// The groups of hexadecimal digits of a UUID
 const UUID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
