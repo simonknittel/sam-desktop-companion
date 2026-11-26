@@ -21,7 +21,9 @@ pub struct Arguments {
 }
 
 impl Arguments {
-    /// Ignores unknown arguments and arguments that are not valid Unicode
+    /// Ignores unknown arguments and arguments that are not valid Unicode.
+    /// The parse stops at the URL: the entries of the operating system put
+    /// it last, and on Windows a URL with a quote adds arguments after it.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Self {
         let mut parsed = Self::default();
         let mut arguments = arguments.into_iter().skip(1);
@@ -31,12 +33,43 @@ impl Arguments {
                 Some(BASE_URL_ARGUMENT) => {
                     parsed.base_url = arguments.next().and_then(|value| value.into_string().ok());
                 }
-                Some(value) if !value.starts_with("--") && parsed.url.is_none() => {
-                    parsed.url = Some(value.to_owned());
+                Some(value) if value.starts_with("--") => {}
+                url => {
+                    parsed.url = url.map(str::to_owned);
+                    break;
                 }
-                _ => {}
             }
         }
         parsed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ignores_the_arguments_after_the_url() {
+        let arguments = Arguments::parse(
+            [
+                "sam-desktop-companion.exe",
+                BASE_URL_ARGUMENT,
+                "http://localhost:3000",
+                "sam-desktop-companion://open",
+                BASE_URL_ARGUMENT,
+                "https://other.example.com",
+                AUTOSTART_ARGUMENT,
+            ]
+            .map(OsString::from),
+        );
+
+        assert_eq!(
+            arguments,
+            Arguments {
+                is_autostart: false,
+                base_url: Some("http://localhost:3000".to_owned()),
+                url: Some("sam-desktop-companion://open".to_owned()),
+            }
+        );
     }
 }

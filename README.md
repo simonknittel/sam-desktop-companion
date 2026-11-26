@@ -48,7 +48,7 @@ Each SAM address has its own settings folder and its own entry in the credential
 | - | - |
 | `--autostart` | The start with the operating system: the program opens no window and stays in the tray. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
 | `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
-| `<URL>` | The URL of a link. Only the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`, also with a trailing slash) shows the window. The program ignores each other URL and writes no URL into the log. |
+| `<URL>` | The URL of a link, as the last argument. Only the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`, also with a trailing slash) shows the window. The program ignores each other URL and each argument after the URL, and writes no URL into the log. |
 
 ## URL scheme and second start
 
