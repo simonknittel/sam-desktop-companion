@@ -11,10 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
-use super::enums::{
-    CapabilityId, ConnectorId, DownMessageType, ProtocolEnum, RelayCloseReason, RuntimeKind,
-    UpMessageType,
-};
+use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason, UpMessageType};
 
 const PROTOCOL_FILE: &str = "protocol.json";
 const CATALOG_FILE: &str = "catalog.json";
@@ -46,7 +43,6 @@ struct ProtocolFile {
     close_reasons: Vec<CloseReasonEntry>,
     reconnect_after_close_without_reason: bool,
     up_message_protocol_versions: BTreeMap<String, u32>,
-    down_message_protocol_versions: BTreeMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +56,6 @@ struct CloseReasonEntry {
 struct CatalogFile {
     capabilities: Vec<CapabilityEntry>,
     connectors: Vec<ConnectorEntry>,
-    runtime_kinds: Vec<String>,
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
@@ -141,10 +136,8 @@ pub struct SharedDefinitions {
     reconnect_after_close: [bool; RelayCloseReason::COUNT],
     reconnect_after_close_without_reason: bool,
     up_message_protocol_versions: [u32; UpMessageType::COUNT],
-    down_message_protocol_versions: [u32; DownMessageType::COUNT],
     capabilities: [CapabilityDefinition; CapabilityId::COUNT],
     connectors: [ConnectorDefinition; ConnectorId::COUNT],
-    runtime_kinds: Vec<RuntimeKind>,
     relay_limits: RelayLimits,
     log_entry_types: BTreeSet<String>,
     desktop_companion_url_scheme: String,
@@ -218,11 +211,6 @@ impl SharedDefinitions {
                 protocol.up_message_protocol_versions,
                 "protocol version",
             )?;
-        let down_message_protocol_versions =
-            collect_by_variant::<DownMessageType, _, { DownMessageType::COUNT }>(
-                protocol.down_message_protocol_versions,
-                "protocol version",
-            )?;
         let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::COUNT }>(
             catalog.capabilities.into_iter().filter_map(|entry| {
                 let id = CapabilityId::from_protocol_value(&entry.id)?;
@@ -261,14 +249,8 @@ impl SharedDefinitions {
             reconnect_after_close,
             reconnect_after_close_without_reason: protocol.reconnect_after_close_without_reason,
             up_message_protocol_versions,
-            down_message_protocol_versions,
             capabilities,
             connectors,
-            runtime_kinds: catalog
-                .runtime_kinds
-                .iter()
-                .filter_map(|kind| RuntimeKind::from_protocol_value(kind))
-                .collect(),
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
             desktop_companion_open_url: catalog.desktop_companion_open_url,
@@ -285,12 +267,8 @@ impl SharedDefinitions {
         self.protocol_version
     }
 
-    /// The relay service refuses a `hello` of an older version with
-    /// `update_necessary`
-    pub fn minimum_protocol_version(&self) -> u32 {
-        self.minimum_protocol_version
-    }
-
+    /// The relay service refuses a `hello` of an older version than the
+    /// minimum version with `update_necessary`
     pub fn accepts_protocol_version(&self, protocol_version: u32) -> bool {
         (self.minimum_protocol_version..=self.protocol_version).contains(&protocol_version)
     }
@@ -323,22 +301,12 @@ impl SharedDefinitions {
         self.up_message_protocol_versions[message_type.index()]
     }
 
-    /// The protocol version that added the message type
-    pub fn down_message_protocol_version(&self, message_type: DownMessageType) -> u32 {
-        self.down_message_protocol_versions[message_type.index()]
-    }
-
     pub fn capability(&self, id: CapabilityId) -> &CapabilityDefinition {
         &self.capabilities[id.index()]
     }
 
     pub fn connector(&self, id: ConnectorId) -> &ConnectorDefinition {
         &self.connectors[id.index()]
-    }
-
-    /// The runtime kinds of the catalog that this program knows
-    pub fn runtime_kinds(&self) -> &[RuntimeKind] {
-        &self.runtime_kinds
     }
 
     pub fn relay_limits(&self) -> &RelayLimits {
