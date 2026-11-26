@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use rustls::{ClientConfig, RootCertStore};
+use rustls::ClientConfig;
 use tokio::net::TcpStream;
 use tokio::sync::{OnceCell, mpsc};
 use tokio_tungstenite::tungstenite::Message;
@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::protocol::ValueNotValidError;
+use crate::tls::{TlsConfigurationError, load_client_configuration};
 
 /// Longer than a `wss://` URL of a host. The same limit as the browser runtime.
 const MAXIMUM_RELAY_URL_LENGTH: usize = 2_048;
@@ -108,25 +109,15 @@ impl TlsConfiguration {
     async fn get(&self) -> Result<Arc<ClientConfig>, OpenSocketError> {
         self.client_configuration
             .get_or_try_init(|| async {
-                let certificates =
-                    tokio::task::spawn_blocking(rustls_native_certs::load_native_certs)
-                        .await
-                        .map_err(|_| OpenSocketError::RootCertificatesNotAvailable)?;
-                let mut root_certificates = RootCertStore::empty();
-                let (added_count, _ignored_count) =
-                    root_certificates.add_parsable_certificates(certificates.certs);
-                if added_count == 0 {
-                    return Err(OpenSocketError::RootCertificatesNotAvailable);
+                match load_client_configuration().await {
+                    Ok(client_configuration) => Ok(Arc::new(client_configuration)),
+                    Err(TlsConfigurationError::RootCertificatesNotAvailable) => {
+                        Err(OpenSocketError::RootCertificatesNotAvailable)
+                    }
+                    Err(TlsConfigurationError::Configuration) => {
+                        Err(OpenSocketError::TlsConfiguration)
+                    }
                 }
-
-                let client_configuration = ClientConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
-                ))
-                .with_safe_default_protocol_versions()
-                .map_err(|_| OpenSocketError::TlsConfiguration)?
-                .with_root_certificates(root_certificates)
-                .with_no_client_auth();
-                Ok(Arc::new(client_configuration))
             })
             .await
             .cloned()
