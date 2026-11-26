@@ -153,6 +153,7 @@ protocol_enum! {
     /// The kinds of the runtimes (`runtime_kinds` of the catalog)
     pub enum RuntimeKind {
         Browser = "browser",
+        DesktopCompanion = "desktop_companion",
     }
 }
 

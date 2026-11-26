@@ -256,7 +256,7 @@ impl TestChannel {
         let configuration = ChannelConfiguration {
             definitions: Arc::clone(&definitions),
             runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
-            runtime_kind: RuntimeKind::Browser,
+            runtime_kind: RuntimeKind::DesktopCompanion,
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
             announcement: create_announcement(&definitions),
             timings,
@@ -321,7 +321,7 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
         UpMessageBody::Hello(HelloContent {
             token: ConnectionToken::parse("token-1").expect("a valid token"),
             runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
-            runtime_kind: RuntimeKind::Browser,
+            runtime_kind: RuntimeKind::DesktopCompanion,
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
         })
     );
