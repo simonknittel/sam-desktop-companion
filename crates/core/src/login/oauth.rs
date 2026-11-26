@@ -236,11 +236,11 @@ pub(crate) async fn discover(
         && resource_metadata
             .authorization_servers
             .contains(&metadata.issuer);
-    let supports_s256 = metadata.code_challenge_methods_supported.is_empty()
-        || metadata
-            .code_challenge_methods_supported
-            .iter()
-            .any(|method| method == "S256");
+    // Without the field, the server does not support PKCE (RFC 8414)
+    let supports_s256 = metadata
+        .code_challenge_methods_supported
+        .iter()
+        .any(|method| method == "S256");
     if !is_valid_issuer || !supports_s256 {
         return Err(SamRequestError::AnswerNotValid);
     }
