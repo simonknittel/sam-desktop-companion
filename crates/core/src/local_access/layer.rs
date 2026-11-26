@@ -16,7 +16,7 @@ use super::storage::{
     InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredFileContent, StoredState,
     TurnedOnAtByType,
 };
-use crate::log_file::{LogFileRules, RawMatch};
+use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 
 /// The parts of a log entry that the rules read
 pub trait LocalAccessEntry {
@@ -317,20 +317,49 @@ impl LocalAccessLayer {
             .collect()
     }
 
-    /// The entries that can go up after a confirmation of the owner, or that
-    /// wait for their send: their types are on, and no switch turned off the
-    /// capability. It does not read the live periods.
+    /// An entry of the type can go up after a confirmation of the owner, or
+    /// while it waits for its send: the type is on, and no switch turned off
+    /// the capability. It does not read the live periods.
+    pub fn permits_upload(&self, entry_type: &str) -> bool {
+        self.relay_state != RelayUploadState::Stopped && self.is_log_entry_type_on(entry_type)
+    }
+
+    /// The entries that `permits_upload` permits
     pub fn select_permitted_uploads<Entry: LocalAccessEntry>(
         &self,
         entries: impl IntoIterator<Item = Entry>,
     ) -> Vec<Entry> {
-        if self.relay_state == RelayUploadState::Stopped {
-            return Vec::new();
-        }
+        entries
+            .into_iter()
+            .filter(|entry| self.permits_upload(entry.entry_type()))
+            .collect()
+    }
+
+    /// The entries for a request for older entries (decision 27): the entries
+    /// of the window whose types are on and which do not go up automatically.
+    /// The caller leaves out the entries that the relay has. An entry without
+    /// a valid time is in no window.
+    pub fn select_older_entries<Entry: LocalAccessEntry>(
+        &self,
+        entries: impl IntoIterator<Item = Entry>,
+        window: &EntryWindow,
+        now: DateTime<Utc>,
+    ) -> Vec<Entry> {
+        let now = now.timestamp_millis();
+        let live_periods = prune_live_periods(&self.state.live_periods, now);
+        let is_last_period_open = self.is_last_period_open(&live_periods, now);
+        let start = window.start.map(|start| start.timestamp_millis());
+        let end = window.end.map(|end| end.timestamp_millis());
 
         entries
             .into_iter()
-            .filter(|entry| self.is_log_entry_type_on(entry.entry_type()))
+            .filter(|entry| {
+                self.is_log_entry_type_on(entry.entry_type())
+                    && to_entry_time(entry.iso_date()).is_some_and(|time| {
+                        start.is_none_or(|start| time >= start) && end.is_none_or(|end| time < end)
+                    })
+                    && !self.goes_up_automatically(&live_periods, is_last_period_open, entry)
+            })
             .collect()
     }
 
