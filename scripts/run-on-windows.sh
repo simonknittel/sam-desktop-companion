@@ -10,6 +10,8 @@
 # Environment:
 # - SAM_BASE_URL: passed to the program, for example http://localhost:3000
 #   for the local stack (the mirrored network mode of WSL2 is necessary)
+# - SAM_DEFAULT_BASE_URL: passed to the build, the default SAM address of the
+#   program. The value is not in the repository.
 # - WINDOWS_BUILD_FOLDER: the folder in WSL2 syntax. The default is
 #   %LOCALAPPDATA%\sam-desktop-companion-build.
 
@@ -46,11 +48,13 @@ mkdir -p "$WINDOWS_BUILD_FOLDER"
 rsync --archive --delete --exclude /target --exclude /.git \
   "$repository_root/" "$WINDOWS_BUILD_FOLDER/source/"
 
-# WSLENV passes the variable to the Windows programs that WSL2 starts
-if [[ -n "${SAM_BASE_URL:-}" ]]; then
-  export SAM_BASE_URL
-  export WSLENV="${WSLENV:+$WSLENV:}SAM_BASE_URL/u"
-fi
+# WSLENV passes the variables to the Windows programs that WSL2 starts
+for variable in SAM_BASE_URL SAM_DEFAULT_BASE_URL; do
+  if [[ -n "${!variable:-}" ]]; then
+    export "$variable"
+    export WSLENV="${WSLENV:+$WSLENV:}$variable/u"
+  fi
+done
 
 cd "$WINDOWS_BUILD_FOLDER/source"
 cargo.exe build "${cargo_arguments[@]}" --package sam-desktop-companion \
