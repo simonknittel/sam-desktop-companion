@@ -31,6 +31,17 @@ WSL2 cannot build the Windows program, because GPUI compiles its shaders with `f
 
 The local stack of SAM runs in WSL2. The Windows program reaches it on `localhost` only with the mirrored network mode of WSL2 (`networkingMode=mirrored` in `.wslconfig`).
 
+## SAM address and settings
+
+| Environment variable | Read at | Content |
+| - | - | - |
+| `SAM_DEFAULT_BASE_URL` | The build | The SAM address of the program. The build sets it. The value is not in the repository. |
+| `SAM_BASE_URL` | The start | Replaces the SAM address, for example `http://localhost:3000` for the local stack. |
+
+Without both variables, the login gives an error. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
+
+Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy and the diagnostics log of the last 7 days.
+
 ## Commands
 
 Run the commands in the root of the repository.

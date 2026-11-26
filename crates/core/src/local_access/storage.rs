@@ -3,13 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 
 use super::live_periods::{LivePeriod, LivePeriods};
+use crate::atomic_file::write_atomically;
 
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
@@ -106,7 +107,6 @@ fn to_time(iso_date: &str, field: &'static str) -> Result<i64, LoadProblem> {
 #[derive(Debug)]
 pub(crate) struct LocalAccessFile {
     path: PathBuf,
-    temporary_path: PathBuf,
 }
 
 impl LocalAccessFile {
@@ -119,10 +119,8 @@ impl LocalAccessFile {
             return Err(InvalidCitizenIdError);
         }
 
-        let file_name = format!("local_access_layer_{citizen_id}.json");
         Ok(Self {
-            path: settings_folder.join(&file_name),
-            temporary_path: settings_folder.join(format!("{file_name}.tmp")),
+            path: settings_folder.join(format!("local_access_layer_{citizen_id}.json")),
         })
     }
 
@@ -146,24 +144,9 @@ impl LocalAccessFile {
         validate(stored).map(Some)
     }
 
-    /// Writes a temporary file in the same folder and renames it, thus a crash
-    /// never leaves a part of the file
     pub fn save(&self, state: &StoredState) -> io::Result<()> {
         let bytes = serde_json::to_vec(&to_stored_file(state)).map_err(io::Error::other)?;
-        if let Some(folder) = self.path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-
-        let result = File::create(&self.temporary_path)
-            .and_then(|mut file| {
-                file.write_all(&bytes)?;
-                file.sync_all()
-            })
-            .and_then(|()| fs::rename(&self.temporary_path, &self.path));
-        if result.is_err() {
-            let _ = fs::remove_file(&self.temporary_path);
-        }
-        result
+        write_atomically(&self.path, &bytes)
     }
 
     /// No file gives the defaults: all types off and no live period. Thus a
