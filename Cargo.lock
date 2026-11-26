@@ -5814,6 +5814,7 @@ dependencies = [
  "chrono",
  "companion-core",
  "directories",
+ "embed-resource",
  "gpui-kit",
  "gpui-tray",
  "serde_json",

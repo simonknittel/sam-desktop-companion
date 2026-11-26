@@ -25,3 +25,6 @@ windows-registry = "=0.6.1"
 directories = "=6.0.0"
 # The check for a tray on the session bus, with the version of gpui-tray
 zbus = { version = "=6.3.0", default-features = false, features = ["default-rt", "proxy"] }
+
+[build-dependencies]
+embed-resource = "=3.0.12"
