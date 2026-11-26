@@ -21,11 +21,7 @@ mod reader_tests;
 mod test_support;
 
 pub use definitions::{DefinitionError, LogFileRules};
-pub use file_system::{
-    BACKUP_FOLDER_NAME, FileSystemLogFile, LIVE_LOG_FILE_NAME, LOG_FOLDER_READ_INTERVAL,
-    list_log_files,
-};
-pub use ip_address_marker::IpAddressRule;
+pub use file_system::{FileSystemLogFile, LOG_FOLDER_READ_INTERVAL, list_log_files};
 pub use javascript_expression::TranslationError;
 pub use log_entry_hash::create_log_entry_hash;
 pub use reader::{FailedFile, LogFile, LogFileReader, RawMatch, ReadResult};

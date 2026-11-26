@@ -146,6 +146,7 @@ impl IpAddressRule {
 
     /// True when the line contains an IP address that `replace_ip_addresses`
     /// replaces. The relay refuses such a line.
+    #[cfg(test)]
     pub fn contains_ip_address(&self, line: &str) -> bool {
         let haystack = to_code_unit_bytes(&line.encode_utf16().collect::<Vec<_>>());
         self.expressions

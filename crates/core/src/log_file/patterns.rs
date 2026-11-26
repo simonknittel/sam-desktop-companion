@@ -1,6 +1,6 @@
 //! The patterns of the log entries (`LOG_ANALYZER_ENTRY_PATTERNS` of SAM)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use fancy_regex::{Captures, Regex, RegexInput};
 
@@ -45,7 +45,11 @@ impl LogEntryPattern {
     }
 
     /// The named groups that took part in the match
-    pub fn groups(&self, captures: &Captures<'_, str>) -> BTreeMap<String, String> {
+    #[cfg(test)]
+    pub fn groups(
+        &self,
+        captures: &Captures<'_, str>,
+    ) -> std::collections::BTreeMap<String, String> {
         self.line_expression
             .capture_names()
             .flatten()

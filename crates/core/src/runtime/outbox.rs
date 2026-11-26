@@ -7,8 +7,9 @@ use std::sync::Arc;
 use chrono::{DateTime, SecondsFormat, Utc};
 
 use super::commands::OlderEntriesRequestId;
-use super::entry_store::{MAXIMUM_OWN_ENTRIES, OwnEntry};
+use super::entry_store::MAXIMUM_OWN_ENTRIES;
 use crate::local_access::LocalAccessLayer;
+use crate::log_file::RawMatch;
 use crate::protocol::{IsoDateTime, LogEntry};
 
 /// The outbox holds entries of the store, thus its limit is the limit of the
@@ -26,7 +27,7 @@ pub(crate) enum UploadKind {
 
 /// None for an entry that the relay service would refuse: a time that is
 /// not valid, or a line number above the limit of the protocol
-fn to_log_entry(entry: &OwnEntry) -> Option<LogEntry> {
+fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
     let event_at = DateTime::parse_from_rfc3339(&entry.iso_date)
         .ok()?
         .with_timezone(&Utc)
@@ -48,7 +49,7 @@ fn to_log_entry(entry: &OwnEntry) -> Option<LogEntry> {
 /// not fill the queue of the channel.
 #[derive(Default)]
 pub(crate) struct Outbox {
-    entries: VecDeque<(Arc<OwnEntry>, UploadKind)>,
+    entries: VecDeque<(Arc<RawMatch>, UploadKind)>,
 }
 
 impl Outbox {
@@ -64,7 +65,7 @@ impl Outbox {
     }
 
     /// Above the limit of the outbox, the oldest entries leave it
-    pub fn add(&mut self, entries: impl IntoIterator<Item = Arc<OwnEntry>>, kind: UploadKind) {
+    pub fn add(&mut self, entries: impl IntoIterator<Item = Arc<RawMatch>>, kind: UploadKind) {
         self.entries
             .extend(entries.into_iter().map(|entry| (entry, kind)));
         let excess_count = self.entries.len().saturating_sub(MAXIMUM_OUTBOX_ENTRIES);
@@ -89,7 +90,7 @@ impl Outbox {
         layer: &LocalAccessLayer,
         now: DateTime<Utc>,
     ) -> Vec<(UploadKind, LogEntry)> {
-        let taken: Vec<(Arc<OwnEntry>, UploadKind)> = self
+        let taken: Vec<(Arc<RawMatch>, UploadKind)> = self
             .entries
             .drain(..count.min(self.entries.len()))
             .collect();

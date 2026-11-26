@@ -16,7 +16,7 @@ use super::storage::{
     InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredFileContent, StoredState,
     TurnedOnAtByType,
 };
-use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
+use crate::log_file::{EntryWindow, LogFileRules};
 
 /// The parts of a log entry that the rules read
 pub trait LocalAccessEntry {
@@ -26,20 +26,6 @@ pub trait LocalAccessEntry {
     /// The key of the entry. The relay gives the keys of the entries that it
     /// has.
     fn key(&self) -> &str;
-}
-
-impl LocalAccessEntry for RawMatch {
-    fn entry_type(&self) -> &str {
-        &self.entry_type
-    }
-
-    fn iso_date(&self) -> &str {
-        &self.iso_date
-    }
-
-    fn key(&self) -> &str {
-        &self.hash
-    }
 }
 
 impl<Entry: LocalAccessEntry + ?Sized> LocalAccessEntry for &Entry {

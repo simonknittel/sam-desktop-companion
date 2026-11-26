@@ -17,7 +17,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 use super::commands::{OlderEntriesRequestId, RuntimeCommand};
-use super::entry_store::{OwnEntry, OwnEntryStore};
+use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, check_log_folder, read_log_folder};
 use super::labels::load_log_entry_type_categories;
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
@@ -34,7 +34,7 @@ use crate::local_access::{
     EntryTimeRange, LIVE_PERIOD_RETENTION_MILLISECONDS, LocalAccessLayer, ReadingEnd,
     RelayUploadState, find_time_range,
 };
-use crate::log_file::{EntryWindow, LogFileReader, LogFileRules};
+use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
@@ -94,7 +94,7 @@ fn to_iso_date_time(time: DateTime<Utc>) -> Option<IsoDateTime> {
 struct FirstUploadCheck {
     relay_check: KeyCheck,
     checked_keys: Vec<String>,
-    candidates: Vec<Arc<OwnEntry>>,
+    candidates: Vec<Arc<RawMatch>>,
 }
 
 struct ReadJob {
@@ -125,13 +125,13 @@ enum OlderEntriesStage {
     CheckingRelay {
         id: OlderEntriesRequestId,
         window: EntryWindow,
-        entries: Vec<Arc<OwnEntry>>,
+        entries: Vec<Arc<RawMatch>>,
         relay_check: KeyCheck,
     },
     WaitingForConfirmation {
         id: OlderEntriesRequestId,
         window: EntryWindow,
-        entries: Vec<Arc<OwnEntry>>,
+        entries: Vec<Arc<RawMatch>>,
         counts_by_type: BTreeMap<String, usize>,
     },
     Uploading {
@@ -308,7 +308,7 @@ fn create_announcement(
 }
 
 /// By the oldest version of the type
-fn count_by_rule_type(rules: &LogFileRules, entries: &[Arc<OwnEntry>]) -> BTreeMap<String, usize> {
+fn count_by_rule_type(rules: &LogFileRules, entries: &[Arc<RawMatch>]) -> BTreeMap<String, usize> {
     let mut counts_by_type = BTreeMap::new();
     for entry in entries {
         let rule_type = rules
@@ -930,7 +930,7 @@ impl RuntimeTask {
         }
     }
 
-    async fn handle_read_entries(&mut self, added: Vec<Arc<OwnEntry>>) {
+    async fn handle_read_entries(&mut self, added: Vec<Arc<RawMatch>>) {
         if !self.can_upload() {
             return;
         }
@@ -962,7 +962,7 @@ impl RuntimeTask {
         }
 
         let checked_keys: Vec<String> = self.waiting_keys.iter().cloned().collect();
-        let stored_entries: Vec<Arc<OwnEntry>> = checked_keys
+        let stored_entries: Vec<Arc<RawMatch>> = checked_keys
             .iter()
             .filter_map(|key| self.store.get(key))
             .cloned()
@@ -1009,7 +1009,7 @@ impl RuntimeTask {
     async fn finish_first_upload(
         &mut self,
         checked_keys: &[String],
-        missing_entries: Vec<Arc<OwnEntry>>,
+        missing_entries: Vec<Arc<RawMatch>>,
     ) {
         for key in checked_keys {
             self.waiting_keys.remove(key);
@@ -1018,7 +1018,7 @@ impl RuntimeTask {
         self.enqueue(missing_entries, UploadKind::Automatic).await;
 
         // The new lines of the reads during the check
-        let later_entries: Vec<Arc<OwnEntry>> = self
+        let later_entries: Vec<Arc<RawMatch>> = self
             .waiting_keys
             .drain()
             .filter_map(|key| self.store.get(&key).cloned())
@@ -1028,7 +1028,7 @@ impl RuntimeTask {
         self.enqueue(automatic_uploads, UploadKind::Automatic).await;
     }
 
-    async fn enqueue(&mut self, entries: Vec<Arc<OwnEntry>>, kind: UploadKind) {
+    async fn enqueue(&mut self, entries: Vec<Arc<RawMatch>>, kind: UploadKind) {
         if entries.is_empty() {
             return;
         }
@@ -1279,7 +1279,7 @@ impl RuntimeTask {
             return;
         };
 
-        let entries: Vec<Arc<OwnEntry>> = entries
+        let entries: Vec<Arc<RawMatch>> = entries
             .into_iter()
             .filter(|entry| !relay_keys.contains(&entry.hash))
             .collect();

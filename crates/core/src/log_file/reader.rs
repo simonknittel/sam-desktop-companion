@@ -1,6 +1,6 @@
 //! The reader of the log files (`logFileReader.ts` of SAM)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -58,8 +58,6 @@ pub struct RawMatch {
     pub raw_line: String,
     /// The key of the entry (see `create_log_entry_hash`)
     pub hash: String,
-    /// The named groups of `raw_line`
-    pub groups: BTreeMap<String, String>,
     /// The number of the first line of the match in its file. The first line
     /// has the number 1.
     pub line_number: u64,
@@ -267,26 +265,23 @@ fn collect_match(
     }
 
     // No pattern captures an IP address, thus the line with the marker still
-    // matches its pattern (decision 22 of the concept)
-    let groups = if raw_line == matched_text {
-        pattern.groups(&captures)
-    } else {
+    // matches its pattern (decision 22 of the concept). The relay checks it.
+    if raw_line != matched_text {
         match pattern.match_raw_line(&raw_line) {
-            Ok(Some(raw_line_captures)) => pattern.groups(&raw_line_captures),
+            Ok(Some(_)) => {}
             Ok(None) => return,
             Err(_) => {
                 collected.stopped_match_count += 1;
                 return;
             }
         }
-    };
+    }
 
     collected.matches.push(RawMatch {
         entry_type: pattern.entry_type.clone(),
         iso_date: iso_date.to_owned(),
         hash: create_log_entry_hash(&pattern.oldest_type, &raw_line),
         raw_line,
-        groups,
         line_number: line_numbering.line_number(line_start),
     });
 }

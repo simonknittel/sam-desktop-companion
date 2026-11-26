@@ -148,10 +148,6 @@ impl LogFileRules {
         })
     }
 
-    pub fn ip_address_rule(&self) -> &IpAddressRule {
-        &self.ip_address_rule
-    }
-
     /// The oldest type of the pattern chain of a type (see `supersedes` of
     /// the patterns). The hash of an entry uses it. `None` for an unknown
     /// type.

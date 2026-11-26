@@ -10,39 +10,14 @@ use crate::local_access::LocalAccessEntry;
 use crate::log_file::RawMatch;
 
 /// `MAXIMUM_OWN_ENTRIES` of the browser runtime. The entries of 14 days of
-/// play are usually far below it. Without the groups of the match, one entry
-/// uses less than 2 KB.
+/// play are usually far below it. One entry uses less than 2 KB.
 pub(crate) const MAXIMUM_OWN_ENTRIES: usize = 50_000;
 
 /// Above the limit, the store removes the oldest entries down to 90 % of the
 /// limit. Thus it sorts the entries only one time for many new entries.
 const ENTRIES_KEPT_AFTER_PRUNE: usize = MAXIMUM_OWN_ENTRIES / 10 * 9;
 
-/// A match without its groups: the runtime does not read them
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct OwnEntry {
-    pub entry_type: String,
-    pub iso_date: String,
-    /// With the IP marker
-    pub raw_line: String,
-    /// The key of the entry
-    pub hash: String,
-    pub line_number: u64,
-}
-
-impl From<RawMatch> for OwnEntry {
-    fn from(raw_match: RawMatch) -> Self {
-        Self {
-            entry_type: raw_match.entry_type,
-            iso_date: raw_match.iso_date,
-            raw_line: raw_match.raw_line,
-            hash: raw_match.hash,
-            line_number: raw_match.line_number,
-        }
-    }
-}
-
-impl LocalAccessEntry for Arc<OwnEntry> {
+impl LocalAccessEntry for Arc<RawMatch> {
     fn entry_type(&self) -> &str {
         &self.entry_type
     }
@@ -58,7 +33,7 @@ impl LocalAccessEntry for Arc<OwnEntry> {
 
 pub(crate) struct AppendedEntries {
     /// The entries that the store did not have
-    pub added: Vec<Arc<OwnEntry>>,
+    pub added: Vec<Arc<RawMatch>>,
     /// The keys of the entries that left the store above its limit
     pub removed_keys: Vec<String>,
 }
@@ -66,7 +41,7 @@ pub(crate) struct AppendedEntries {
 /// The own entries of the log folder, by their key
 #[derive(Default)]
 pub(crate) struct OwnEntryStore {
-    entries: HashMap<String, Arc<OwnEntry>>,
+    entries: HashMap<String, Arc<RawMatch>>,
     pruned_until: Option<String>,
 }
 
@@ -78,7 +53,7 @@ impl OwnEntryStore {
         self.pruned_until.as_deref()
     }
 
-    pub fn get(&self, key: &str) -> Option<&Arc<OwnEntry>> {
+    pub fn get(&self, key: &str) -> Option<&Arc<RawMatch>> {
         self.entries.get(key)
     }
 
@@ -86,7 +61,7 @@ impl OwnEntryStore {
         self.entries.keys()
     }
 
-    pub fn values(&self) -> impl Iterator<Item = &Arc<OwnEntry>> {
+    pub fn values(&self) -> impl Iterator<Item = &Arc<RawMatch>> {
         self.entries.values()
     }
 
@@ -103,7 +78,7 @@ impl OwnEntryStore {
             if self.entries.contains_key(&raw_match.hash) {
                 continue;
             }
-            let entry = Arc::new(OwnEntry::from(raw_match));
+            let entry = Arc::new(raw_match);
             self.entries.insert(entry.hash.clone(), Arc::clone(&entry));
             added.push(entry);
         }
@@ -124,7 +99,7 @@ impl OwnEntryStore {
             return Vec::new();
         }
 
-        let mut entries_by_age: Vec<&Arc<OwnEntry>> = self.entries.values().collect();
+        let mut entries_by_age: Vec<&Arc<RawMatch>> = self.entries.values().collect();
         // The game writes all timestamps in one format, thus the text order is
         // the time order
         entries_by_age.sort_by(|first, second| {
@@ -133,7 +108,7 @@ impl OwnEntryStore {
                 .cmp(&second.iso_date)
                 .then(first.line_number.cmp(&second.line_number))
         });
-        let pruned_entries: Vec<Arc<OwnEntry>> = entries_by_age
+        let pruned_entries: Vec<Arc<RawMatch>> = entries_by_age
             [..self.entries.len() - ENTRIES_KEPT_AFTER_PRUNE]
             .iter()
             .map(|entry| Arc::clone(entry))
@@ -159,8 +134,6 @@ impl OwnEntryStore {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::{ENTRIES_KEPT_AFTER_PRUNE, MAXIMUM_OWN_ENTRIES, OwnEntryStore};
     use crate::log_file::RawMatch;
 
@@ -177,7 +150,6 @@ mod tests {
             raw_line: format!("<{iso_date}> line {second}"),
             hash: format!("{second:064x}"),
             iso_date,
-            groups: BTreeMap::new(),
             line_number: second as u64 + 1,
         }
     }
