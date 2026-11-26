@@ -7,8 +7,7 @@ use std::time::Duration;
 use companion_core::channel::ConnectionTokenError;
 use companion_core::log_file::EntryWindow;
 use companion_core::login::{
-    HttpConnectionTokenSource, LogOutError, Login, LoginError, LoginState, LoginStatus,
-    SignedInIdentity,
+    LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
 use companion_core::protocol::RuntimeVersion;
 use companion_core::runtime::{
@@ -16,6 +15,7 @@ use companion_core::runtime::{
 };
 use companion_core::settings::{SamAddress, Settings, SettingsFile, SettingsFolder};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Task};
+use tokio::task::JoinError;
 
 use crate::autostart::AutostartEntry;
 use crate::tokio_bridge::{self, TokioTask};
@@ -46,9 +46,16 @@ pub enum PreparationProblem {
     NotStarted,
 }
 
+enum PreparationError {
+    Identity(ConnectionTokenError),
+    /// The diagnostics log tells why
+    NotStarted,
+}
+
 enum RuntimeSlot {
     None,
-    /// The program asks SAM for the citizen of the sign-in
+    /// The program asks SAM for the citizen of the sign-in, then starts the
+    /// runtime
     Preparing {
         _task: Task<()>,
     },
@@ -269,12 +276,40 @@ impl Companion {
             return;
         };
         let token_source = login.connection_token_source(self.settings.runtime_id.clone());
-        let identity_request = tokio_bridge::spawn(cx, async move {
-            let identity = token_source.request_identity().await;
-            identity.map(|identity| (identity, token_source))
+        let settings_folder = self.settings_folder.path().to_path_buf();
+        let runtime_id = self.settings.runtime_id.clone();
+        let runtime_version = self.runtime_version.clone();
+        let log_folder = self.settings.log_folder.clone();
+        let preparation = tokio_bridge::spawn(cx, async move {
+            let identity = token_source
+                .request_identity()
+                .await
+                .map_err(PreparationError::Identity)?;
+            let configuration = RuntimeConfiguration {
+                settings_folder,
+                citizen_id: identity.citizen_id.clone(),
+                runtime_id,
+                runtime_version,
+                log_folder,
+                timings: None,
+            };
+            // The load of the patterns and the check of the log folder block
+            // the thread, for example for some seconds with a network drive
+            let spawned = tokio::task::spawn_blocking(move || {
+                RuntimeHandle::spawn(configuration, token_source)
+            })
+            .await;
+            match spawned {
+                Ok(Ok(handle)) => Ok((identity, handle)),
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "the runtime did not start");
+                    Err(PreparationError::NotStarted)
+                }
+                Err(_) => Err(PreparationError::NotStarted),
+            }
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = identity_request.await;
+            let result = preparation.await;
             let _ = this.update(cx, |companion, cx| {
                 companion.finish_runtime_preparation(result, cx);
             });
@@ -284,28 +319,36 @@ impl Companion {
 
     fn finish_runtime_preparation(
         &mut self,
-        result: Result<
-            Result<(SignedInIdentity, HttpConnectionTokenSource), ConnectionTokenError>,
-            tokio::task::JoinError,
-        >,
+        result: Result<Result<(SignedInIdentity, RuntimeHandle), PreparationError>, JoinError>,
         cx: &mut Context<Self>,
     ) {
         let problem = match result {
-            Ok(Ok((identity, token_source))) => {
-                self.spawn_runtime(identity, token_source, cx);
+            Ok(Ok((identity, handle))) => {
+                self.use_runtime(identity.citizen_id, handle, cx);
                 cx.notify();
                 return;
             }
             // The state of the login tells it
-            Ok(Err(ConnectionTokenError::SessionEnded)) => {
+            Ok(Err(PreparationError::Identity(ConnectionTokenError::SessionEnded))) => {
                 self.runtime = RuntimeSlot::None;
                 cx.notify();
                 return;
             }
-            Ok(Err(ConnectionTokenError::AccessDenied)) => PreparationProblem::AccessDenied,
-            Ok(Err(ConnectionTokenError::Temporary | ConnectionTokenError::NoRelay)) | Err(_) => {
-                PreparationProblem::NotReachable
+            Ok(Err(PreparationError::NotStarted)) => {
+                self.runtime = RuntimeSlot::Failed {
+                    problem: PreparationProblem::NotStarted,
+                    _retry: None,
+                };
+                cx.notify();
+                return;
             }
+            Ok(Err(PreparationError::Identity(ConnectionTokenError::AccessDenied))) => {
+                PreparationProblem::AccessDenied
+            }
+            Ok(Err(PreparationError::Identity(
+                ConnectionTokenError::Temporary | ConnectionTokenError::NoRelay,
+            )))
+            | Err(_) => PreparationProblem::NotReachable,
         };
         tracing::info!(?problem, "the citizen of the sign-in is not known");
 
@@ -327,35 +370,7 @@ impl Companion {
         cx.notify();
     }
 
-    fn spawn_runtime(
-        &mut self,
-        identity: SignedInIdentity,
-        token_source: HttpConnectionTokenSource,
-        cx: &mut Context<Self>,
-    ) {
-        let configuration = RuntimeConfiguration {
-            settings_folder: self.settings_folder.path().to_path_buf(),
-            citizen_id: identity.citizen_id.clone(),
-            runtime_id: self.settings.runtime_id.clone(),
-            runtime_version: self.runtime_version.clone(),
-            log_folder: self.settings.log_folder.clone(),
-            timings: None,
-        };
-        let spawned = {
-            let _runtime_context = tokio_bridge::handle(cx).enter();
-            RuntimeHandle::spawn(configuration, token_source)
-        };
-        let handle = match spawned {
-            Ok(handle) => handle,
-            Err(error) => {
-                tracing::error!(%error, "the runtime did not start");
-                self.runtime = RuntimeSlot::Failed {
-                    problem: PreparationProblem::NotStarted,
-                    _retry: None,
-                };
-                return;
-            }
-        };
+    fn use_runtime(&mut self, citizen_id: String, handle: RuntimeHandle, cx: &mut Context<Self>) {
         if self.settings.is_runtime_started {
             let _ = handle.send(RuntimeCommand::Start);
         }
@@ -375,7 +390,7 @@ impl Companion {
         });
         tracing::info!("the runtime started");
         self.runtime = RuntimeSlot::Ready(Box::new(ActiveRuntime {
-            citizen_id: identity.citizen_id,
+            citizen_id,
             handle,
             snapshot,
             _snapshot_task: snapshot_task,
