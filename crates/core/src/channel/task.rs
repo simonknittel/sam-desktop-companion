@@ -632,9 +632,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn handle_opened_socket(&mut self, result: Result<Box<WebSocket>, OpenSocketError>) {
-        let Ok(socket) = result else {
-            self.end_connection(None);
-            return;
+        let socket = match result {
+            Ok(socket) => socket,
+            Err(error) => {
+                tracing::warn!(%error, "the connection to the relay service did not open");
+                self.end_connection(None);
+                return;
+            }
         };
         let (reader, writer) = split_socket(socket, self.timings.write_timeout);
         let Some(connection) = self.connection.as_mut() else {
@@ -678,8 +682,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // The relay service sends a newer message type only to a runtime of a
         // newer protocol version. Thus a message that is not valid is a
         // defect, and the client ignores it.
-        let Ok(message) = parse_down_message(text, &self.definitions) else {
-            return;
+        let message = match parse_down_message(text, &self.definitions) {
+            Ok(message) => message,
+            Err(error) => {
+                tracing::warn!(problem = ?error.problem, "the relay service sent a message that is not valid");
+                return;
+            }
         };
 
         match message.body {
@@ -1179,6 +1187,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         if self.connection.is_none() {
             return;
         }
+        tracing::info!(?reason, "the connection to the relay service ended");
         self.close_connection();
 
         if self.should_reconnect(reason) {

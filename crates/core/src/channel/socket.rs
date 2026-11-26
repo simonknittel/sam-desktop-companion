@@ -100,10 +100,8 @@ impl fmt::Debug for RelayUrl {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum OpenSocketError {
-    #[error("the root certificates of the operating system are not available")]
-    RootCertificatesNotAvailable,
-    #[error("the TLS configuration failed")]
-    TlsConfiguration,
+    #[error(transparent)]
+    Tls(#[from] TlsConfigurationError),
     #[error("the TCP connection failed")]
     TcpConnection,
     #[error("the WebSocket handshake failed")]
@@ -121,19 +119,10 @@ pub(crate) struct TlsConfiguration {
 impl TlsConfiguration {
     async fn get(&self) -> Result<Arc<ClientConfig>, OpenSocketError> {
         self.client_configuration
-            .get_or_try_init(|| async {
-                match load_client_configuration().await {
-                    Ok(client_configuration) => Ok(Arc::new(client_configuration)),
-                    Err(TlsConfigurationError::RootCertificatesNotAvailable) => {
-                        Err(OpenSocketError::RootCertificatesNotAvailable)
-                    }
-                    Err(TlsConfigurationError::Configuration) => {
-                        Err(OpenSocketError::TlsConfiguration)
-                    }
-                }
-            })
+            .get_or_try_init(|| async { load_client_configuration().await.map(Arc::new) })
             .await
             .cloned()
+            .map_err(OpenSocketError::from)
     }
 }
 
