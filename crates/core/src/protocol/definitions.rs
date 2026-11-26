@@ -62,6 +62,8 @@ struct CatalogFile {
     connectors: Vec<ConnectorEntry>,
     runtime_kinds: Vec<String>,
     relay_limits: RelayLimits,
+    desktop_companion_url_scheme: String,
+    desktop_companion_open_url: String,
 }
 
 #[derive(Deserialize)]
@@ -145,6 +147,8 @@ pub struct SharedDefinitions {
     runtime_kinds: Vec<RuntimeKind>,
     relay_limits: RelayLimits,
     log_entry_types: BTreeSet<String>,
+    desktop_companion_url_scheme: String,
+    desktop_companion_open_url: String,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -266,6 +270,8 @@ impl SharedDefinitions {
                 .filter_map(|kind| RuntimeKind::from_protocol_value(kind))
                 .collect(),
             relay_limits: catalog.relay_limits,
+            desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
+            desktop_companion_open_url: catalog.desktop_companion_open_url,
             log_entry_types: patterns
                 .patterns
                 .into_iter()
@@ -337,6 +343,17 @@ impl SharedDefinitions {
 
     pub fn relay_limits(&self) -> &RelayLimits {
         &self.relay_limits
+    }
+
+    /// The URL scheme that opens the desktop companion (decision 37)
+    pub fn desktop_companion_url_scheme(&self) -> &str {
+        &self.desktop_companion_url_scheme
+    }
+
+    /// The only URL of the scheme that the desktop companion accepts. It
+    /// only shows the window.
+    pub fn desktop_companion_open_url(&self) -> &str {
+        &self.desktop_companion_open_url
     }
 
     /// All types of the log entries, also the types of the old versions of
