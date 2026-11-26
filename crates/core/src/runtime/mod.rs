@@ -24,11 +24,17 @@
 
 mod commands;
 mod entry_store;
+mod folder_read;
+mod labels;
 mod outbox;
 mod snapshot;
+mod task;
 
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+
+use tokio::sync::{mpsc, watch};
 
 pub use commands::{OlderEntriesRequestId, RuntimeCommand, window_of_local_days};
 pub use snapshot::{
@@ -36,7 +42,7 @@ pub use snapshot::{
     RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
 };
 
-use crate::channel::ChannelTimings;
+use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::local_access::{InvalidCitizenIdError, LIVE_PERIOD_HEARTBEAT_INTERVAL};
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
@@ -110,3 +116,54 @@ pub enum RuntimeSpawnError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the runtime task does not run")]
 pub struct RuntimeStoppedError;
+
+/// The handle of the runtime task. When the last copy of the handle is
+/// dropped, the runtime quits like after `RuntimeHandle::quit`.
+#[derive(Clone)]
+pub struct RuntimeHandle {
+    commands: mpsc::UnboundedSender<RuntimeCommand>,
+    snapshot: watch::Receiver<RuntimeSnapshot>,
+}
+
+impl RuntimeHandle {
+    /// Starts the runtime task and its channel task on the current tokio
+    /// runtime. It loads the local access layer of the citizen, and checks
+    /// the log folder of the configuration. The runtime is stopped until
+    /// `RuntimeCommand::Start`.
+    pub fn spawn<Source: ConnectionTokenSource>(
+        configuration: RuntimeConfiguration,
+        token_source: Source,
+    ) -> Result<Self, RuntimeSpawnError> {
+        let (commands, snapshot) = task::spawn(configuration, token_source)?;
+        Ok(Self { commands, snapshot })
+    }
+
+    /// A receiver of the snapshot. `changed()` tells about each new snapshot.
+    pub fn snapshot(&self) -> watch::Receiver<RuntimeSnapshot> {
+        self.snapshot.clone()
+    }
+
+    /// The runtime handles the commands in their order
+    pub fn send(&self, command: RuntimeCommand) -> Result<(), RuntimeStoppedError> {
+        self.commands.send(command).map_err(|_| RuntimeStoppedError)
+    }
+
+    /// Ends the reading with `ReadingEnd::Quit`, and waits until the runtime
+    /// task ended. Call it before the program exits: a next start within 30
+    /// seconds then continues the live period.
+    pub async fn quit(&self) {
+        let mut snapshot = self.snapshot.clone();
+        if self.send(RuntimeCommand::Quit).is_err() {
+            return;
+        }
+        // The task drops the sender of the snapshot at its end
+        while snapshot.changed().await.is_ok() {}
+    }
+}
+
+/// A panic while the lock was held does not stop the runtime. The layer and
+/// the reader keep each change complete or undone, thus their values stay
+/// valid.
+fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
