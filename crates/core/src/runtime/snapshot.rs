@@ -1,0 +1,189 @@
+//! The state of the runtime that the UI shows
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use chrono::{DateTime, Utc};
+
+use super::commands::OlderEntriesRequestId;
+use crate::channel::ChannelState;
+use crate::log_file::EntryWindow;
+
+/// The state that the UI shows. The runtime publishes a new snapshot only
+/// when a value changed. Do not write a snapshot into a log: it contains the
+/// path of the log folder, and the path contains the name of the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuntimeSnapshot {
+    pub status: RuntimeStatus,
+    /// The last problem that the other fields do not show. None when there
+    /// is no problem.
+    pub problem: Option<RuntimeProblem>,
+    /// The connection to SAM. The status `Ended` with its `close_reason`
+    /// tells why nothing goes up, for example `ChannelCloseReason::NoRelay`
+    /// or `RelayCloseReason::UpdateNecessary` (the owner must get a new
+    /// build). `is_program_turned_off()` tells the switch of the
+    /// organization.
+    pub channel: ChannelState,
+    pub log_folder: LogFolderState,
+    /// The rules of the log entry types, in the categories and the order of
+    /// the sharing popover
+    pub log_entry_types: Vec<LogEntryTypeCategory>,
+    pub uploads: UploadSummary,
+    pub older_entries: OlderEntriesState,
+    /// The time of the newest line of the log files, for the Live-Status of
+    /// the own session
+    pub newest_log_line_at: Option<DateTime<Utc>>,
+    /// The oldest session start in the names of the log files, for the date
+    /// range of the older entries. None before the first read.
+    pub oldest_session_start: Option<DateTime<Utc>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeStatus {
+    /// The runtime does not read the log folder and does not connect to SAM
+    Stopped,
+    /// The runtime runs, but its first read of the log folder is not complete
+    /// yet. The first read takes the files of the last 7 days.
+    Starting,
+    /// The runtime reads the log folder live
+    Reading,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeProblem {
+    /// A start without a log folder. The runtime stays stopped.
+    NoLogFolder,
+    /// The file of the local access layer was not readable or not valid at
+    /// the start of the program. All types are off and no live period
+    /// applies. The next change of the types replaces the file.
+    LocalAccessNotLoaded,
+    /// A write of the file of the local access layer failed. The changed
+    /// value went back to its default: the types are off, or no live period
+    /// applies.
+    LocalAccessNotSaved,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogFolderState {
+    NotSelected,
+    /// The last check or read of the folder had no error
+    Readable {
+        path: PathBuf,
+        /// `Game.log` and the files in `logbackups/`. 0 can show the wrong
+        /// folder: the correct folder is the folder of the game version, for
+        /// example `StarCitizen\LIVE`.
+        log_file_count: usize,
+    },
+    /// The folder is missing or the program cannot read it. A running
+    /// runtime tries again at each read.
+    NotReadable {
+        path: PathBuf,
+    },
+}
+
+impl LogFolderState {
+    pub fn path(&self) -> Option<&PathBuf> {
+        match self {
+            Self::NotSelected => None,
+            Self::Readable { path, .. } | Self::NotReadable { path } => Some(path),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntryTypeCategory {
+    pub id: String,
+    /// German, like the sharing popover
+    pub title: String,
+    pub types: Vec<LogEntryTypeRule>,
+}
+
+/// The rule of one type. All versions of a type have one rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogEntryTypeRule {
+    /// The newest version of the type. Give it to
+    /// `RuntimeCommand::SetLogEntryTypes`.
+    pub entry_type: String,
+    /// The oldest version of the type: the key of
+    /// `OlderEntriesState::WaitingForConfirmation::counts_by_type`
+    pub oldest_type: String,
+    /// German, like the sharing popover
+    pub title: String,
+    pub is_on: bool,
+}
+
+/// The uploads since the start of the program
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UploadSummary {
+    /// The entries that the relay service accepted, also the older entries
+    pub entry_count: u64,
+    pub last_upload_at: Option<DateTime<Utc>>,
+}
+
+/// The request for older entries (decision 27): the owner selects a date
+/// range, the runtime counts the entries that SAM does not have, and uploads
+/// them only after the confirmation of the owner. One request at a time: a
+/// new request replaces the previous one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum OlderEntriesState {
+    #[default]
+    Idle,
+    /// The runtime reads the log files of the window and asks the relay
+    /// service for the keys of the entries that it has
+    Counting {
+        request_id: OlderEntriesRequestId,
+        window: EntryWindow,
+    },
+    /// Send `RuntimeCommand::ConfirmOlderEntries` with the id to upload the
+    /// entries, or `RuntimeCommand::CancelOlderEntries`
+    WaitingForConfirmation {
+        request_id: OlderEntriesRequestId,
+        window: EntryWindow,
+        /// The entries of the types that are on now. A type that the owner
+        /// turns off after the count does not go up. A type that the owner
+        /// turns on after the count needs a new count.
+        entry_count: usize,
+        /// The counted entries by the oldest version of their type, also of
+        /// the types that are off now
+        counts_by_type: BTreeMap<String, usize>,
+    },
+    /// The channel uploads the entries in batches at the rate of the relay
+    /// service. A stop pauses the upload until the next start.
+    Uploading {
+        request_id: OlderEntriesRequestId,
+        entry_count: usize,
+        uploaded_count: usize,
+    },
+    /// `uploaded_count` is less than `entry_count` when entries did not go
+    /// up, for example after a cancel, after the owner turned their type off,
+    /// or after the switch of the organization
+    Done {
+        request_id: OlderEntriesRequestId,
+        entry_count: usize,
+        uploaded_count: usize,
+    },
+    Failed {
+        request_id: OlderEntriesRequestId,
+        error: OlderEntriesError,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OlderEntriesError {
+    /// The runtime does not read the log folder
+    NotRunning,
+    /// The connection to SAM ended: no relay service, a refused token or an
+    /// ended login (see `RuntimeSnapshot::channel`)
+    RelayNotAvailable,
+    /// A log file of the window could not be read
+    ReadFailed,
+    /// The entries of the window are above the limit of the memory, thus the
+    /// count would miss the oldest ones. A shorter window can work.
+    TooManyEntries,
+    /// SAM did not tell which entries it has, for example without a
+    /// connection
+    RelayCheckFailed,
+    /// A stop or a different log folder ended the request before the
+    /// confirmation
+    Expired,
+}
