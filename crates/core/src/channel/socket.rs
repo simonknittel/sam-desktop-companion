@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -71,12 +71,25 @@ impl RelayUrl {
             .to_owned();
         let port = uri.port_u16().unwrap_or(default_port);
 
-        Ok(Self { uri, host, port })
+        let relay_url = Self { uri, host, port };
+        if !relay_url.is_secure() && !is_loopback_host(&relay_url.host) {
+            return Err(not_valid);
+        }
+        Ok(relay_url)
     }
 
     fn is_secure(&self) -> bool {
         self.uri.scheme_str() == Some("wss")
     }
+}
+
+/// The `hello` and the renewals send the connection token, thus a `ws` URL
+/// is valid only for the local stack, like the SAM address with `http`
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
 }
 
 impl fmt::Debug for RelayUrl {
@@ -275,6 +288,19 @@ pub(crate) fn split_socket(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_ws_only_for_a_loopback_host() {
+        for valid in [
+            "wss://relay.example.com/",
+            "ws://localhost:5220/",
+            "ws://127.0.0.1:1/",
+            "ws://[::1]:1/",
+        ] {
+            assert!(RelayUrl::parse(valid).is_ok(), "{valid}");
+        }
+        assert!(RelayUrl::parse("ws://relay.example.com/").is_err());
+    }
 
     /// TEST-NET-1 (RFC 5737): no host answers. A network drops the packets
     /// (the attempt hangs) or refuses them at once.
