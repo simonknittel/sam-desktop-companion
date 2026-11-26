@@ -23,6 +23,8 @@
 //! snapshot tells a new folder after `RuntimeCommand::SelectLogFolder`.
 
 mod commands;
+mod entry_store;
+mod outbox;
 mod snapshot;
 
 use std::path::PathBuf;
