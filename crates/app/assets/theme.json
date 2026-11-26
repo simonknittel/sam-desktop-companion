@@ -1,0 +1,52 @@
+{
+  "name": "SAM",
+  "author": "SAM",
+  "themes": [
+    {
+      "is_default": true,
+      "name": "SAM Dark",
+      "mode": "dark",
+      "mono_font.family": "Roboto Mono",
+      "radius": 4,
+      "radius.lg": 8,
+      "shadow": false,
+      "colors": {
+        "accent.background": "#ffffff0d",
+        "accent.foreground": "#f2f2f2",
+        "background": "neutral-900",
+        "border": "#ffffff33",
+        "caret": "#f2f2f2",
+        "danger.background": "#b92222",
+        "danger.foreground": "#f2f2f2",
+        "foreground": "#f2f2f2",
+        "info.background": "blue-500",
+        "info.foreground": "#f2f2f2",
+        "input.border": "#ffffff33",
+        "link": "#c22424",
+        "link.active": "#811818",
+        "link.hover": "#df5353",
+        "muted.background": "neutral-800",
+        "muted.foreground": "neutral-500",
+        "popover.background": "neutral-800",
+        "popover.foreground": "#f2f2f2",
+        "primary.active.background": "#811818",
+        "primary.background": "#c22424",
+        "primary.foreground": "neutral-50",
+        "primary.hover.background": "#df5353",
+        "ring": "#ffffff99",
+        "scrollbar.background": "#17171700",
+        "scrollbar.thumb.background": "#525252e6",
+        "scrollbar.thumb.hover.background": "#525252",
+        "secondary.background": "neutral-800",
+        "secondary.foreground": "#f2f2f2",
+        "selection.background": "#c2242466",
+        "success.background": "green-500",
+        "success.foreground": "#f2f2f2",
+        "switch.background": "neutral-700",
+        "warning.background": "yellow-500",
+        "warning.foreground": "neutral-900",
+        "window.border": "#ffffff33"
+      }
+    }
+  ]
+}
