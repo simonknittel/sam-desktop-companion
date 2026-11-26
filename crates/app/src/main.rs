@@ -283,8 +283,9 @@ fn run_program(
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
-    if let Some(open_url) = open_url {
-        register_url_scheme(open_url, program.address.clone(), cx);
+    match open_url {
+        Some(open_url) => register_url_scheme(open_url, program.address.clone(), cx),
+        None => tracing::error!("the shared definitions have no valid open URL"),
     }
     let companion = cx.new(|cx| Companion::new(program, cx));
     cx.set_global(GlobalCompanion(companion.clone()));
