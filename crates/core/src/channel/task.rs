@@ -1196,6 +1196,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.fail_key_requests(FeedEntryKeysError::Ended);
         }
         self.publish_state();
+        if reason
+            == Some(ChannelCloseReason::Relay(
+                RelayCloseReason::ProgramTurnedOff,
+            ))
+        {
+            // The caller can drop the receiver of the events
+            let _ = self.events.send(ChannelEvent::ProgramTurnedOff);
+        }
 
         self.apply_access_change();
     }

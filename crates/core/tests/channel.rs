@@ -577,6 +577,7 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
     channel
         .wait_for_state(ChannelState::is_program_turned_off)
         .await;
+    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 
     let entries = create_log_entries(&channel.definitions, 10, 1);
     channel
@@ -595,4 +596,22 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
 
     // The program can be on again: the channel tries again
     relay.next_connection().await.receive().await;
+}
+
+/// The runtime removes its live periods at this event, also when it reads
+/// the state only after the reconnect
+#[tokio::test]
+async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+
+    let mut connection = channel.connect(&mut relay).await;
+    connection.close(RelayCloseReason::ProgramTurnedOff).await;
+    relay.next_connection().await.welcome().await;
+    channel
+        .wait_for_state(|state| state.status == ChannelStatus::Connected)
+        .await;
+
+    assert!(!channel.state.borrow().is_program_turned_off());
+    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 }

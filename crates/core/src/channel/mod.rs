@@ -191,6 +191,11 @@ pub enum ChannelEvent {
         entry_count: usize,
         reason: ChannelDropReason,
     },
+    /// The relay service refused or closed the connection with
+    /// `program_turned_off`. The `watch` channel of the state keeps only the
+    /// newest state, thus a reconnect can replace the state with this reason
+    /// before the caller reads it. This event always arrives.
+    ProgramTurnedOff,
 }
 
 /// The events of the uploads. An unbounded channel, because the channel task

@@ -1123,9 +1123,30 @@ impl RuntimeTask {
             ChannelEvent::EntriesDropped { entry_count, .. } => {
                 self.ledger.settle(entry_count);
             }
+            ChannelEvent::ProgramTurnedOff => {
+                self.handle_program_turned_off().await;
+                return;
+            }
         }
 
         self.flush_outbox().await;
+    }
+
+    /// The switch removes the live periods also when the runtime did not see
+    /// the state with `program_turned_off`. Then the relay state follows the
+    /// current state of the channel again, because the channel can already
+    /// be connected again.
+    async fn handle_program_turned_off(&mut self) {
+        if !self.is_running {
+            return;
+        }
+
+        self.relay_state = RelayUploadState::Stopped;
+        let now = Utc::now();
+        self.update_layer(|layer| layer.set_relay_state(RelayUploadState::Stopped, now));
+
+        let state = self.current_channel_state();
+        self.handle_channel_state(state).await;
     }
 
     /// Reads the log files of the window and prepares the request: the
