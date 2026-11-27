@@ -14,9 +14,6 @@ use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
 use crate::http::read_body;
 use crate::protocol::{ConnectionToken, IsoDateTime, RuntimeId};
-use crate::settings::SamAddress;
-
-const CONNECTION_TOKEN_PATH: &str = "/api/remote-control-program/connection-token";
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
 
@@ -123,10 +120,10 @@ pub struct HttpConnectionTokenSource {
 }
 
 impl HttpConnectionTokenSource {
-    pub(super) fn new(inner: Arc<LoginInner>, address: &SamAddress, runtime_id: RuntimeId) -> Self {
+    pub(super) fn new(inner: Arc<LoginInner>, url: Url, runtime_id: RuntimeId) -> Self {
         Self {
             inner,
-            url: address.url_of_path(CONNECTION_TOKEN_PATH),
+            url,
             runtime_id,
         }
     }

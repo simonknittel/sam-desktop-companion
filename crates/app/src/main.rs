@@ -16,6 +16,7 @@ mod url_scheme;
 
 use std::path::Path;
 
+use companion_core::login::LoginDefinitions;
 use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
 use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
@@ -145,11 +146,16 @@ fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, S
     }
     let runtime_version =
         RuntimeVersion::parse(env!("CARGO_PKG_VERSION")).map_err(|_| StartProblem::NotStarted)?;
+    let login_definitions = LoginDefinitions::load().map_err(|error| {
+        tracing::error!(%error, "the login definitions are not valid");
+        StartProblem::NotStarted
+    })?;
     let tokio = TokioRuntime::start().map_err(|_| StartProblem::NotStarted)?;
 
     Ok(PreparedProgram {
         start: ProgramStart {
             address,
+            login_definitions,
             settings_folder,
             settings_file,
             settings: loaded.settings,

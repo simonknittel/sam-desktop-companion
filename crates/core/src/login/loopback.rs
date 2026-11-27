@@ -1,9 +1,10 @@
 //! The loopback listener for the redirect of the browser (RFC 8252 section
-//! 7.3): only on `127.0.0.1`, on a random port
+//! 7.3): only on the IPv4 loopback address of the redirect URI, on a random
+//! port
 
 use std::convert::Infallible;
 use std::io;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,9 +21,8 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, mpsc, oneshot};
 
+use super::definitions::LoopbackRedirectUri;
 use super::redirect::{AuthorizationCode, AuthorizationError, RedirectCheck, check_redirect};
-
-const CALLBACK_PATH: &str = "/callback";
 
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -69,6 +69,7 @@ fn create_page(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
 }
 
 struct ExpectedRedirect {
+    path: String,
     state: String,
     issuer: String,
 }
@@ -95,7 +96,7 @@ async fn answer_request(
     expected: &ExpectedRedirect,
     redirects: &mpsc::Sender<Redirect>,
 ) -> Response<Full<Bytes>> {
-    if request.method() != Method::GET || request.uri().path() != CALLBACK_PATH {
+    if request.method() != Method::GET || request.uri().path() != expected.path {
         return create_page(StatusCode::NOT_FOUND, NOT_FOUND_TEXT);
     }
 
@@ -141,15 +142,16 @@ async fn serve_connection(
 pub(crate) struct LoopbackListener {
     listener: TcpListener,
     redirect_uri: String,
+    path: String,
 }
 
 impl LoopbackListener {
-    pub async fn bind() -> io::Result<Self> {
-        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
-        let redirect_uri = format!("http://{}{CALLBACK_PATH}", listener.local_addr()?);
+    pub async fn bind(redirect_uri: &LoopbackRedirectUri) -> io::Result<Self> {
+        let listener = TcpListener::bind(SocketAddr::from((redirect_uri.address, 0))).await?;
         Ok(Self {
+            redirect_uri: redirect_uri.with_port(listener.local_addr()?.port()),
+            path: redirect_uri.path().to_owned(),
             listener,
-            redirect_uri,
         })
     }
 
@@ -166,6 +168,7 @@ impl LoopbackListener {
         issuer: String,
     ) -> (Result<AuthorizationCode, AuthorizationError>, BrowserAnswer) {
         let expected = Arc::new(ExpectedRedirect {
+            path: self.path,
             state: expected_state,
             issuer,
         });

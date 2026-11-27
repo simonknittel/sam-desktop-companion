@@ -7,7 +7,7 @@ use std::time::Duration;
 use companion_core::channel::ConnectionTokenError;
 use companion_core::log_file::EntryWindow;
 use companion_core::login::{
-    LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
+    LogOutError, Login, LoginDefinitions, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
 use companion_core::protocol::RuntimeVersion;
 use companion_core::runtime::{
@@ -28,6 +28,7 @@ const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ProgramStart {
     pub address: SamAddress,
+    pub login_definitions: LoginDefinitions,
     pub settings_folder: SettingsFolder,
     pub settings_file: SettingsFile,
     pub settings: Settings,
@@ -115,7 +116,7 @@ impl Global for GlobalCompanion {}
 impl Companion {
     pub fn new(start: ProgramStart, cx: &mut Context<Self>) -> Self {
         let address = start.address.clone();
-        let opened_login = tokio_bridge::spawn(cx, Login::open(address));
+        let opened_login = tokio_bridge::spawn(cx, Login::open(address, start.login_definitions));
         let login_task = cx.spawn(async move |this, cx| {
             let Ok(login) = opened_login.await else {
                 return;

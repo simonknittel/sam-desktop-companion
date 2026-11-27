@@ -7,9 +7,11 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, OnceCell, watch};
 use tokio::time::Instant;
+use url::Url;
 
 use super::connection_token::{HttpConnectionTokenSource, SignedInIdentity};
 use super::credential_store::{CredentialStore, CredentialStoreError, RefreshTokenStore};
+use super::definitions::{LoginDefinitions, LoopbackRedirectUri};
 use super::loopback::LoopbackListener;
 use super::oauth::{
     self, AccessToken, AuthorizationServer, OAuthClient, RefreshToken, SamRequestError,
@@ -201,6 +203,8 @@ async fn open_browser(url: String) -> bool {
 pub(super) struct LoginInner {
     address: SamAddress,
     client: OAuthClient,
+    redirect_uri: LoopbackRedirectUri,
+    connection_token_url: Url,
     pub(super) http: HttpClient,
     authorization_server: OnceCell<AuthorizationServer>,
     /// Also puts the refreshes one after the other: SAM revokes the sign-in
@@ -428,7 +432,7 @@ impl Login {
     /// Opens the credential store of the operating system and reads the
     /// sign-in of the address. Without a credential store, the sign-in lasts
     /// only until the program ends.
-    pub async fn open(address: SamAddress) -> Self {
+    pub async fn open(address: SamAddress, definitions: LoginDefinitions) -> Self {
         let opened = {
             let address = address.clone();
             run_blocking(move || CredentialStore::open(&address)).await
@@ -440,12 +444,13 @@ impl Login {
                 None
             }
         };
-        Self::open_with_store(address, store).await
+        Self::open_with_store(address, definitions, store).await
     }
 
     /// With a different store of the refresh token, for example in a test
     pub async fn open_with_store(
         address: SamAddress,
+        definitions: LoginDefinitions,
         store: Option<Arc<dyn RefreshTokenStore>>,
     ) -> Self {
         let mut state = LoginState::default();
@@ -473,7 +478,9 @@ impl Login {
 
         Self {
             inner: Arc::new(LoginInner {
-                client: OAuthClient::new(&address),
+                client: OAuthClient::new(&address, &definitions),
+                connection_token_url: address.url_of_path(&definitions.connection_token_path),
+                redirect_uri: definitions.redirect_uri,
                 address,
                 http: HttpClient::default(),
                 authorization_server: OnceCell::new(),
@@ -505,7 +512,7 @@ impl Login {
 
         let server = self.inner.authorization_server().await?;
         let secrets = AuthorizationSecrets::create()?;
-        let listener = LoopbackListener::bind()
+        let listener = LoopbackListener::bind(&self.inner.redirect_uri)
             .await
             .map_err(|_| LoginError::ListenerNotAvailable)?;
         let authorize_url = oauth::create_authorization_url(
@@ -555,7 +562,8 @@ impl Login {
 
     /// The connection tokens of the runtime with this sign-in
     pub fn connection_token_source(&self, runtime_id: RuntimeId) -> HttpConnectionTokenSource {
-        HttpConnectionTokenSource::new(Arc::clone(&self.inner), &self.inner.address, runtime_id)
+        let url = self.inner.connection_token_url.clone();
+        HttpConnectionTokenSource::new(Arc::clone(&self.inner), url, runtime_id)
     }
 }
 

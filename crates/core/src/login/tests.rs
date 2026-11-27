@@ -117,7 +117,9 @@ fn accepts_only_the_redirect_of_this_login() {
 
 #[tokio::test]
 async fn answers_the_browser_after_the_exchange_of_the_code() {
-    let listener = LoopbackListener::bind().await.unwrap();
+    let listener = LoopbackListener::bind(&LoginDefinitions::load().unwrap().redirect_uri)
+        .await
+        .unwrap();
     let redirect_uri = listener.redirect_uri().to_owned();
     assert!(redirect_uri.starts_with("http://127.0.0.1:"));
     assert!(redirect_uri.ends_with("/callback"));
@@ -166,7 +168,9 @@ async fn answers_the_browser_after_the_exchange_of_the_code() {
 /// timeout
 #[tokio::test]
 async fn closes_the_connections_above_the_limit_at_once() {
-    let listener = LoopbackListener::bind().await.unwrap();
+    let listener = LoopbackListener::bind(&LoginDefinitions::load().unwrap().redirect_uri)
+        .await
+        .unwrap();
     let redirect_uri = listener.redirect_uri().to_owned();
     let address = redirect_uri
         .trim_start_matches("http://")
@@ -448,6 +452,7 @@ impl FakeSam {
         store.save("refresh-0").unwrap();
         let login = Login::open_with_store(
             self.address.clone(),
+            LoginDefinitions::load().unwrap(),
             Some(Arc::clone(&store) as Arc<dyn RefreshTokenStore>),
         )
         .await;

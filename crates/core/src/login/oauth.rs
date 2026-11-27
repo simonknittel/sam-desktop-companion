@@ -9,17 +9,11 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use url::Url;
 
+use super::definitions::LoginDefinitions;
 use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationCode;
 use crate::http::{HttpClient, HttpError, read_body};
 use crate::settings::SamAddress;
-
-const AUTHORIZATION_SERVER_METADATA_PATH: &str = "/.well-known/oauth-authorization-server";
-const PROTECTED_RESOURCE_METADATA_PATH: &str =
-    "/.well-known/oauth-protected-resource/api/remote-control-program";
-const RESOURCE_PATH: &str = "/api/remote-control-program";
-const CLIENT_ID_PATH: &str = "/api/remote-control-program/desktop-companion/client-metadata.json";
-const SCOPE: &str = "remote_control_program";
 
 const MAXIMUM_METADATA_BYTES: usize = 64 * 1024;
 const MAXIMUM_TOKEN_ANSWER_BYTES: usize = 16 * 1024;
@@ -82,13 +76,21 @@ pub(crate) struct OAuthClient {
     pub client_id: String,
     /// The audience of the access tokens (RFC 8707)
     pub resource: String,
+    scope: String,
+    authorization_server_metadata_url: Url,
+    protected_resource_metadata_url: Url,
 }
 
 impl OAuthClient {
-    pub fn new(address: &SamAddress) -> Self {
+    pub fn new(address: &SamAddress, definitions: &LoginDefinitions) -> Self {
         Self {
-            client_id: address.url_of_path(CLIENT_ID_PATH).into(),
-            resource: address.url_of_path(RESOURCE_PATH).into(),
+            client_id: address.url_of_path(&definitions.client_id_path).into(),
+            resource: address.url_of_path(&definitions.resource_path).into(),
+            scope: definitions.scope.clone(),
+            authorization_server_metadata_url: address
+                .url_of_path(&definitions.authorization_server_metadata_path),
+            protected_resource_metadata_url: address
+                .url_of_path(&definitions.protected_resource_metadata_path),
         }
     }
 }
@@ -223,13 +225,10 @@ pub(crate) async fn discover(
     client: &OAuthClient,
 ) -> Result<AuthorizationServer, SamRequestError> {
     let http = http.get().await?;
-    let metadata: AuthorizationServerMetadata = get_json(
-        http,
-        address.url_of_path(AUTHORIZATION_SERVER_METADATA_PATH),
-    )
-    .await?;
+    let metadata: AuthorizationServerMetadata =
+        get_json(http, client.authorization_server_metadata_url.clone()).await?;
     let resource_metadata: ProtectedResourceMetadata =
-        get_json(http, address.url_of_path(PROTECTED_RESOURCE_METADATA_PATH)).await?;
+        get_json(http, client.protected_resource_metadata_url.clone()).await?;
 
     let is_valid_issuer = metadata.issuer == address.issuer()
         && resource_metadata.resource == client.resource
@@ -274,18 +273,18 @@ pub(crate) fn create_authorization_url(
         .append_pair("code_challenge", &secrets.code_challenge)
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &secrets.state)
-        .append_pair("scope", SCOPE)
+        .append_pair("scope", &client.scope)
         .append_pair("resource", &client.resource);
     url
 }
 
-fn parse_token_answer(body: &[u8]) -> Result<TokenAnswer, SamRequestError> {
+fn parse_token_answer(body: &[u8], client: &OAuthClient) -> Result<TokenAnswer, SamRequestError> {
     let not_valid = SamRequestError::AnswerNotValid;
     let answer: TokenAnswerBody = serde_json::from_slice(body).map_err(|_| not_valid)?;
     let has_scope = answer
         .scope
         .as_deref()
-        .is_none_or(|scope| scope.split(' ').any(|scope| scope == SCOPE));
+        .is_none_or(|scope| scope.split(' ').any(|scope| scope == client.scope));
     let expires_in = Duration::from_secs(answer.expires_in);
     if !answer.token_type.eq_ignore_ascii_case("Bearer")
         || !has_scope
@@ -303,13 +302,16 @@ fn parse_token_answer(body: &[u8]) -> Result<TokenAnswer, SamRequestError> {
 }
 
 /// Never logs the body: it contains the tokens
-async fn read_token_answer(response: Response) -> Result<TokenAnswer, TokenRequestError> {
+async fn read_token_answer(
+    response: Response,
+    client: &OAuthClient,
+) -> Result<TokenAnswer, TokenRequestError> {
     let status = response.status();
     let body = read_body(response, MAXIMUM_TOKEN_ANSWER_BYTES)
         .await
         .map_err(SamRequestError::from)?;
     if status == StatusCode::OK {
-        return Ok(parse_token_answer(&body)?);
+        return Ok(parse_token_answer(&body, client)?);
     }
 
     let error = serde_json::from_slice::<ErrorBody>(&body)
@@ -331,6 +333,7 @@ async fn read_token_answer(response: Response) -> Result<TokenAnswer, TokenReque
 async fn request_tokens(
     http: &HttpClient,
     server: &AuthorizationServer,
+    client: &OAuthClient,
     form: &[(&str, &str)],
 ) -> Result<TokenAnswer, TokenRequestError> {
     let response = http
@@ -342,7 +345,7 @@ async fn request_tokens(
         .send()
         .await
         .map_err(|_| SamRequestError::NotReachable)?;
-    read_token_answer(response).await
+    read_token_answer(response, client).await
 }
 
 pub(crate) async fn exchange_code(
@@ -356,6 +359,7 @@ pub(crate) async fn exchange_code(
     request_tokens(
         http,
         server,
+        client,
         &[
             ("grant_type", "authorization_code"),
             ("code", code.as_str()),
@@ -379,6 +383,7 @@ pub(crate) async fn refresh(
     request_tokens(
         http,
         server,
+        client,
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),

@@ -5,7 +5,8 @@
 //! system, the access token only in memory, and the connection tokens of the
 //! runtime.
 //!
-//! - [`Login::open`] reads the sign-in of the SAM address at the start.
+//! - [`Login::open`] reads the sign-in of the SAM address at the start, with
+//!   the values of [`LoginDefinitions::load`].
 //! - The UI starts a login with [`Login::start_log_in`], shows
 //!   [`PendingLogin::authorize_url`] as a link when the browser did not
 //!   start, and waits for [`PendingLogin::finish`]. [`Login::state`] tells
@@ -15,6 +16,7 @@
 
 mod connection_token;
 mod credential_store;
+mod definitions;
 mod loopback;
 mod oauth;
 mod pkce;
@@ -26,6 +28,7 @@ mod tests;
 
 pub use connection_token::{HttpConnectionTokenSource, SignedInIdentity};
 pub use credential_store::{CredentialStore, CredentialStoreError, RefreshTokenStore};
+pub use definitions::LoginDefinitions;
 pub use oauth::{SamRequestError, TokenRequestError};
 pub use pkce::RandomNotAvailableError;
 pub use redirect::AuthorizationError;
