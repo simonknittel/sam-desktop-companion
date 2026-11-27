@@ -20,19 +20,6 @@ use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{NoteTone, folder_text, log_entry_type_count_text};
 
-fn has_type_on(snapshot: &RuntimeSnapshot) -> bool {
-    snapshot
-        .log_entry_types
-        .iter()
-        .flat_map(|category| &category.types)
-        .any(|rule| rule.is_on)
-}
-
-/// The owner must do something in the settings of the connector
-fn needs_owner(snapshot: &RuntimeSnapshot) -> bool {
-    !matches!(snapshot.log_folder, LogFolderState::Readable { .. }) || !has_type_on(snapshot)
-}
-
 fn guide_topic(title: &str, text: &str) -> AnyElement {
     v_flex()
         .gap_1()
@@ -80,16 +67,6 @@ impl MainWindow {
         let Some(snapshot) = self.companion.read(cx).snapshot().cloned() else {
             return secondary_text("Wird vorbereitet …").into_any_element();
         };
-
-        // Without a type that is on, the list of the types is the next step.
-        // It opens when the connector starts to need the owner, and does not
-        // close by itself: the owner who does the next step is in the middle
-        // of it.
-        let is_needed = needs_owner(&snapshot);
-        if is_needed && !self.did_game_logs_need_owner && !has_type_on(&snapshot) {
-            self.open_parts.insert(Part::Types);
-        }
-        self.did_game_logs_need_owner = is_needed;
 
         let mut content = self.render_game_logs_content(&snapshot, cx);
         if snapshot.status == RuntimeStatus::Starting {

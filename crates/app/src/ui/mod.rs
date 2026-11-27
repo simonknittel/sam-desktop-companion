@@ -82,11 +82,9 @@ pub struct MainWindow {
     companion: Entity<Companion>,
     tab: MainTab,
     connector_tab: ConnectorTab,
-    /// The parts that the owner opened. The parts of the next steps open by
-    /// themselves, like in the sharing popover.
+    /// The parts that the owner opened. Each part is closed until the owner
+    /// opens it, like in the sharing popover.
     open_parts: HashSet<Part>,
-    /// The connector needed the owner at the last render
-    did_game_logs_need_owner: bool,
     first_day_input: Entity<InputState>,
     last_day_input: Entity<InputState>,
     date_range_error: Option<DateRangeError>,
@@ -129,7 +127,6 @@ impl MainWindow {
             tab: MainTab::Runtime,
             connector_tab: ConnectorTab::GameLogs,
             open_parts: HashSet::new(),
-            did_game_logs_need_owner: false,
             first_day_input,
             last_day_input,
             date_range_error: None,
