@@ -1,0 +1,4 @@
+# The program contains text files of the repository (for example the shared
+# definitions). LF on each system keeps the program file the same, also with
+# core.autocrlf of Git for Windows.
+* text=auto eol=lf
