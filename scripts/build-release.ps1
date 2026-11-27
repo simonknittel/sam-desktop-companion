@@ -187,7 +187,6 @@ try {
     $env:CC_x86_64_pc_windows_msvc = $cCompiler
     $env:RC = $resourceCompiler
     $env:GPUI_FXC_PATH = $shaderCompiler
-    $env:SAM_DEFAULT_BASE_URL = $defaultBaseUrl
 
     # Rust
 
