@@ -4,7 +4,7 @@
 
 mod account;
 mod components;
-mod connectors_tab;
+mod connector_tabs;
 mod message_window;
 mod older_entries_part;
 mod runtime_tab;
@@ -18,8 +18,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
-    div, px,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, px,
 };
 
 pub use message_window::open_message_window;
@@ -52,18 +52,36 @@ impl MainTab {
     }
 }
 
+/// The sub-tabs of the tab "Connectors": one for each connector, like the
+/// sub-tabs of the runtimes in the sharing popover of SAM
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectorTab {
+    GameLogs,
+    Grpc,
+}
+
+impl ConnectorTab {
+    const ALL: [Self; 2] = [Self::GameLogs, Self::Grpc];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::GameLogs => "Game Logs",
+            Self::Grpc => "gRPC",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
-    GameLogs,
     Guide,
     Types,
     OlderEntries,
-    Grpc,
 }
 
 pub struct MainWindow {
     companion: Entity<Companion>,
     tab: MainTab,
+    connector_tab: ConnectorTab,
     /// The parts that the owner opened. The parts of the next steps open by
     /// themselves, like in the sharing popover.
     open_parts: HashSet<Part>,
@@ -109,6 +127,7 @@ impl MainWindow {
         Self {
             companion,
             tab: MainTab::Runtime,
+            connector_tab: ConnectorTab::GameLogs,
             open_parts: HashSet::new(),
             did_game_logs_need_owner: false,
             first_day_input,
@@ -141,33 +160,51 @@ impl MainWindow {
         let theme = cx.theme();
         let mono_font = theme.mono_font_family.clone();
         let ring = theme.ring;
-        let last_index = MainTab::ALL.len() - 1;
 
         Tabs::new("main-tabs")
             .flex()
             .children(MainTab::ALL.into_iter().enumerate().map(|(index, tab)| {
-                let is_selected = self.tab == tab;
-                Tab::new(("main-tab", index))
-                    .selected(is_selected)
-                    .set_position(index + 1, MainTab::ALL.len())
-                    .on_click(cx.listener(move |view, _, _, cx| {
-                        view.tab = tab;
-                        cx.notify();
-                    }))
-                    .flex()
-                    .items_center()
-                    .h_8()
-                    .px_3()
-                    .border_1()
-                    .border_color(SamColors::tab_border())
-                    .font_family(mono_font.clone())
-                    .text_sm()
-                    .cursor_pointer()
-                    .when_first(index == 0)
-                    .when_last(index == last_index)
-                    .map_selection(is_selected, ring)
-                    .child(tab.label().to_uppercase())
+                styled_tab(
+                    ("main-tab", index),
+                    tab.label(),
+                    self.tab == tab,
+                    (index, MainTab::ALL.len()),
+                    &mono_font,
+                    ring,
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.tab = tab;
+                    cx.notify();
+                }))
             }))
+    }
+
+    pub(super) fn render_connector_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mono_font = theme.mono_font_family.clone();
+        let ring = theme.ring;
+
+        Tabs::new("connector-tabs")
+            .flex()
+            .children(
+                ConnectorTab::ALL
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, tab)| {
+                        styled_tab(
+                            ("connector-tab", index),
+                            tab.label(),
+                            self.connector_tab == tab,
+                            (index, ConnectorTab::ALL.len()),
+                            &mono_font,
+                            ring,
+                        )
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.connector_tab = tab;
+                            cx.notify();
+                        }))
+                    }),
+            )
     }
 
     fn render_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -189,6 +226,35 @@ impl MainWindow {
             .child(tab_content)
             .into_any_element()
     }
+}
+
+/// One tab in the look of the tabs of SAM. `position` is the index of the
+/// tab and the count of the tabs of its list.
+fn styled_tab(
+    id: (&'static str, usize),
+    label: &str,
+    is_selected: bool,
+    position: (usize, usize),
+    mono_font: &SharedString,
+    ring: gpui_kit::Hsla,
+) -> Tab {
+    let (index, count) = position;
+    Tab::new(id)
+        .selected(is_selected)
+        .set_position(index + 1, count)
+        .flex()
+        .items_center()
+        .h_8()
+        .px_3()
+        .border_1()
+        .border_color(SamColors::tab_border())
+        .font_family(mono_font.clone())
+        .text_sm()
+        .cursor_pointer()
+        .when_first(index == 0)
+        .when_last(index + 1 == count)
+        .map_selection(is_selected, ring)
+        .child(label.to_uppercase())
 }
 
 /// The look of the tabs of SAM: one bordered row with rounded ends

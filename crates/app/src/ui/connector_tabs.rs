@@ -16,7 +16,7 @@ use super::components::{
     ButtonKind, button, collapsible, definition_row, note, secondary_text, switch_row,
     truncated_text,
 };
-use super::{MainWindow, Part};
+use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{NoteTone, folder_text, log_entry_type_count_text};
 
@@ -65,75 +65,45 @@ fn guide_topics() -> Vec<AnyElement> {
 
 impl MainWindow {
     pub(super) fn render_connectors_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let content = match self.connector_tab {
+            ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
+            ConnectorTab::Grpc => self.render_grpc_tab(),
+        };
+        v_flex()
+            .gap_4()
+            .child(self.render_connector_tabs(cx))
+            .child(content)
+            .into_any_element()
+    }
+
+    fn render_game_logs_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(snapshot) = self.companion.read(cx).snapshot().cloned() else {
             return secondary_text("Wird vorbereitet …").into_any_element();
         };
 
-        // Open while the connector needs the owner. It does not close by
-        // itself: the owner who does the next step is in the middle of it.
+        // Without a type that is on, the list of the types is the next step.
+        // It opens when the connector starts to need the owner, and does not
+        // close by itself: the owner who does the next step is in the middle
+        // of it.
         let is_needed = needs_owner(&snapshot);
-        if is_needed && !self.did_game_logs_need_owner {
-            self.open_parts.insert(Part::GameLogs);
-            // Without a type that is on, the list is the next step
-            if !has_type_on(&snapshot) {
-                self.open_parts.insert(Part::Types);
-            }
+        if is_needed && !self.did_game_logs_need_owner && !has_type_on(&snapshot) {
+            self.open_parts.insert(Part::Types);
         }
         self.did_game_logs_need_owner = is_needed;
 
-        let game_logs = self.render_game_logs_part(&snapshot, cx);
-        let grpc = collapsible(
-            "grpc",
-            "gRPC",
-            Some("Kommt bald".into()),
-            self.is_open(Part::Grpc),
-            self.toggle_listener(Part::Grpc, cx),
-            || {
-                vec![
-                    secondary_text(
-                        "Dieser Connector liest später Live-Daten über die gRPC-Schnittstelle des Spiels. Er kommt bald.",
-                    )
-                    .into_any_element(),
-                ]
-            },
-            cx,
-        );
-
-        v_flex()
-            .gap_3()
-            .child(game_logs)
-            .child(grpc)
-            .into_any_element()
+        let mut content = self.render_game_logs_content(&snapshot, cx);
+        if snapshot.status == RuntimeStatus::Starting {
+            content.insert(
+                0,
+                secondary_text("Logs werden gelesen …").into_any_element(),
+            );
+        }
+        v_flex().gap_3().children(content).into_any_element()
     }
 
-    fn render_game_logs_part(
-        &mut self,
-        snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let is_expanded = self.is_open(Part::GameLogs);
-        let folder = folder_text(&snapshot.log_folder);
-        let type_count = log_entry_type_count_text(&snapshot.log_entry_types);
-        let summary = if snapshot.status == RuntimeStatus::Starting {
-            "Logs werden gelesen …".to_owned()
-        } else {
-            format!("{folder}, {type_count} Typen")
-        };
-
-        let toggle = self.toggle_listener(Part::GameLogs, cx);
-        let content = if is_expanded {
-            self.render_game_logs_content(snapshot, cx)
-        } else {
-            Vec::new()
-        };
-        collapsible(
-            "game-logs",
-            "Game Logs",
-            (!is_expanded || snapshot.status == RuntimeStatus::Starting).then(|| summary.into()),
-            is_expanded,
-            toggle,
-            || content,
-            cx,
+    fn render_grpc_tab(&self) -> AnyElement {
+        secondary_text(
+            "Dieser Connector liest später Live-Daten über die gRPC-Schnittstelle des Spiels. Er kommt bald.",
         )
         .into_any_element()
     }
