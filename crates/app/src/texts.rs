@@ -224,7 +224,7 @@ pub fn login_error_text(error: &LoginError) -> &'static str {
             sam_request_error_text(*error)
         }
         LoginError::RandomNotAvailable(_) | LoginError::ListenerNotAvailable => {
-            "Die Anmeldung konnte auf diesem Rechner nicht gestartet werden. Starte das Programm neu und versuche es erneut."
+            "Die Anmeldung konnte auf diesem Rechner nicht gestartet werden. Starte den SAM Desktop Companion neu und versuche es erneut."
         }
         LoginError::TimedOut => "Die Anmeldung hat zu lange gedauert. Versuche es erneut.",
         LoginError::Authorization(AuthorizationError::AccessDenied) => {
@@ -263,10 +263,10 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
 pub fn credential_store_problem_text(problem: CredentialStoreProblem) -> &'static str {
     match problem {
         CredentialStoreProblem::NotAvailable => {
-            "Der Schlüsselbund des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du das Programm beendest."
+            "Der Schlüsselbund des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du den SAM Desktop Companion beendest."
         }
         CredentialStoreProblem::NotSaved => {
-            "Der Schlüsselbund des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du das Programm beendest."
+            "Der Schlüsselbund des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du den SAM Desktop Companion beendest."
         }
     }
 }

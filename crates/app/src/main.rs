@@ -67,8 +67,9 @@ impl StartProblem {
                 "Der {PROGRAM_NAME} läuft schon. Öffne ihn über sein Symbol im Infobereich der Taskleiste."
             ),
             Self::NotStarted => {
-                "Das Programm konnte nicht gestartet werden. Starte deinen Computer neu und versuche es erneut."
-                    .to_owned()
+                format!(
+                "Der {PROGRAM_NAME} konnte nicht gestartet werden. Starte deinen Computer neu und versuche es erneut."
+            )
             }
         }
     }

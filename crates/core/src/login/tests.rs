@@ -160,7 +160,7 @@ async fn answers_the_browser_after_the_exchange_of_the_code() {
         page.text()
             .await
             .unwrap()
-            .contains("Anmeldung abgeschlossen. Du kannst dieses Fenster schließen.")
+            .contains("Anmeldung abgeschlossen")
     );
 }
 

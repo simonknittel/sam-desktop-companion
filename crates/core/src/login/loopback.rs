@@ -42,14 +42,56 @@ pub(super) const MAXIMUM_CONNECTIONS: usize = 16;
 /// After an error of `accept()`, for example with too many open files
 const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 
-const SIGNED_IN_TEXT: &str = "Anmeldung abgeschlossen. Du kannst dieses Fenster schließen.";
-const NOT_SIGNED_IN_TEXT: &str = "Die Anmeldung ist fehlgeschlagen. Du kannst dieses Fenster schließen und die Anmeldung im SAM Desktop Companion erneut starten.";
-const NOT_FOUND_TEXT: &str = "Diese Seite gibt es nicht.";
+/// The heading and the text of a page for the browser
+struct Page {
+    heading: &'static str,
+    text: &'static str,
+    is_error: bool,
+}
+
+const SIGNED_IN_PAGE: Page = Page {
+    heading: "Anmeldung abgeschlossen",
+    text: "Du kannst dieses Fenster schließen und zum SAM Desktop Companion zurückkehren.",
+    is_error: false,
+};
+const NOT_SIGNED_IN_PAGE: Page = Page {
+    heading: "Anmeldung fehlgeschlagen",
+    text: "Du kannst dieses Fenster schließen und die Anmeldung im SAM Desktop Companion erneut starten.",
+    is_error: true,
+};
+const NOT_FOUND_PAGE: Page = Page {
+    heading: "Nicht gefunden",
+    text: "Diese Seite gibt es nicht.",
+    is_error: true,
+};
+
+/// The colors of SAM: the background neutral-900, the text 95 % white, the
+/// muted text neutral-400, the red of the interaction (hsl(0 69% 45%) for the
+/// bar, hsl(0 69% 60%) for an error on the dark background). No external
+/// resource: the page must work without a network, and the Content Security
+/// Policy permits only these inline styles.
+const PAGE_STYLE: &str = "\
+:root{color-scheme:dark}\
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#171717;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif}\
+main{box-sizing:border-box;width:min(28rem,calc(100% - 2rem));padding:2rem;border:1px solid rgba(255,255,255,.2);border-radius:.5rem;background:rgba(38,38,38,.5)}\
+.bar{width:3rem;height:3px;margin-bottom:1.5rem;border-radius:2px;background:#c22424}\
+.program,h1{margin:0;font-family:'Roboto Mono',ui-monospace,'Cascadia Mono',Consolas,monospace;font-weight:700;text-transform:uppercase}\
+.program{margin-bottom:.5rem;font-size:.75rem;letter-spacing:.05em;color:#a3a3a3}\
+h1{margin-bottom:1rem;font-size:1.25rem}\
+h1.error{color:#df5353}\
+p{margin:0;line-height:1.5;color:#a3a3a3}";
 
 /// The texts are constants without HTML characters
-fn create_page(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
+fn create_page(status: StatusCode, page: &Page) -> Response<Full<Bytes>> {
+    let heading_class = if page.is_error {
+        " class=\"error\""
+    } else {
+        ""
+    };
     let html = format!(
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><title>SAM Desktop Companion</title></head><body><p>{text}</p></body></html>"
+        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>SAM Desktop Companion</title><style>{PAGE_STYLE}</style></head><body><main><div class=\"bar\"></div><p class=\"program\">SAM Desktop Companion</p><h1{heading_class}>{heading}</h1><p>{text}</p></main></body></html>",
+        heading = page.heading,
+        text = page.text,
     );
     let mut response = Response::new(Full::new(Bytes::from(html)));
     *response.status_mut() = status;
@@ -61,9 +103,11 @@ fn create_page(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    // Only the inline styles of PAGE_STYLE: the page has no script and no
+    // content of a request
     headers.insert(
         CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("default-src 'none'"),
+        HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
     );
     response
 }
@@ -97,24 +141,24 @@ async fn answer_request(
     redirects: &mpsc::Sender<Redirect>,
 ) -> Response<Full<Bytes>> {
     if request.method() != Method::GET || request.uri().path() != expected.path {
-        return create_page(StatusCode::NOT_FOUND, NOT_FOUND_TEXT);
+        return create_page(StatusCode::NOT_FOUND, &NOT_FOUND_PAGE);
     }
 
     let query = request.uri().query().unwrap_or_default();
     let RedirectCheck::Finished(result) = check_redirect(query, &expected.state, &expected.issuer)
     else {
-        return create_page(StatusCode::BAD_REQUEST, NOT_SIGNED_IN_TEXT);
+        return create_page(StatusCode::BAD_REQUEST, &NOT_SIGNED_IN_PAGE);
     };
 
     // Only the first redirect of this login reaches the login: the listener
     // stops after it
     let (answer, is_signed_in) = oneshot::channel();
     if redirects.try_send(Redirect { result, answer }).is_err() {
-        return create_page(StatusCode::BAD_REQUEST, NOT_SIGNED_IN_TEXT);
+        return create_page(StatusCode::BAD_REQUEST, &NOT_SIGNED_IN_PAGE);
     }
     match is_signed_in.await {
-        Ok(true) => create_page(StatusCode::OK, SIGNED_IN_TEXT),
-        Ok(false) | Err(_) => create_page(StatusCode::OK, NOT_SIGNED_IN_TEXT),
+        Ok(true) => create_page(StatusCode::OK, &SIGNED_IN_PAGE),
+        Ok(false) | Err(_) => create_page(StatusCode::OK, &NOT_SIGNED_IN_PAGE),
     }
 }
 

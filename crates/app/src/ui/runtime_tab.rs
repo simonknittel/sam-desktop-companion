@@ -28,7 +28,7 @@ fn preparation_problem_text(problem: PreparationProblem) -> &'static str {
         }
         PreparationProblem::AccessDenied => ACCESS_DENIED_TEXT,
         PreparationProblem::NotStarted => {
-            "Die Runtime konnte nicht gestartet werden. Starte das Programm neu."
+            "Die Runtime konnte nicht gestartet werden. Starte den SAM Desktop Companion neu."
         }
     }
 }
@@ -150,7 +150,7 @@ impl MainWindow {
             notes.push(
                 note(
                     NoteTone::Error,
-                    "Die Einstellungen des Programms konnten nicht gespeichert werden.",
+                    "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.",
                     cx,
                 )
                 .into_any_element(),
@@ -163,12 +163,12 @@ impl MainWindow {
         let entity = self.companion.clone();
         let starts_with_system = companion.starts_with_system();
         let tray_hint = if self.has_tray {
-            "Wenn du dieses Fenster schließt, läuft das Programm im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest das Programm."
+            "Wenn du dieses Fenster schließt, läuft der SAM Desktop Companion im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest den SAM Desktop Companion."
         } else {
-            "Dieses System zeigt kein Symbol im Infobereich der Taskleiste. Wenn du dieses Fenster schließt, beendet sich das Programm."
+            "Dieses System zeigt kein Symbol im Infobereich der Taskleiste. Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
         };
 
-        section("Programm", None, false, cx)
+        section("SAM Desktop Companion", None, false, cx)
             .child(
                 switch_row(
                     "starts-with-system",
