@@ -30,16 +30,21 @@ pub struct Settings {
     pub is_runtime_started: bool,
     /// The program has an entry in the autostart of the user
     pub starts_with_system: bool,
+    /// Closing the window keeps the program running in the tray. Off:
+    /// closing the window quits the program.
+    pub keeps_running_in_tray: bool,
 }
 
 impl Settings {
-    /// A new runtime id, no log folder, and the options off
+    /// A new runtime id, no log folder, the runtime and the autostart off,
+    /// and the run in the tray on
     fn new() -> Self {
         Self {
             runtime_id: RuntimeId::generate(),
             log_folder: None,
             is_runtime_started: false,
             starts_with_system: false,
+            keeps_running_in_tray: true,
         }
     }
 }
@@ -77,6 +82,13 @@ struct StoredSettings {
     is_runtime_started: bool,
     #[serde(default)]
     starts_with_system: bool,
+    /// On by default, also in a file of an earlier version without the field
+    #[serde(default = "is_on_by_default")]
+    keeps_running_in_tray: bool,
+}
+
+fn is_on_by_default() -> bool {
+    true
 }
 
 #[derive(Debug)]
@@ -120,6 +132,7 @@ impl SettingsFile {
             log_folder: settings.log_folder.clone(),
             is_runtime_started: settings.is_runtime_started,
             starts_with_system: settings.starts_with_system,
+            keeps_running_in_tray: settings.keeps_running_in_tray,
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
@@ -153,6 +166,7 @@ impl SettingsFile {
             log_folder: stored.log_folder,
             is_runtime_started: stored.is_runtime_started,
             starts_with_system: stored.starts_with_system,
+            keeps_running_in_tray: stored.keeps_running_in_tray,
         }))
     }
 }

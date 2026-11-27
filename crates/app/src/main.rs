@@ -219,7 +219,8 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
         return;
     }
     state.handle = None;
-    if !state.has_tray {
+    let has_tray = state.has_tray;
+    if !has_tray || !companion::companion(cx).read(cx).keeps_running_in_tray() {
         quit_program(cx);
         return;
     }

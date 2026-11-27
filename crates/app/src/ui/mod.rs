@@ -2,7 +2,7 @@
 //! sharing popover of SAM (`components/sharing-popover/` of the Remote
 //! Control Program in the app of SAM).
 
-mod account_tab;
+mod account;
 mod components;
 mod connectors_tab;
 mod message_window;
@@ -39,17 +39,15 @@ pub const WINDOW_HEIGHT: f32 = 760.;
 enum MainTab {
     Runtime,
     Connectors,
-    Account,
 }
 
 impl MainTab {
-    const ALL: [Self; 3] = [Self::Runtime, Self::Connectors, Self::Account];
+    const ALL: [Self; 2] = [Self::Runtime, Self::Connectors];
 
     fn label(self) -> &'static str {
         match self {
             Self::Runtime => "Runtime",
             Self::Connectors => "Connectors",
-            Self::Account => "Konto",
         }
     }
 }
@@ -184,7 +182,6 @@ impl MainWindow {
         let tab_content = match self.tab {
             MainTab::Runtime => self.render_runtime_tab(cx),
             MainTab::Connectors => self.render_connectors_tab(cx),
-            MainTab::Account => self.render_account_tab(cx),
         };
         v_flex()
             .gap_4()

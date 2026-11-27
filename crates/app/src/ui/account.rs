@@ -33,7 +33,7 @@ fn credential_store_notes(companion: &Companion, cx: &App) -> Option<AnyElement>
 }
 
 impl MainWindow {
-    pub(super) fn render_account_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_account_section(&self, cx: &mut Context<Self>) -> AnyElement {
         let companion = self.companion.read(cx);
         let handle: SharedString = companion
             .identity()

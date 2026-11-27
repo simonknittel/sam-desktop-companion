@@ -506,6 +506,20 @@ impl Companion {
         self.send(RuntimeCommand::CancelOlderEntries);
     }
 
+    pub fn keeps_running_in_tray(&self) -> bool {
+        self.settings.keeps_running_in_tray
+    }
+
+    pub fn set_keeps_running_in_tray(
+        &mut self,
+        keeps_running_in_tray: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings.keeps_running_in_tray = keeps_running_in_tray;
+        self.save_settings();
+        cx.notify();
+    }
+
     pub fn set_starts_with_system(&mut self, starts_with_system: bool, cx: &mut Context<Self>) {
         let address = self.address.clone();
         let change = cx.background_spawn(async move {
