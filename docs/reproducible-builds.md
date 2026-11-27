@@ -14,7 +14,7 @@ The continuous integration builds the program with `scripts/build-release.ps1`. 
 | The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
 
-These do not change the program file: the folder of the repository, the user name, `CARGO_HOME`, `RUSTUP_HOME`, the time, `core.autocrlf` of Git, and the PowerShell version (Windows PowerShell 5.1 or PowerShell 7).
+These do not change the program file: the folder of the repository, the user name, `CARGO_HOME`, `RUSTUP_HOME`, the time, `core.autocrlf` of Git, the PowerShell version (Windows PowerShell 5.1 or PowerShell 7), and the Visual Studio version (only the versions of the toolset and of the SDK are important).
 
 ## Prepare Windows
 
@@ -27,7 +27,6 @@ You need Windows on a computer with an x64 processor.
    .\vs_BuildTools.exe --passive --wait --add Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64
    ```
 
-   In the Visual Studio Installer, the component has the name "MSVC v143 - VS 2022 C++ x64/x86 build tools (v14.44-17.14)".
 3. Install the Windows SDK 10.0.26100.9457 with its installer from the [Windows SDK downloads](https://learn.microsoft.com/windows/apps/windows-sdk/downloads) ("Windows SDK for Windows 11 (10.0.26100.9457)"). The build needs only the feature for desktop C++ apps on x64:
 
    ```powershell
