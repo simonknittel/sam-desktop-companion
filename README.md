@@ -83,11 +83,12 @@ Run the commands in the root of the repository.
 - `scripts/run-on-windows.sh [--release]`: copies the working tree to a folder on the Windows drive, builds the Windows program there and starts it. Set `SAM_BASE_URL` to connect to a different SAM, for example `SAM_BASE_URL=http://localhost:3000` for the local stack.
 - `scripts/build-release.ps1` (on Windows): the reproducible release build of the Windows program. See [Reproducible builds](./docs/reproducible-builds.md).
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`: the checks before a commit.
+- `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`: Clippy for the Windows code in WSL2. It needs the system package `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`.
 - `python3 -I scripts/check-dependency-age.py Cargo.lock [--base <old Cargo.lock>]`: lists the dependency versions that are younger than 7 days.
 
 ## Continuous integration
 
-- The Linux job runs on each pull request: the format, Clippy, the tests and the age of the new dependency versions.
+- The Linux job runs on each pull request: the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests and the age of the new dependency versions.
 - The Windows job runs on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program, its SHA-256 and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256.
 - The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and stops when the two program files are different.
 - Renovate runs in this repository like in SAM. It needs the secret `RENOVATE_TOKEN`.

@@ -37,13 +37,21 @@ jobs:
           # The age check compares Cargo.lock with the base of the pull request
           fetch-depth: 0
 
-      - name: Install the system packages of GPUI
+      # gcc-mingw-w64-x86-64 compiles the C code of the dependencies for the
+      # Clippy run of the Windows target
+      - name: Install the system packages of GPUI and of the Windows target
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
+            gcc-mingw-w64-x86-64 \
             libdbus-1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
             libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev \
             libxkbcommon-x11-dev pkg-config
+
+      - name: Install the Rust toolchain and the Windows target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
@@ -52,6 +60,11 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
+
+      # The Windows job runs only on main. The GNU target checks the Windows
+      # code without the Windows SDK.
+      - name: Run Clippy for Windows
+        run: cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
 
       - name: Run the tests
         run: cargo test --locked
