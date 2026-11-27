@@ -66,9 +66,31 @@ impl LogFile for FileSystemLogFile {
     }
 }
 
-/// `None` when the path is missing or is not a file
-fn read_if_file(path: PathBuf) -> io::Result<Option<FileSystemLogFile>> {
-    let metadata = match fs::metadata(&path) {
+/// The log files of a game folder
+#[derive(Debug, Default)]
+pub struct LogFileListing {
+    /// Sorted by their path
+    pub files: Vec<FileSystemLogFile>,
+    /// The files whose directory entry or metadata could not be read. Like
+    /// the walk of the browser runtime, the listing skips them.
+    pub failed_file_count: usize,
+}
+
+impl LogFileListing {
+    fn add(&mut self, file: io::Result<Option<FileSystemLogFile>>) {
+        match file {
+            Ok(file) => self.files.extend(file),
+            Err(_) => self.failed_file_count += 1,
+        }
+    }
+}
+
+/// `None` when the file is missing or is not a file
+fn to_log_file(
+    path: PathBuf,
+    metadata: io::Result<fs::Metadata>,
+) -> io::Result<Option<FileSystemLogFile>> {
+    let metadata = match metadata {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -79,20 +101,43 @@ fn read_if_file(path: PathBuf) -> io::Result<Option<FileSystemLogFile>> {
     FileSystemLogFile::from_metadata(path, &metadata).map(Some)
 }
 
+/// On Windows, the metadata of a directory entry comes from the listing of
+/// the folder, thus the program does not open each backup at each read. This
+/// metadata can have an old size for a file that is open for write, but the
+/// game never writes a backup again. The metadata of a directory entry does
+/// not follow a symbolic link.
+fn read_backup(entry: &fs::DirEntry) -> io::Result<Option<FileSystemLogFile>> {
+    let path = entry.path();
+    let metadata = entry.metadata().and_then(|metadata| {
+        if metadata.is_symlink() {
+            fs::metadata(&path)
+        } else {
+            Ok(metadata)
+        }
+    });
+    to_log_file(path, metadata)
+}
+
 /// The log files of a game folder (for example `LIVE`): `Game.log` and the
-/// `.log` files in `logbackups/`, sorted by their path. A missing file or
-/// folder is no error, because the game makes them at its first start.
-pub fn list_log_files(game_folder: &Path) -> io::Result<Vec<FileSystemLogFile>> {
-    let mut files = Vec::new();
-    files.extend(read_if_file(game_folder.join(LIVE_LOG_FILE_NAME))?);
+/// `.log` files in `logbackups/`. A missing file or folder is no error,
+/// because the game makes them at its first start.
+pub fn list_log_files(game_folder: &Path) -> io::Result<LogFileListing> {
+    let mut listing = LogFileListing::default();
+    let live_log_file = game_folder.join(LIVE_LOG_FILE_NAME);
+    let live_metadata = fs::metadata(&live_log_file);
+    listing.add(to_log_file(live_log_file, live_metadata));
 
     let backup_entries = match fs::read_dir(game_folder.join(BACKUP_FOLDER_NAME)) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(files),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(listing),
         Err(error) => return Err(error),
     };
     for entry in backup_entries {
-        let entry = entry?;
+        let Ok(entry) = entry else {
+            // The entries after the error are not known
+            listing.failed_file_count += 1;
+            break;
+        };
         if !entry
             .file_name()
             .to_string_lossy()
@@ -100,9 +145,11 @@ pub fn list_log_files(game_folder: &Path) -> io::Result<Vec<FileSystemLogFile>> 
         {
             continue;
         }
-        files.extend(read_if_file(entry.path())?);
+        listing.add(read_backup(&entry));
     }
 
-    files.sort_by(|first, second| first.path.cmp(&second.path));
-    Ok(files)
+    listing
+        .files
+        .sort_by(|first, second| first.path.cmp(&second.path));
+    Ok(listing)
 }

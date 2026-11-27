@@ -650,3 +650,58 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     assert_eq!(record.received_count("port[4001]"), 0);
     runtime.handle.quit().await;
 }
+
+/// A link to itself: its metadata gives an error on each read. Windows needs
+/// a privilege for a symbolic link.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_count() {
+    use companion_core::runtime::{LogFolderState, OlderEntriesError};
+
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let session_start = Local::now() - TimeDelta::days(10);
+    computer.write_backup(
+        session_start,
+        &[fine_line(
+            session_start.with_timezone(&Utc) + TimeDelta::minutes(1),
+            801,
+        )],
+    );
+    let unreadable_backup = computer
+        .root
+        .join("LIVE")
+        .join("logbackups")
+        .join("Game Build(1) 01 Jan 26 (00 00 00).log");
+    std::os::unix::fs::symlink(&unreadable_backup, &unreadable_backup).expect("the link is made");
+
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["fineNotification"]).await;
+    let snapshot = runtime
+        .wait_for(|snapshot| matches!(snapshot.log_folder, LogFolderState::Readable { .. }))
+        .await;
+    assert!(matches!(
+        snapshot.log_folder,
+        LogFolderState::Readable {
+            log_file_count: 2,
+            ..
+        }
+    ));
+
+    runtime.send(RuntimeCommand::PrepareOlderEntries(EntryWindow {
+        start: Some(Utc::now() - TimeDelta::days(11)),
+        end: None,
+    }));
+    runtime
+        .wait_for(|snapshot| {
+            matches!(
+                snapshot.older_entries,
+                OlderEntriesState::Failed {
+                    error: OlderEntriesError::ReadFailed,
+                    ..
+                }
+            )
+        })
+        .await;
+    runtime.handle.quit().await;
+}

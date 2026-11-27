@@ -12,8 +12,8 @@ use chrono::{DateTime, Local, Utc};
 
 use super::lock;
 use crate::log_file::{
-    EntryWindow, FileSystemLogFile, LogFile, LogFileReader, RawMatch, find_oldest_session_start,
-    list_log_files, select_log_files,
+    EntryWindow, FileSystemLogFile, LogFile, LogFileListing, LogFileReader, RawMatch,
+    find_oldest_session_start, list_log_files, select_log_files,
 };
 
 pub(crate) struct FolderReadOutput {
@@ -24,16 +24,17 @@ pub(crate) struct FolderReadOutput {
     /// The stop flag ended the read before its last file. The next read
     /// continues it.
     pub is_stopped: bool,
-    /// The reader tries these files again at the next read
+    /// The files that the listing or the reader could not read. The next read
+    /// tries them again.
     pub failed_file_count: usize,
     pub log_file_count: usize,
     /// Of all log files of the folder
     pub oldest_session_start: Option<DateTime<Utc>>,
 }
 
-/// The number of log files. A missing folder is an error here: for
-/// `list_log_files`, it is a folder of the game before its first start.
-pub(crate) fn check_log_folder(folder: &Path) -> io::Result<Vec<FileSystemLogFile>> {
+/// The log files. A missing folder is an error here: for `list_log_files`,
+/// it is a folder of the game before its first start.
+pub(crate) fn check_log_folder(folder: &Path) -> io::Result<LogFileListing> {
     if !fs::metadata(folder)?.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
@@ -48,7 +49,10 @@ pub(crate) fn read_log_folder(
     windows: &[EntryWindow],
     stop: &AtomicBool,
 ) -> io::Result<FolderReadOutput> {
-    let files = check_log_folder(folder)?;
+    let LogFileListing {
+        files,
+        failed_file_count: failed_listing_count,
+    } = check_log_folder(folder)?;
     let selected_paths: HashSet<&Path> = windows
         .iter()
         .flat_map(|window| select_log_files(&files, window, &Local))
@@ -68,7 +72,7 @@ pub(crate) fn read_log_folder(
             .and_then(|iso_date| DateTime::parse_from_rfc3339(&iso_date).ok())
             .map(|date_time| date_time.with_timezone(&Utc)),
         is_stopped: result.is_stopped,
-        failed_file_count: result.failed_files.len(),
+        failed_file_count: failed_listing_count + result.failed_files.len(),
         log_file_count: files.len(),
         oldest_session_start: find_oldest_session_start(&files, &Local),
     })

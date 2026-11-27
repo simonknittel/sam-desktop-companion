@@ -258,9 +258,9 @@ fn relay_upload_state(state: &ChannelState) -> Option<RelayUploadState> {
 
 fn check_folder_state(path: PathBuf) -> LogFolderState {
     match check_log_folder(&path) {
-        Ok(files) => LogFolderState::Readable {
+        Ok(listing) => LogFolderState::Readable {
             path,
-            log_file_count: files.len(),
+            log_file_count: listing.files.len(),
         },
         Err(_) => LogFolderState::NotReadable { path },
     }
