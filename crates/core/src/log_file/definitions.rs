@@ -1,5 +1,5 @@
 //! The shared definitions of SAM that the log file connector uses (see
-//! `shared/definitions/README.md` and `shared/fixtures/README.md`)
+//! `shared/definitions/README.md`)
 
 use serde::Deserialize;
 
@@ -12,9 +12,9 @@ const LOG_ENTRY_PATTERNS_JSON: &str =
     include_str!("../../../../shared/definitions/log-entry-patterns.json");
 const CATALOG_FILE: &str = "shared/definitions/catalog.json";
 const CATALOG_JSON: &str = include_str!("../../../../shared/definitions/catalog.json");
-const IP_ADDRESS_RULE_FILE: &str = "shared/fixtures/ip-address-marker/rule.json";
+const IP_ADDRESS_RULE_FILE: &str = "shared/definitions/ip-address-rule.json";
 const IP_ADDRESS_RULE_JSON: &str =
-    include_str!("../../../../shared/fixtures/ip-address-marker/rule.json");
+    include_str!("../../../../shared/definitions/ip-address-rule.json");
 
 const LOG_ENTRIES_CAPABILITY_ID: &str = "log_entries";
 
