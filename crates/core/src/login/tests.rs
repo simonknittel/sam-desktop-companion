@@ -14,9 +14,10 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde_json::json;
-use tokio::net::TcpListener;
+use tokio::io::AsyncReadExt;
+use tokio::net::{TcpListener, TcpStream};
 
-use super::loopback::LoopbackListener;
+use super::loopback::{LoopbackListener, MAXIMUM_CONNECTIONS};
 use super::pkce::{AuthorizationSecrets, create_code_challenge};
 use super::redirect::{AuthorizationError, RedirectCheck, check_redirect};
 use super::*;
@@ -159,6 +160,51 @@ async fn answers_the_browser_after_the_exchange_of_the_code() {
             .unwrap()
             .contains("Anmeldung abgeschlossen. Du kannst dieses Fenster schließen.")
     );
+}
+
+/// A connection without a request keeps its place until the header read
+/// timeout
+#[tokio::test]
+async fn closes_the_connections_above_the_limit_at_once() {
+    let listener = LoopbackListener::bind().await.unwrap();
+    let redirect_uri = listener.redirect_uri().to_owned();
+    let address = redirect_uri
+        .trim_start_matches("http://")
+        .trim_end_matches("/callback")
+        .to_owned();
+    let _waiting = tokio::spawn(listener.wait_for_redirect(STATE.to_owned(), ISSUER.to_owned()));
+
+    let mut idle_connections = Vec::new();
+    for _ in 0..MAXIMUM_CONNECTIONS {
+        idle_connections.push(TcpStream::connect(&address).await.unwrap());
+    }
+    let mut refused = TcpStream::connect(&address).await.unwrap();
+    let mut buffer = [0; 1];
+    let read = tokio::time::timeout(WAIT_TIMEOUT, refused.read(&mut buffer))
+        .await
+        .unwrap();
+    assert!(matches!(read, Ok(0) | Err(_)));
+
+    // The end of an idle connection frees its place, when the listener sees
+    // the end
+    drop(idle_connections.pop());
+    let http = crate::http::HttpClient::default();
+    let browser = http.get().await.unwrap().clone();
+    let page = tokio::time::timeout(WAIT_TIMEOUT, async {
+        loop {
+            let page = browser
+                .get(redirect_uri.replace("/callback", "/favicon.ico"))
+                .send()
+                .await;
+            if let Ok(page) = page {
+                break page;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(page.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
 /// The refresh token in memory

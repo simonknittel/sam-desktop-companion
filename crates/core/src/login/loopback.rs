@@ -18,7 +18,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 
 use super::redirect::{AuthorizationCode, AuthorizationError, RedirectCheck, check_redirect};
 
@@ -33,6 +33,11 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The browser also sends the cookies of `127.0.0.1` of other programs
 const MAXIMUM_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Each local program can connect to the port. A browser opens up to 6
+/// connections to one host. The listener closes each connection above the
+/// limit at once.
+pub(super) const MAXIMUM_CONNECTIONS: usize = 16;
 
 /// After an error of `accept()`, for example with too many open files
 const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
@@ -165,6 +170,7 @@ impl LoopbackListener {
             issuer,
         });
         let (sender, mut receiver) = mpsc::channel::<Redirect>(1);
+        let connection_permits = Arc::new(Semaphore::new(MAXIMUM_CONNECTIONS));
         loop {
             tokio::select! {
                 Some(redirect) = receiver.recv() => {
@@ -172,7 +178,15 @@ impl LoopbackListener {
                 }
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, _)) => {
-                        tokio::spawn(serve_connection(stream, Arc::clone(&expected), sender.clone()));
+                        // The drop of the stream closes a connection above the limit
+                        if let Ok(permit) = Arc::clone(&connection_permits).try_acquire_owned() {
+                            let connection =
+                                serve_connection(stream, Arc::clone(&expected), sender.clone());
+                            tokio::spawn(async move {
+                                connection.await;
+                                drop(permit);
+                            });
+                        }
                     }
                     Err(_) => tokio::time::sleep(ACCEPT_ERROR_DELAY).await,
                 },
