@@ -1,6 +1,7 @@
 {
   "msvc_toolset": "14.44.35207",
-  "msvc_toolset_file_version": "14.44.35230.0",
+  "msvc_linker_file_version": "14.44.35230.0",
+  "msvc_c_compiler_file_version": "19.44.35230.0",
   "windows_sdk": "10.0.26100.0",
   "windows_sdk_file_version": "10.0.26100.9457"
 }

@@ -155,8 +155,8 @@ try {
     }
     $linker = Join-Path $instance.installationPath "$toolsetBinaries\link.exe"
     $cCompiler = Join-Path $instance.installationPath "$toolsetBinaries\cl.exe"
-    Assert-FileVersion $linker $pin.msvc_toolset_file_version
-    Assert-FileVersion $cCompiler $pin.msvc_toolset_file_version
+    Assert-FileVersion $linker $pin.msvc_linker_file_version
+    Assert-FileVersion $cCompiler $pin.msvc_c_compiler_file_version
 
     # The Windows SDK
 
