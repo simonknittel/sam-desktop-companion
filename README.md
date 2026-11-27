@@ -10,7 +10,8 @@ The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
 | - | - |
 | `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
-| `scripts/` | The Windows build from WSL2 and the check of the dependency age. |
+| `scripts/` | The Windows build from WSL2, the reproducible release build and the check of the dependency age. |
+| `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
 
 ## Set up WSL2
 
@@ -28,6 +29,8 @@ WSL2 cannot build the Windows program, because GPUI compiles its shaders with `f
 
 1. The C++ build tools of Visual Studio (the workload "Desktop development with C++"). It contains the Windows SDK with `fxc.exe`.
 2. `rustup` for the target `x86_64-pc-windows-msvc`.
+
+A release build needs the exact versions of `windows-toolchain.json`: see [Reproducible builds](./docs/reproducible-builds.md).
 
 The local stack of SAM runs in WSL2. The Windows program reaches it on `localhost` only with the mirrored network mode of WSL2 (`networkingMode=mirrored` in `.wslconfig`).
 
@@ -78,11 +81,13 @@ Run the commands in the root of the repository.
 
 - `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg.
 - `scripts/run-on-windows.sh [--release]`: copies the working tree to a folder on the Windows drive, builds the Windows program there and starts it. Set `SAM_BASE_URL` to connect to a different SAM, for example `SAM_BASE_URL=http://localhost:3000` for the local stack.
+- `scripts/build-release.ps1` (on Windows): the reproducible release build of the Windows program. See [Reproducible builds](./docs/reproducible-builds.md).
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`: the checks before a commit.
 - `python3 -I scripts/check-dependency-age.py Cargo.lock [--base <old Cargo.lock>]`: lists the dependency versions that are younger than 7 days.
 
 ## Continuous integration
 
 - The Linux job runs on each pull request: the format, Clippy, the tests and the age of the new dependency versions.
-- The Windows job runs on `main` and on a manual start. It keeps the Windows program as the artifact `sam-desktop-companion-windows` for 7 days.
+- The Windows job runs on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program, its SHA-256 and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256.
+- The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and stops when the two program files are different.
 - Renovate runs in this repository like in SAM. It needs the secret `RENOVATE_TOKEN`.
