@@ -4,13 +4,15 @@ use gpui_kit::base::v_flex;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     App, AppContext as _, Context, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, TitlebarOptions, Window, WindowBounds, WindowOptions, px, size,
+    Styled as _, Window, WindowBounds, WindowOptions, px, size,
 };
 
 use super::components::{ButtonKind, button, heading, secondary_text};
+use super::title_bar::{TITLE_BAR_HEIGHT, TitleBar, titlebar_options};
 
 const MESSAGE_WINDOW_WIDTH: f32 = 440.;
-const MESSAGE_WINDOW_HEIGHT: f32 = 200.;
+/// Without the title bar
+const MESSAGE_HEIGHT: f32 = 200.;
 
 struct MessageWindow {
     title: SharedString,
@@ -21,14 +23,20 @@ impl Render for MessageWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .size_full()
-            .gap_4()
-            .p_4()
             .bg(cx.theme().background)
-            .child(heading(&self.title, cx))
-            .child(secondary_text(self.text.clone()))
+            .child(TitleBar::default())
             .child(
-                button("close", None, "Schließen", ButtonKind::Primary, cx)
-                    .on_click(|_, _, cx| cx.quit()),
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap_4()
+                    .p_4()
+                    .child(heading(&self.title, cx))
+                    .child(secondary_text(self.text.clone()))
+                    .child(
+                        button("close", None, "Schließen", ButtonKind::Primary, cx)
+                            .on_click(|_, _, cx| cx.quit()),
+                    ),
             )
     }
 }
@@ -37,13 +45,13 @@ impl Render for MessageWindow {
 pub fn open_message_window(title: &str, text: &str, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(
-            size(px(MESSAGE_WINDOW_WIDTH), px(MESSAGE_WINDOW_HEIGHT)),
+            size(
+                px(MESSAGE_WINDOW_WIDTH),
+                px(MESSAGE_HEIGHT) + TITLE_BAR_HEIGHT,
+            ),
             cx,
         )),
-        titlebar: Some(TitlebarOptions {
-            title: Some(crate::PROGRAM_NAME.into()),
-            ..Default::default()
-        }),
+        titlebar: Some(titlebar_options()),
         is_resizable: false,
         app_id: Some(crate::APP_ID.to_owned()),
         ..Default::default()
