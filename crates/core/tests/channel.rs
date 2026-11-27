@@ -37,6 +37,9 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// 100 milliseconds
 const FIRST_RECONNECT_DELAY: Duration = Duration::from_millis(100);
 
+/// A message that the client sends at once arrives within this time
+const SETTLE_TIME: Duration = Duration::from_millis(300);
+
 const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
 const RUNTIME_VERSION: &str = "1.0.0";
 
@@ -190,6 +193,13 @@ impl FakeRelayConnection {
                     .expect("a valid message of the client");
             }
         }
+    }
+
+    async fn assert_no_message(&mut self, duration: Duration) {
+        assert!(
+            timeout(duration, self.socket.next()).await.is_err(),
+            "the client sent a message"
+        );
     }
 
     async fn send(&mut self, body: DownMessageBody) {
@@ -502,8 +512,10 @@ async fn renews_the_token_over_the_open_connection() {
     assert!(matches!(renewal.body, UpMessageBody::TokenRenewal(_)));
 }
 
+/// The data lane of the relay service holds 8 messages, thus the client sends
+/// one `feed_entry_keys_request` at a time
 #[tokio::test]
-async fn requests_the_own_entry_keys_page_by_page() {
+async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
     let mut relay = FakeRelay::start(load_definitions()).await;
     let mut channel = TestChannel::spawn(&relay, |_| {});
     let mut connection = channel.connect(&mut relay).await;
@@ -519,6 +531,15 @@ async fn requests_the_own_entry_keys_page_by_page() {
     let keys_request = tokio::spawn(async move { client.request_feed_entry_keys(query).await });
 
     let first_request = connection.receive().await;
+    let client = channel.client.clone();
+    let other_query = FeedEntryKeysQuery {
+        start: None,
+        end: None,
+        maximum_page_count: 50,
+    };
+    let other_keys_request =
+        tokio::spawn(async move { client.request_feed_entry_keys(other_query).await });
+    connection.assert_no_message(SETTLE_TIME).await;
     assert_eq!(
         first_request.body,
         UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
@@ -562,6 +583,35 @@ async fn requests_the_own_entry_keys_page_by_page() {
         keys,
         Ok(FeedEntryKeys {
             keys: vec![create_key('a'), create_key('b'), create_key('c')],
+            is_complete: true,
+        })
+    );
+
+    let other_request = connection.receive().await;
+    assert_eq!(
+        other_request.body,
+        UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+            capability_id: CapabilityId::LogEntries,
+            start: None,
+            end: None,
+            page_cursor: None,
+        })
+    );
+    connection
+        .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
+            message_id: other_request.id.clone(),
+            keys: vec![create_key('d')],
+            next_page_cursor: None,
+        }))
+        .await;
+    let other_keys = timeout(WAIT_TIMEOUT, other_keys_request)
+        .await
+        .expect("the keys in time")
+        .expect("the request task runs");
+    assert_eq!(
+        other_keys,
+        Ok(FeedEntryKeys {
+            keys: vec![create_key('d')],
             is_complete: true,
         })
     );

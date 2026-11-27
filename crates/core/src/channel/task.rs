@@ -257,6 +257,9 @@ pub(super) struct ChannelTask<Source> {
     queue: UploadQueue,
     upload_rate_limiters: HashMap<CapabilityId, RateLimiter>,
     key_request_rate_limiter: RateLimiter,
+    /// Only the first request has a `feed_entry_keys_request` on the
+    /// connection, because the data lane of the relay service holds 8
+    /// messages. The other requests wait.
     key_requests: VecDeque<KeyRequest>,
     connection: Option<Connection>,
     failed_attempt_count: u32,
