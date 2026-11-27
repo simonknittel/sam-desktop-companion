@@ -23,8 +23,8 @@ use companion_core::settings::{
     SingleCopyLockError, start_diagnostics_log,
 };
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Global, QuitMode, TitlebarOptions, WindowBounds,
-    WindowId, WindowOptions, px, size,
+    AnyWindowHandle, App, AppContext as _, Global, QuitMode, WindowBounds, WindowId, WindowOptions,
+    px, size,
 };
 
 use crate::arguments::Arguments;
@@ -193,10 +193,7 @@ fn open_main_window(cx: &mut App) {
             size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
             cx,
         )),
-        titlebar: Some(TitlebarOptions {
-            title: Some(PROGRAM_NAME.into()),
-            ..Default::default()
-        }),
+        titlebar: Some(ui::titlebar_options()),
         app_id: Some(APP_ID.to_owned()),
         window_min_size: Some(size(px(480.), px(360.))),
         ..Default::default()

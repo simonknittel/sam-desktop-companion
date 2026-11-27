@@ -8,10 +8,11 @@ mod connectors_tab;
 mod message_window;
 mod older_entries_part;
 mod runtime_tab;
+mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
 
-use gpui_kit::base::{Tab, Tabs, h_flex, v_flex};
+use gpui_kit::base::{Tab, Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -22,10 +23,12 @@ use gpui_kit::{
 };
 
 pub use message_window::open_message_window;
+pub use title_bar::titlebar_options;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
 use crate::theme::SamColors;
+use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
 /// same layout
@@ -247,25 +250,7 @@ impl Render for MainWindow {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(
-                h_flex()
-                    .flex_none()
-                    .justify_between()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .border_b_1()
-                    .border_color(SamColors::subtle_border())
-                    .child(components::heading(crate::PROGRAM_NAME, cx))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(components::truncated_text("address", address.into())),
-                    ),
-            )
+            .child(TitleBar::default().address(address.into()))
             .child(
                 div()
                     .id("main-content")
