@@ -219,9 +219,9 @@ fn open_main_window(cx: &mut App) {
     }
 }
 
-/// Closing the window keeps the program in the tray while the option is on.
-/// Without a tray, the owner cannot open the window again, thus the program
-/// quits.
+/// Closing the window keeps the program in the tray while the option is on
+/// and the onboarding is done. Without a tray, the owner cannot open the
+/// window again, thus the program quits.
 fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     let state = cx.global_mut::<MainWindowState>();
     if state.handle.map(|handle| handle.window_id()) != Some(window_id) {
@@ -229,7 +229,8 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     }
     state.handle = None;
     let has_tray = state.has_tray;
-    if !has_tray || !companion::companion(cx).read(cx).keeps_running_in_tray() {
+    let companion = companion::companion(cx).read(cx);
+    if !has_tray || !companion.keeps_running_in_tray() || !companion.is_set_up() {
         quit_program(cx);
         return;
     }
@@ -336,15 +337,15 @@ fn run_program(
     }
 }
 
-/// The start with the operating system opens no window. A Linux desktop
-/// without a host of the tray then shows nothing, thus the window opens. The
-/// panel of the desktop can start after the program.
-#[cfg(target_os = "linux")]
+/// The start with the operating system opens no window, only after the
+/// onboarding. Else the window shows the missing step.
 fn run_in_background(cx: &mut App) {
+    let login_known =
+        companion::companion(cx).update(cx, |companion, _| companion.wait_for_login());
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(tray::TRAY_HOST_WAIT).await;
-        let has_tray_host = cx.background_spawn(async { tray::has_tray_host() }).await;
-        if has_tray_host {
+        let is_set_up = login_known.await.is_ok()
+            && cx.update(|cx| companion::companion(cx).read(cx).is_set_up());
+        if is_set_up && has_tray_host_after_start(cx).await {
             cx.update(notify_background_run);
         } else {
             cx.update(open_main_window);
@@ -353,10 +354,17 @@ fn run_in_background(cx: &mut App) {
     .detach();
 }
 
-/// The start with the operating system opens no window
+/// A Linux desktop without a host of the tray shows nothing of the program.
+/// The panel of the desktop can start after the program.
+#[cfg(target_os = "linux")]
+async fn has_tray_host_after_start(cx: &mut gpui_kit::AsyncApp) -> bool {
+    cx.background_executor().timer(tray::TRAY_HOST_WAIT).await;
+    cx.background_spawn(async { tray::has_tray_host() }).await
+}
+
 #[cfg(not(target_os = "linux"))]
-fn run_in_background(cx: &mut App) {
-    notify_background_run(cx);
+async fn has_tray_host_after_start(_cx: &mut gpui_kit::AsyncApp) -> bool {
+    true
 }
 
 /// Asks the running copy to show its window. False when it did not confirm.

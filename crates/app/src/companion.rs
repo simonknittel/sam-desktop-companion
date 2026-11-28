@@ -131,6 +131,8 @@ pub struct Companion {
     is_quitting: bool,
     /// A notification of the first run in the background is on its way
     is_background_notification_pending: bool,
+    /// See `wait_for_login`
+    login_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
     _login_task: Task<()>,
 }
 
@@ -145,6 +147,9 @@ impl Companion {
         let opened_login = tokio_bridge::spawn(cx, Login::open(address, start.login_definitions));
         let login_task = cx.spawn(async move |this, cx| {
             let Ok(login) = opened_login.await else {
+                // The drop tells the waiting code that the sign-in stays
+                // unknown
+                let _ = this.update(cx, |companion, _| companion.login_waiters.clear());
                 return;
             };
             let mut state = login.state();
@@ -185,6 +190,7 @@ impl Companion {
             folder_selection_problem: None,
             is_quitting: false,
             is_background_notification_pending: false,
+            login_waiters: Vec::new(),
             _login_task: login_task,
         };
         if companion.settings.starts_with_system {
@@ -304,9 +310,27 @@ impl Companion {
         self.is_settings_save_failed = result.is_err();
     }
 
+    /// Ready when the program read the sign-in from the credential store,
+    /// thus `is_set_up` tells the state. An error: the sign-in stays
+    /// unknown.
+    pub fn wait_for_login(&mut self) -> tokio::sync::oneshot::Receiver<()> {
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        // The login task sets the first state right after the login, in the
+        // same turn of the executor
+        if self.is_login_ready() {
+            let _ = sender.send(());
+        } else {
+            self.login_waiters.push(sender);
+        }
+        receiver
+    }
+
     fn handle_login_state(&mut self, state: LoginState, cx: &mut Context<Self>) {
         let is_signed_in = state.status == LoginStatus::SignedIn;
         self.login_state = state;
+        for waiter in self.login_waiters.drain(..) {
+            let _ = waiter.send(());
+        }
 
         if is_signed_in {
             self.login_error = None;
