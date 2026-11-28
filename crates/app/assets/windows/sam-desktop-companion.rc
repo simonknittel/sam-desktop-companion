@@ -1,3 +1,39 @@
 // GPUI loads the icon of its windows from the icon resource 1. Explorer and
 // the taskbar also show the first icon of the program file.
 1 ICON "icon.ico"
+
+// The build script writes this file into OUT_DIR with the version of the
+// package: PROGRAM_VERSION_NUMBERS and PROGRAM_VERSION_TEXT
+#include "program_version.h"
+
+// The name and the version of the program for the Task Manager and the
+// properties of the file. It has no time and no value of the build computer,
+// thus the build stays reproducible. The numbers are the values of
+// winver.h: VS_VERSION_INFO (1), VS_FFI_FILEFLAGSMASK (0x3F),
+// VOS_NT_WINDOWS32 (0x40004), VFT_APP (0x1) and VFT2_UNKNOWN (0x0).
+1 VERSIONINFO
+FILEVERSION PROGRAM_VERSION_NUMBERS
+PRODUCTVERSION PROGRAM_VERSION_NUMBERS
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0x0
+FILEOS 0x40004
+FILETYPE 0x1
+FILESUBTYPE 0x0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        // US English (0x0409), Unicode (1200)
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "SAM Desktop Companion"
+            VALUE "FileVersion", PROGRAM_VERSION_TEXT
+            VALUE "OriginalFilename", "sam-desktop-companion.exe"
+            VALUE "ProductName", "SAM Desktop Companion"
+            VALUE "ProductVersion", PROGRAM_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
