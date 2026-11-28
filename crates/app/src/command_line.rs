@@ -48,7 +48,6 @@ impl ProgramCommand {
         self
     }
 
-    #[cfg(any(target_os = "linux", test))]
     pub fn address_name(&self) -> Option<&str> {
         self.address_name.as_deref()
     }

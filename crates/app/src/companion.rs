@@ -4,6 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use chrono::Utc;
+
 use companion_core::channel::{ChannelStatus, ConnectionTokenError};
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
@@ -18,6 +20,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, PathPromptOptions,
 use tokio::task::JoinError;
 
 use crate::autostart::AutostartEntry;
+use crate::background_notification;
 use crate::tokio_bridge::{self, TokioTask};
 
 /// After a failed request of the citizen, for example without a network
@@ -126,6 +129,8 @@ pub struct Companion {
     is_autostart_failed: bool,
     folder_selection_problem: Option<FolderSelectionProblem>,
     is_quitting: bool,
+    /// A notification of the first run in the background is on its way
+    is_background_notification_pending: bool,
     _login_task: Task<()>,
 }
 
@@ -179,6 +184,7 @@ impl Companion {
             is_autostart_failed: false,
             folder_selection_problem: None,
             is_quitting: false,
+            is_background_notification_pending: false,
             _login_task: login_task,
         };
         if companion.settings.starts_with_system {
@@ -561,6 +567,39 @@ impl Companion {
         self.settings.keeps_running_in_tray = keeps_running_in_tray;
         self.save_settings();
         cx.notify();
+    }
+
+    /// Tells the owner with a notification of the operating system that the
+    /// program runs in the background, only the first time. A failed
+    /// notification is tried again at the next run in the background.
+    pub fn notify_background_run(&mut self, cx: &mut Context<Self>) {
+        if self.settings.background_notification_shown_at.is_some()
+            || self.is_background_notification_pending
+        {
+            return;
+        }
+        self.is_background_notification_pending = true;
+        let address = self.address.clone();
+        let settings_folder = self.settings_folder.path().to_path_buf();
+        let shown = cx.background_spawn(async move {
+            background_notification::show(&address, &settings_folder)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = shown.await;
+            let _ = this.update(cx, |companion, _| {
+                companion.is_background_notification_pending = false;
+                match result {
+                    Ok(()) => {
+                        companion.settings.background_notification_shown_at = Some(Utc::now());
+                        companion.save_settings();
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "the notification of the run in the background did not show");
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn set_starts_with_system(&mut self, starts_with_system: bool, cx: &mut Context<Self>) {

@@ -3,6 +3,7 @@
 
 mod arguments;
 mod autostart;
+mod background_notification;
 mod command_line;
 mod companion;
 #[cfg(windows)]
@@ -218,8 +219,9 @@ fn open_main_window(cx: &mut App) {
     }
 }
 
-/// Closing the window keeps the program in the tray. Without a tray, the
-/// owner cannot open the window again, thus the program quits.
+/// Closing the window keeps the program in the tray while the option is on.
+/// Without a tray, the owner cannot open the window again, thus the program
+/// quits.
 fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     let state = cx.global_mut::<MainWindowState>();
     if state.handle.map(|handle| handle.window_id()) != Some(window_id) {
@@ -234,11 +236,17 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
 
     let has_tray_host = cx.background_spawn(async { tray::has_tray_host() });
     cx.spawn(async move |cx| {
-        if !has_tray_host.await {
+        if has_tray_host.await {
+            cx.update(notify_background_run);
+        } else {
             cx.update(quit_program);
         }
     })
     .detach();
+}
+
+fn notify_background_run(cx: &mut App) {
+    companion::companion(cx).update(cx, |companion, cx| companion.notify_background_run(cx));
 }
 
 fn quit_program(cx: &mut App) {
@@ -324,7 +332,7 @@ fn run_program(
     if opens_window || !has_tray {
         open_main_window(cx);
     } else {
-        open_main_window_without_tray_host(cx);
+        run_in_background(cx);
     }
 }
 
@@ -332,19 +340,24 @@ fn run_program(
 /// without a host of the tray then shows nothing, thus the window opens. The
 /// panel of the desktop can start after the program.
 #[cfg(target_os = "linux")]
-fn open_main_window_without_tray_host(cx: &mut App) {
+fn run_in_background(cx: &mut App) {
     cx.spawn(async move |cx| {
         cx.background_executor().timer(tray::TRAY_HOST_WAIT).await;
         let has_tray_host = cx.background_spawn(async { tray::has_tray_host() }).await;
-        if !has_tray_host {
+        if has_tray_host {
+            cx.update(notify_background_run);
+        } else {
             cx.update(open_main_window);
         }
     })
     .detach();
 }
 
+/// The start with the operating system opens no window
 #[cfg(not(target_os = "linux"))]
-fn open_main_window_without_tray_host(_cx: &mut App) {}
+fn run_in_background(cx: &mut App) {
+    notify_background_run(cx);
+}
 
 /// Asks the running copy to show its window. False when it did not confirm.
 fn hand_over(settings_folder: &SettingsFolder) -> bool {
