@@ -436,6 +436,21 @@ fn hand_over(settings_folder: &SettingsFolder, request: WindowRequest) -> bool {
     }
 }
 
+fn application(quit_mode: QuitMode) -> gpui_kit::Application {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::Assets)
+        .with_quit_mode(quit_mode)
+}
+
+/// The program ends when the owner closes the message
+fn show_start_problem(text: String) {
+    application(QuitMode::LastWindowClosed).run(move |cx| {
+        gpui_kit::init(cx);
+        theme::apply(cx);
+        ui::open_message_window("Start nicht möglich", &text, cx);
+    });
+}
+
 fn main() {
     let arguments = Arguments::parse(std::env::args_os());
     let url_scheme = SharedDefinitions::load()
@@ -443,13 +458,8 @@ fn main() {
         .as_ref()
         .and_then(UrlScheme::new);
     let window_request = window_request(&arguments, url_scheme.as_ref());
-    let prepared = prepare(&arguments, window_request, url_scheme);
 
-    let application = gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
-        .with_quit_mode(QuitMode::Explicit);
-
-    match prepared {
+    match prepare(&arguments, window_request, url_scheme) {
         Ok(PreparedProgram {
             start,
             tokio,
@@ -457,7 +467,7 @@ fn main() {
             diagnostics_log,
         }) => {
             let tokio_handle = tokio.handle();
-            application.run(move |cx| {
+            application(QuitMode::Explicit).run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
                 run_program(start, tokio_handle, window_request, cx);
@@ -468,21 +478,19 @@ fn main() {
             drop(lock);
             drop(diagnostics_log);
         }
-        // A start with the operating system while the program runs already
-        Err(StartProblem::AlreadyRunning(_)) if window_request.is_none() => {}
-        Err(StartProblem::AlreadyRunning(settings_folder))
-            if hand_over(
-                &settings_folder,
-                window_request.unwrap_or(WindowRequest::Show),
-            ) => {}
         Err(problem) => {
             let text = problem.text();
-            application.run(move |cx| {
-                gpui_kit::init(cx);
-                theme::apply(cx);
-                cx.set_quit_mode(QuitMode::LastWindowClosed);
-                ui::open_message_window("Start nicht möglich", &text, cx);
-            });
+            if let StartProblem::AlreadyRunning(settings_folder) = problem {
+                // A start with the operating system while the program runs
+                // already ends without a message
+                let Some(request) = window_request else {
+                    return;
+                };
+                if hand_over(&settings_folder, request) {
+                    return;
+                }
+            }
+            show_start_problem(text);
         }
     }
 }
