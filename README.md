@@ -10,7 +10,7 @@ The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
 | - | - |
 | `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
-| `scripts/` | The Windows build from WSL2, the reproducible release build and the check of the dependency age. |
+| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions and the check of the dependency age. |
 | `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
 
 ## Set up WSL2
@@ -18,7 +18,7 @@ The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
 1. Install the system packages of GPUI:
 
    ```bash
-   sudo apt-get update && sudo apt-get install -y pkg-config clang cmake libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libdbus-1-dev libssl-dev libzstd-dev
+   sudo apt-get update && sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libdbus-1-dev
    ```
 
 2. Install `rustup`. `rust-toolchain.toml` selects the version of Rust, and `cargo` installs it at the first command.
@@ -66,7 +66,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 ## Run in the background
 
 - After the setup (the sign-in and the Star Citizen folder), the runtime always runs, until a sign-out or the quit of the program. The title bar of the window and the tooltip of the tray icon show the state of the connection to SAM.
-- The runtime uploads automatically only the entries from the start of its reading (also after a different Star Citizen folder) and from the end of a switch or of an ended connection, of the types that are on. The entries that wait for the connection stay only in memory, up to 50,000 entries, and go up after the reconnect. A quit or a crash loses them: nothing of the live upload is on the disk. Older entries go up only with the request under "Ältere Game Logs hochladen". The days of its date range are days in Europe/Berlin, like in the Log Analyzer of SAM. A log file that cannot be read does not stop the count: the diagnostics log gets the number of these files.
+- The runtime uploads automatically only the entries from the start of its reading (also after a different Star Citizen folder) and from the end of a switch, of the types that are on. The entries that wait for a reconnect stay only in memory, up to 50,000 entries, and go up after the reconnect. A connection that ends without a reconnect (for example after a refused token) removes them, and a quit or a crash loses them: nothing of the live upload is on the disk. Older entries go up only with the request under "Ältere Game Logs hochladen". The days of its date range are days in Europe/Berlin, like in the Log Analyzer of SAM. A log file that cannot be read does not stop the count: the diagnostics log gets the number of these files.
 - While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
 - The first run in the background (the window closes, or a start with the operating system, each while the option is on and the onboarding is done) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again. On Windows, a click opens the settings URL of the URL scheme.
@@ -76,7 +76,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
   - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.
 - The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
 
-## Fonts
+## Assets
 
 The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
 
