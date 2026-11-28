@@ -142,9 +142,8 @@ impl RuntimeHandle {
     }
 }
 
-/// A panic while the lock was held does not stop the runtime. The layer and
-/// the reader keep each change complete or undone, thus their values stay
-/// valid.
+/// A panic while the lock was held does not stop the runtime. The layer
+/// keeps each change complete or undone, thus its values stay valid.
 fn lock<Value>(mutex: &Mutex<Value>) -> MutexGuard<'_, Value> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

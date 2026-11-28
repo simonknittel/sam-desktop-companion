@@ -4,12 +4,10 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::{DateTime, Local, Utc};
 
-use super::lock;
 use crate::log_file::{
     EntryWindow, FileSystemLogFile, LogFile, LogFileListing, LogFileReader, RawMatch,
     find_oldest_session_start, list_log_files, select_log_files,
@@ -35,7 +33,7 @@ pub(crate) struct FolderReadOutput {
 /// windows. The file names hold the local time of the computer.
 pub(crate) fn read_installation_folder(
     folder: &Path,
-    reader: &Mutex<LogFileReader>,
+    reader: &mut LogFileReader,
     windows: &[EntryWindow],
     stop: &AtomicBool,
 ) -> io::Result<FolderReadOutput> {
@@ -54,7 +52,7 @@ pub(crate) fn read_installation_folder(
         .filter(|file| selected_paths.contains(file.path()))
         .collect();
 
-    let result = lock(reader).read(&selected_files, || stop.load(Ordering::Relaxed));
+    let result = reader.read(&selected_files, || stop.load(Ordering::Relaxed));
     // Only the numbers: a line can contain the handle of a citizen, and a
     // path the name of the user
     if result.stopped_match_count > 0 {

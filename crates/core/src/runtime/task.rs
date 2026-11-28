@@ -95,6 +95,8 @@ struct FolderRead {
     folder_generation: u64,
     /// The request for older entries whose window the read included
     older_request_id: Option<OlderEntriesRequestId>,
+    /// The read job gives the reader back
+    reader: LogFileReader,
     result: io::Result<FolderReadOutput>,
 }
 
@@ -390,7 +392,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let (commands, command_receiver) = mpsc::unbounded_channel();
 
     let task = RuntimeTask {
-        reader: Arc::new(Mutex::new(LogFileReader::new(Arc::clone(&rules)))),
+        reader: Some(LogFileReader::new(Arc::clone(&rules))),
         rules,
         timings,
         source,
@@ -444,8 +446,8 @@ struct RuntimeTask {
     folder_state: InstallationFolderState,
     /// Counts up at each change of the installation folder
     folder_generation: u64,
-    /// A new reader for each folder
-    reader: Arc<Mutex<LogFileReader>>,
+    /// A new reader for each folder. None while the read job has it.
+    reader: Option<LogFileReader>,
     store: OwnEntryStore,
     oldest_session_start: Option<DateTime<Utc>>,
 
@@ -683,7 +685,7 @@ impl RuntimeTask {
 
         // The result of a read in flight is for the previous folder
         self.folder_generation += 1;
-        self.reader = Arc::new(Mutex::new(LogFileReader::new(Arc::clone(&self.rules))));
+        self.reader = Some(LogFileReader::new(Arc::clone(&self.rules)));
         self.store.clear();
         self.oldest_session_start = None;
         self.folder_state = check_folder_state_in_background(path).await;
@@ -732,6 +734,9 @@ impl RuntimeTask {
         let Some(folder) = self.folder_state.path().cloned() else {
             return;
         };
+        let Some(mut reader) = self.reader.take() else {
+            return;
+        };
         self.is_read_requested = false;
 
         // The entries that can go up automatically are not older than the
@@ -756,12 +761,15 @@ impl RuntimeTask {
 
         let stop = Arc::new(AtomicBool::new(false));
         let read_stop = Arc::clone(&stop);
-        let reader = Arc::clone(&self.reader);
         let folder_generation = self.folder_generation;
-        let handle = tokio::task::spawn_blocking(move || FolderRead {
-            folder_generation,
-            older_request_id,
-            result: read_installation_folder(&folder, &reader, &windows, &read_stop),
+        let handle = tokio::task::spawn_blocking(move || {
+            let result = read_installation_folder(&folder, &mut reader, &windows, &read_stop);
+            FolderRead {
+                folder_generation,
+                older_request_id,
+                reader,
+                result,
+            }
         });
         self.read = Some(ReadJob { handle, stop });
     }
@@ -770,12 +778,17 @@ impl RuntimeTask {
         self.read = None;
         match read {
             Ok(read) if read.folder_generation == self.folder_generation => {
-                self.apply_read(read).await;
+                self.reader = Some(read.reader);
+                self.apply_read(read.older_request_id, read.result).await;
             }
+            // The reader of the previous folder goes away with the read
             Ok(_) => {}
-            // A panic of the reader
+            // A panic of the reader. A new reader reads all files again, and
+            // the store adds only the entries that it does not have.
             Err(_) => {
                 tracing::error!("the read of the installation folder stopped with a panic");
+                self.reader
+                    .get_or_insert_with(|| LogFileReader::new(Arc::clone(&self.rules)));
                 if let Some(path) = self.folder_state.path().cloned() {
                     self.set_folder_state(InstallationFolderState::NotReadable { path })
                         .await;
@@ -799,11 +812,15 @@ impl RuntimeTask {
         }
     }
 
-    async fn apply_read(&mut self, read: FolderRead) {
+    async fn apply_read(
+        &mut self,
+        older_request_id: Option<OlderEntriesRequestId>,
+        result: io::Result<FolderReadOutput>,
+    ) {
         let Some(path) = self.folder_state.path().cloned() else {
             return;
         };
-        let output = match read.result {
+        let output = match result {
             Ok(output) => output,
             Err(error) => {
                 if !matches!(
@@ -814,7 +831,7 @@ impl RuntimeTask {
                 }
                 self.set_folder_state(InstallationFolderState::NotReadable { path })
                     .await;
-                if let Some(id) = read.older_request_id {
+                if let Some(id) = older_request_id {
                     self.fail_older_count(id, OlderEntriesError::ReadFailed);
                 }
                 return;
@@ -840,7 +857,7 @@ impl RuntimeTask {
             self.handle_read_entries(added).await;
         }
 
-        if let Some(id) = read.older_request_id {
+        if let Some(id) = older_request_id {
             self.continue_older_count(id, output.is_stopped, output.failed_file_count);
         }
     }
