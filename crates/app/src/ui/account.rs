@@ -90,7 +90,7 @@ impl MainWindow {
         v_flex()
             .gap_3()
             .child(secondary_text(
-                "Melde dich mit deinem Account von SAM an. Dein Browser öffnet SAM, und dort erlaubst du dem Desktop Companion den Zugriff.",
+                "Melde dich mit deinem Account von SAM an. Dein Standardbrowser wird geöffnet.",
             ))
             .when(
                 companion.login_state().status == LoginStatus::SessionEnded,

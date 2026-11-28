@@ -6,7 +6,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
     AnyElement, App, Div, ElementId, IntoElement, ParentElement as _, SharedString, Styled as _,
-    div, prelude::FluentBuilder as _, px,
+    div, prelude::FluentBuilder as _,
 };
 
 use super::MainWindow;
@@ -14,9 +14,6 @@ use super::components::{ButtonKind, button, heading, note, secondary_text, trunc
 use crate::companion::Companion;
 use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_selection_problem_text};
 use crate::theme::SamColors;
-
-/// Narrower than the window, thus the lines of the texts stay short
-const ONBOARDING_WIDTH: f32 = 520.;
 
 enum StepState {
     /// The result of the step, for example the selected folder
@@ -39,8 +36,6 @@ impl MainWindow {
 
         v_flex()
             .gap_4()
-            .max_w(px(ONBOARDING_WIDTH))
-            .child(heading("Einrichten", cx))
             .child(secondary_text(
                 "Richte den SAM Desktop Companion in zwei Schritten ein.",
             ))

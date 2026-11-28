@@ -130,8 +130,11 @@ impl MainWindow {
         );
         let toggle = self.toggle_listener(Part::Types, cx);
         let is_open = self.is_open(Part::Types);
-        let columns = if is_open {
-            type_columns(&snapshot.log_entry_types, &self.companion, cx)
+        let content = if is_open {
+            vec![
+                secondary_text("Wähle, welche Einträge du hochladen möchtest.").into_any_element(),
+                type_columns(&snapshot.log_entry_types, &self.companion, cx),
+            ]
         } else {
             Vec::new()
         };
@@ -141,7 +144,7 @@ impl MainWindow {
             Some(summary.into()),
             is_open,
             toggle,
-            || columns,
+            || content,
             cx,
         )
         .into_any_element()
@@ -210,7 +213,7 @@ fn type_columns(
     categories: &[LogEntryTypeCategory],
     companion: &gpui_kit::Entity<Companion>,
     cx: &App,
-) -> Vec<AnyElement> {
+) -> AnyElement {
     let total_rows: usize = categories
         .iter()
         .map(|category| category.types.len() + 2)
@@ -230,14 +233,12 @@ fn type_columns(
             right.push(element);
         }
     }
-    vec![
-        h_flex()
-            .items_start()
-            .gap_8()
-            .child(v_flex().flex_1().min_w_0().gap_4().children(left))
-            .child(v_flex().flex_1().min_w_0().gap_4().children(right))
-            .into_any_element(),
-    ]
+    h_flex()
+        .items_start()
+        .gap_8()
+        .child(v_flex().flex_1().min_w_0().gap_4().children(left))
+        .child(v_flex().flex_1().min_w_0().gap_4().children(right))
+        .into_any_element()
 }
 
 fn category_settings(

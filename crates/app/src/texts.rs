@@ -38,7 +38,7 @@ pub const NOT_RUNNING_TEXT: &str =
 pub const SETTINGS_NOT_SAVED_TEXT: &str =
     "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.";
 
-pub const INSTALLATION_FOLDER_HINT_TEXT: &str = "Wähle den Ordner, in dem Star Citizen installiert ist, zum Beispiel …\\Roberts Space Industries\\StarCitizen. Jeder Ordner darin funktioniert auch, zum Beispiel LIVE. Der SAM Desktop Companion liest die Logs aller Kanäle darin, zum Beispiel LIVE und PTU.";
+pub const INSTALLATION_FOLDER_HINT_TEXT: &str = "Wähle den Ordner, in dem Star Citizen installiert ist, zum Beispiel: C:\\Program Files\\Roberts Space Industries\\StarCitizen.";
 
 pub const RELAY_NOT_AVAILABLE_TEXT: &str =
     "Der Desktop Companion ist nicht mit dem Relay verbunden und kann nichts hochladen.";
@@ -275,7 +275,7 @@ pub fn sam_request_error_text(error: SamRequestError) -> &'static str {
             "SAM ist gerade nicht verfügbar. Versuche es später erneut."
         }
         SamRequestError::AnswerNotValid => {
-            "SAM hat unerwartet geantwortet. Versuche es später erneut."
+            "Bei der Anmeldung ist ein Fehler aufgetreten. Versuche es später erneut."
         }
     }
 }
