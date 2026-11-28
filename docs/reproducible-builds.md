@@ -54,7 +54,7 @@ The script stops with a message when a condition is not correct:
 - A Cargo configuration file is outside of the repository, for example `%USERPROFILE%\.cargo\config.toml`. Move it to a different folder, or set `CARGO_HOME` to an empty folder.
 - A version of `windows-toolchain.json` or `rust-toolchain.toml` is not installed.
 
-The script ignores the environment variables that change the build, for example `RUSTFLAGS` and `CARGO_PROFILE_RELEASE_*`.
+The script ignores the environment variables that change the build, for example `RUSTFLAGS` and `CARGO_PROFILE_RELEASE_*`. Thus only the release profile in `Cargo.toml` sets the options of the compiler.
 
 The script writes these files into `target\x86_64-pc-windows-msvc\release`:
 
