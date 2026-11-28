@@ -202,6 +202,8 @@ async fn get_json<Document: DeserializeOwned>(
     http: &Client,
     url: Url,
 ) -> Result<Document, SamRequestError> {
+    // The path tells which document failed. It contains no personal data.
+    let path = url.path().to_owned();
     let response = http
         .get(url)
         .send()
@@ -210,10 +212,20 @@ async fn get_json<Document: DeserializeOwned>(
     match response.status() {
         StatusCode::OK => {}
         StatusCode::SERVICE_UNAVAILABLE => return Err(SamRequestError::TemporarilyUnavailable),
-        _ => return Err(SamRequestError::AnswerNotValid),
+        status => {
+            tracing::warn!(
+                status = status.as_u16(),
+                path,
+                "SAM did not give a document"
+            );
+            return Err(SamRequestError::AnswerNotValid);
+        }
     }
     let body = read_body(response, MAXIMUM_METADATA_BYTES).await?;
-    serde_json::from_slice(&body).map_err(|_| SamRequestError::AnswerNotValid)
+    serde_json::from_slice(&body).map_err(|_| {
+        tracing::warn!(path, "the document of SAM is not valid");
+        SamRequestError::AnswerNotValid
+    })
 }
 
 /// Reads the endpoints from the metadata, and checks that SAM is the issuer
@@ -241,6 +253,11 @@ pub(crate) async fn discover(
         .iter()
         .any(|method| method == "S256");
     if !is_valid_issuer || !supports_s256 {
+        tracing::warn!(
+            is_valid_issuer,
+            supports_s256,
+            "the metadata of SAM do not agree with the SAM address"
+        );
         return Err(SamRequestError::AnswerNotValid);
     }
 

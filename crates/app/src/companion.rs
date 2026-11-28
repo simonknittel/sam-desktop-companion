@@ -652,7 +652,10 @@ impl Companion {
                 companion.login_attempt = None;
                 match result {
                     Ok(Err(LoginError::Replaced | LoginError::AlreadySignedIn)) | Ok(Ok(())) => {}
-                    Ok(Err(error)) => companion.login_error = Some(error),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "the sign-in failed");
+                        companion.login_error = Some(error);
+                    }
                     // Only a cancel of the login stops the task
                     Err(_) => {}
                 }
