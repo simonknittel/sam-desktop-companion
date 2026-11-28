@@ -41,24 +41,29 @@ pub const WINDOW_HEIGHT: f32 = 760.;
 pub const WINDOW_MIN_HEIGHT: f32 = 360.;
 
 /// The stored placement of the main window. None when the title bar would
-/// not be on a connected display, for example after the removal of a
-/// monitor: then the window opens in the center.
+/// not be on the visible part of a connected display, for example after the
+/// removal of a monitor: then the window opens in the center. The height
+/// ends at the bottom of the visible part, for example after a change to a
+/// smaller display.
 pub fn restored_window_bounds(placement: WindowPlacement, cx: &App) -> Option<WindowBounds> {
-    let bounds = Bounds {
-        origin: point(px(placement.x as f32), px(placement.y as f32)),
-        size: size(
-            px(WINDOW_WIDTH),
-            px((placement.height as f32).max(WINDOW_MIN_HEIGHT)),
-        ),
-    };
+    let origin = point(px(placement.x as f32), px(placement.y as f32));
     let title_bar_center = point(
-        bounds.origin.x + px(WINDOW_WIDTH / 2.),
-        bounds.origin.y + title_bar::TITLE_BAR_HEIGHT / 2.,
+        origin.x + px(WINDOW_WIDTH / 2.),
+        origin.y + title_bar::TITLE_BAR_HEIGHT / 2.,
     );
-    cx.displays()
+    let visible_bounds = cx
+        .displays()
         .iter()
-        .any(|display| display.bounds().contains(&title_bar_center))
-        .then_some(WindowBounds::Windowed(bounds))
+        .map(|display| display.visible_bounds())
+        .find(|bounds| bounds.contains(&title_bar_center))?;
+    let visible_height = f32::from(visible_bounds.bottom() - origin.y);
+    let height = (placement.height as f32)
+        .min(visible_height)
+        .max(WINDOW_MIN_HEIGHT);
+    Some(WindowBounds::Windowed(Bounds {
+        origin,
+        size: size(px(WINDOW_WIDTH), px(height)),
+    }))
 }
 
 /// In logical pixels, like the bounds of GPUI
