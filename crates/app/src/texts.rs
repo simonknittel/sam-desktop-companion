@@ -35,6 +35,11 @@ pub const SESSION_ENDED_TEXT: &str = "Deine Anmeldung bei SAM ist abgelaufen. Me
 pub const NOT_RUNNING_TEXT: &str =
     "Die Runtime läuft gerade nicht. Starte sie, um ältere Einträge hochzuladen.";
 
+pub const SETTINGS_NOT_SAVED_TEXT: &str =
+    "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.";
+
+pub const INSTALLATION_FOLDER_HINT_TEXT: &str = "Wähle den Ordner, in dem Star Citizen installiert ist, zum Beispiel …\\Roberts Space Industries\\StarCitizen. Jeder Ordner darin funktioniert auch, zum Beispiel LIVE. Der SAM Desktop Companion liest die Logs aller Kanäle darin, zum Beispiel LIVE und PTU.";
+
 pub const RELAY_NOT_AVAILABLE_TEXT: &str =
     "Der Desktop Companion ist nicht mit dem Relay verbunden und kann nichts hochladen.";
 

@@ -1,7 +1,7 @@
 //! The state of the program: the settings, the login and the runtime of the
 //! signed-in citizen. The windows and the tray show it and call its commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use companion_core::channel::ConnectionTokenError;
@@ -240,6 +240,12 @@ impl Companion {
 
     pub fn folder_selection_problem(&self) -> Option<FolderSelectionProblem> {
         self.folder_selection_problem
+    }
+
+    /// The installation folder of the settings. The snapshot tells what the
+    /// runtime reads.
+    pub fn installation_folder(&self) -> Option<&Path> {
+        self.settings.installation_folder.as_deref()
     }
 
     /// A start needs an installation folder, like the button of the sharing

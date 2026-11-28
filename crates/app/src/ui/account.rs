@@ -1,4 +1,4 @@
-//! The tab "Konto", and the login before the sign-in
+//! The section "Konto" of the tab "Status", and the login before the sign-in
 
 use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
@@ -50,7 +50,7 @@ impl MainWindow {
             })
             .into_any_element();
 
-        section("Konto", Some(log_out), true, cx)
+        section("Konto", Some(log_out), false, cx)
             .child(
                 v_flex()
                     .gap_1()
