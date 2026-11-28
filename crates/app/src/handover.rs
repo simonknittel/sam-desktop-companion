@@ -1,17 +1,21 @@
 //! The hand-over of a second start to the copy of the program that holds the
 //! lock of the same settings folder: the second start asks it to show its
 //! window, and ends. Only the user reaches the endpoint: a Unix domain socket
-//! in a folder of the settings folder with the mode 0700, or on Windows a
-//! named pipe that refuses remote clients. Its default access control list
-//! gives the right to write only to the user, the administrators and the
-//! system. The running copy accepts only two fixed requests: show the
-//! window, and show the window with the tab "Einstellungen".
+//! in a folder with the mode 0700, or on Windows a named pipe that refuses
+//! remote clients. Its default access control list gives the right to write
+//! only to the user, the administrators and the system. The running copy
+//! accepts only two fixed requests: show the window, and show the window
+//! with the tab "Einstellungen".
+//!
+//! The name of the endpoint contains a hash of the path of the settings
+//! folder, not the path: the path contains the name of the user.
 
 use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
@@ -33,6 +37,22 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// After a failed accept, for example without free file handles
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(500);
+
+/// 128 bits of the hash: the name stays short, and two settings folders do
+/// not get the same name
+const HASH_BYTES_IN_NAME: usize = 16;
+
+/// Each user and each SAM address has its own settings folder, thus its own
+/// endpoint
+fn endpoint_name(settings_folder: &Path) -> String {
+    let hash = Sha256::digest(settings_folder.as_os_str().as_encoded_bytes());
+    let hex: String = hash
+        .iter()
+        .take(HASH_BYTES_IN_NAME)
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("sam-desktop-companion-{hex}")
+}
 
 fn parse_request(message: &[u8]) -> Option<WindowRequest> {
     match message {
@@ -134,16 +154,25 @@ mod platform {
 
     use tokio::net::{UnixListener, UnixStream};
 
-    const FOLDER_NAME: &str = "handover";
-    const SOCKET_NAME: &str = "open_window.sock";
+    use super::endpoint_name;
 
     /// Only the user can enter the folder, thus only the user reaches the
     /// socket
     const FOLDER_MODE: u32 = 0o700;
     const SOCKET_MODE: u32 = 0o600;
 
-    fn socket_path(settings_folder: &Path) -> PathBuf {
-        settings_folder.join(FOLDER_NAME).join(SOCKET_NAME)
+    /// In the runtime folder of the user (`XDG_RUNTIME_DIR`), because the path
+    /// of a socket can have only 107 bytes, and the settings folder can be
+    /// longer. Without a runtime folder, in the settings folder.
+    pub fn socket_path(settings_folder: &Path) -> PathBuf {
+        let runtime_folder = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|folder| folder.is_absolute());
+        let folder = match runtime_folder {
+            Some(runtime_folder) => runtime_folder.join("sam-desktop-companion"),
+            None => settings_folder.join("handover"),
+        };
+        folder.join(format!("{}.sock", endpoint_name(settings_folder)))
     }
 
     pub struct Endpoint {
@@ -152,17 +181,18 @@ mod platform {
 
     impl Endpoint {
         pub fn open(settings_folder: &Path) -> io::Result<Self> {
-            let folder = settings_folder.join(FOLDER_NAME);
-            DirBuilder::new()
-                .recursive(true)
-                .mode(FOLDER_MODE)
-                .create(&folder)?;
-            // The mode of a folder that already exists
-            fs::set_permissions(&folder, Permissions::from_mode(FOLDER_MODE))?;
+            let path = socket_path(settings_folder);
+            if let Some(folder) = path.parent() {
+                DirBuilder::new()
+                    .recursive(true)
+                    .mode(FOLDER_MODE)
+                    .create(folder)?;
+                // The mode of a folder that already exists
+                fs::set_permissions(folder, Permissions::from_mode(FOLDER_MODE))?;
+            }
 
             // Only the copy with the lock listens, thus a socket file is from
             // a copy that ended without a cleanup
-            let path = socket_path(settings_folder);
             if let Err(error) = fs::remove_file(&path)
                 && error.kind() != io::ErrorKind::NotFound
             {
@@ -189,31 +219,19 @@ mod platform {
     use std::path::Path;
     use std::time::Duration;
 
-    use sha2::{Digest, Sha256};
     use tokio::net::windows::named_pipe::{
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
     };
+
+    use super::endpoint_name;
 
     /// `ERROR_PIPE_BUSY` of Win32: each instance of the pipe has a client
     const ERROR_PIPE_BUSY: i32 = 231;
 
     const BUSY_RETRY_DELAY: Duration = Duration::from_millis(50);
 
-    /// 128 bits of the hash: the name stays short, and two settings folders
-    /// do not get the same name
-    const HASH_BYTES_IN_NAME: usize = 16;
-
-    /// The path of the settings folder contains the folder of the user, thus
-    /// each user and each SAM address has its own pipe. The name does not
-    /// contain the path, because the path contains the name of the user.
     fn pipe_name(settings_folder: &Path) -> String {
-        let hash = Sha256::digest(settings_folder.as_os_str().as_encoded_bytes());
-        let hex: String = hash
-            .iter()
-            .take(HASH_BYTES_IN_NAME)
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        format!(r"\\.\pipe\sam-desktop-companion-{hex}")
+        format!(r"\\.\pipe\{}", endpoint_name(settings_folder))
     }
 
     fn create_instance(name: &str, is_first: bool) -> io::Result<NamedPipeServer> {
@@ -294,11 +312,13 @@ mod tests {
             .unwrap();
         assert_eq!(received.recv().await, Some(WindowRequest::ShowSettings));
 
-        let mode = fs::metadata(folder.join("handover"))
+        let socket_path = platform::socket_path(&folder);
+        let mode = fs::metadata(socket_path.parent().unwrap())
             .unwrap()
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+        let _ = fs::remove_file(platform::socket_path(&folder));
         fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -308,7 +328,7 @@ mod tests {
         let (requests, mut received) = mpsc::unbounded_channel();
         tokio::spawn(listen(&folder, requests).unwrap());
 
-        let mut stream = UnixStream::connect(folder.join("handover").join("open_window.sock"))
+        let mut stream = UnixStream::connect(platform::socket_path(&folder))
             .await
             .unwrap();
         stream
@@ -320,6 +340,7 @@ mod tests {
 
         assert_eq!(parse_request(&OPEN_WINDOW_REQUEST.repeat(2)), None);
         assert_eq!(parse_request(b""), None);
+        let _ = fs::remove_file(platform::socket_path(&folder));
         fs::remove_dir_all(&folder).unwrap();
     }
 }

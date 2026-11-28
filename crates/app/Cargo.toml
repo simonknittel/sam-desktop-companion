@@ -18,6 +18,8 @@ gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-ki
 # reproducible (docs/reproducible-builds.md).
 rust-embed = { version = "=8.14.0", default-features = false, features = ["deterministic-timestamps"] }
 serde_json = "=1.0.154"
+# The name of the endpoint of the hand-over
+sha2 = "=0.10.9"
 tokio = { version = "=1.54.1", features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
 tracing = "=0.1.44"
 url = "=2.5.8"
@@ -26,8 +28,6 @@ url = "=2.5.8"
 # The subclass of the main window (src/fixed_width.rs), with the versions of
 # GPUI
 raw-window-handle = "=0.6.2"
-# The name of the named pipe of the hand-over
-sha2 = "=0.10.9"
 # Also the toast of src/notification.rs
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "=0.6.1"

@@ -43,7 +43,7 @@ The local stack of SAM runs in WSL2. The Windows program reaches it on `localhos
 
 Without both variables, the program does not start. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
 
-Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy, the endpoint of the hand-over (Linux), the icon of the notifications (Windows) and the diagnostics log of the last 7 days.
+Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy, the icon of the notifications (Windows) and the diagnostics log of the last 7 days.
 
 ## Command line of the program
 
@@ -61,7 +61,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
   - Windows: the key `HKCU\Software\Classes\<scheme>` with `URL Protocol`, `DefaultIcon` and `shell\open\command` (the program file, `--sam-base-url` for an address that is not the address of the build, and `"%1"`).
   - Linux: the file `sam-desktop-companion.desktop` in `~/.local/share/applications` with `MimeType=x-scheme-handler/<scheme>`, and the default handler of `x-scheme-handler/<scheme>` in `~/.config/mimeapps.list`.
 - A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without the settings URL ends without a message.
-- The endpoint of this hand-over is local, and only the user reaches it: on Linux the socket `handover/open_window.sock` in the settings folder (folder mode 0700, socket mode 0600), on Windows a named pipe with a hash of the path of the settings folder in its name, which refuses remote clients. The running copy accepts only two fixed requests (show the window, and show the window with the tab "Einstellungen") of a maximum of 64 bytes.
+- The endpoint of this hand-over is local, and only the user reaches it. Its name has a hash of the path of the settings folder. On Linux, it is a socket in the folder `sam-desktop-companion` of `$XDG_RUNTIME_DIR` (without that variable: the folder `handover` of the settings folder), with the folder mode 0700 and the socket mode 0600. On Windows, it is a named pipe that refuses remote clients. The running copy accepts only two fixed requests (show the window, and show the window with the tab "Einstellungen") of a maximum of 64 bytes.
 
 ## Run in the background
 
