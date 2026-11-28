@@ -56,6 +56,20 @@ pub(crate) fn read_installation_folder(
         .collect();
 
     let result = lock(reader).read(&selected_files, || stop.load(Ordering::Relaxed));
+    // Only the numbers: a line can contain the handle of a citizen, and a
+    // path the name of the user
+    if result.stopped_match_count > 0 {
+        tracing::warn!(
+            stopped_match_count = result.stopped_match_count,
+            "the engine stopped tries of the patterns, thus lines can miss their entries"
+        );
+    }
+    if result.skipped_overlong_line_count > 0 {
+        tracing::warn!(
+            skipped_overlong_line_count = result.skipped_overlong_line_count,
+            "lines above the length limit of the relay service gave no entries"
+        );
+    }
 
     Ok(FolderReadOutput {
         matches: result.matches,
