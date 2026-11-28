@@ -24,6 +24,7 @@ use tokio::task::JoinError;
 use crate::autostart::AutostartEntry;
 use crate::background_notification;
 use crate::tokio_bridge::{self, TokioTask};
+use crate::url_scheme::UrlScheme;
 
 /// After a failed request of the citizen, for example without a network
 const PREPARATION_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -39,6 +40,8 @@ pub struct ProgramStart {
     pub settings_file: SettingsFile,
     pub settings: Settings,
     pub runtime_version: RuntimeVersion,
+    /// None when the shared definitions have no valid open URL
+    pub url_scheme: Option<UrlScheme>,
 }
 
 /// Why the runtime of the signed-in citizen does not run
@@ -122,6 +125,7 @@ pub struct Companion {
     settings: Settings,
     is_settings_save_failed: bool,
     runtime_version: RuntimeVersion,
+    url_scheme: Option<UrlScheme>,
     login: Login,
     login_state: LoginState,
     login_attempt: Option<LoginAttempt>,
@@ -167,6 +171,7 @@ impl Companion {
             settings: start.settings,
             is_settings_save_failed: false,
             runtime_version: start.runtime_version,
+            url_scheme: start.url_scheme,
             login: start.login,
             login_state: LoginState::default(),
             login_attempt: None,
@@ -579,9 +584,9 @@ impl Companion {
 
     /// Tells the owner with a notification of the operating system that the
     /// program runs in the background, only the first time. A failed
-    /// notification is tried again at the next run in the background.
-    /// `settings_url`: a click on the notification opens it, on Windows
-    pub fn notify_background_run(&mut self, settings_url: Option<String>, cx: &mut Context<Self>) {
+    /// notification is tried again at the next run in the background. On
+    /// Windows, a click opens the settings URL.
+    pub fn notify_background_run(&mut self, cx: &mut Context<Self>) {
         if self.settings.background_notification_shown_at.is_some()
             || self.is_background_notification_pending
         {
@@ -590,6 +595,7 @@ impl Companion {
         self.is_background_notification_pending = true;
         let address = self.address.clone();
         let settings_folder = self.settings_folder.path().to_path_buf();
+        let settings_url = self.url_scheme.as_ref().map(UrlScheme::settings_url);
         let shown = cx.background_spawn(async move {
             background_notification::show(&address, &settings_folder, settings_url.as_deref())
         });

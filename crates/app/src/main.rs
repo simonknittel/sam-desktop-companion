@@ -110,6 +110,7 @@ fn window_request(arguments: &Arguments, url_scheme: Option<&UrlScheme>) -> Opti
 fn prepare(
     arguments: &Arguments,
     window_request: Option<WindowRequest>,
+    url_scheme: Option<UrlScheme>,
 ) -> Result<PreparedProgram, StartProblem> {
     let address = match &arguments.base_url {
         Some(base_url) => SamAddress::parse(base_url),
@@ -167,6 +168,7 @@ fn prepare(
             settings_file,
             settings: loaded.settings,
             runtime_version,
+            url_scheme,
         },
         tokio,
         lock,
@@ -179,8 +181,6 @@ struct MainWindowState {
     handle: Option<AnyWindowHandle>,
     view: Option<WeakEntity<MainWindow>>,
     has_tray: bool,
-    /// The notification of the first run in the background opens it
-    settings_url: Option<String>,
 }
 
 impl Global for MainWindowState {}
@@ -281,10 +281,7 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
 }
 
 fn notify_background_run(cx: &mut App) {
-    let settings_url = cx.global::<MainWindowState>().settings_url.clone();
-    companion::companion(cx).update(cx, |companion, cx| {
-        companion.notify_background_run(settings_url, cx);
-    });
+    companion::companion(cx).update(cx, |companion, cx| companion.notify_background_run(cx));
 }
 
 fn quit_program(cx: &mut App) {
@@ -335,14 +332,12 @@ fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
     window_request: Option<WindowRequest>,
-    url_scheme: Option<UrlScheme>,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
-    let settings_url = url_scheme.as_ref().map(UrlScheme::settings_url);
-    match url_scheme {
-        Some(url_scheme) => register_url_scheme(url_scheme, program.address.clone(), cx),
+    match &program.url_scheme {
+        Some(url_scheme) => register_url_scheme(url_scheme.clone(), program.address.clone(), cx),
         None => tracing::error!("the shared definitions have no valid open URL"),
     }
     let companion = cx.new(|cx| Companion::new(program, cx));
@@ -354,7 +349,6 @@ fn run_program(
         handle: None,
         view: None,
         has_tray,
-        settings_url,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.on_window_closed(|cx, window_id| handle_closed_window(window_id, cx))
@@ -434,7 +428,7 @@ fn main() {
         .as_ref()
         .and_then(UrlScheme::new);
     let window_request = window_request(&arguments, url_scheme.as_ref());
-    let prepared = prepare(&arguments, window_request);
+    let prepared = prepare(&arguments, window_request, url_scheme);
 
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -451,7 +445,7 @@ fn main() {
             application.run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
-                run_program(start, tokio_handle, window_request, url_scheme, cx);
+                run_program(start, tokio_handle, window_request, cx);
             });
             tracing::info!("the program ended");
             tokio.shut_down();
