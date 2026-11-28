@@ -42,55 +42,86 @@ pub(super) const MAXIMUM_CONNECTIONS: usize = 16;
 /// After an error of `accept()`, for example with too many open files
 const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);
 
+#[derive(Clone, Copy)]
+enum PageTone {
+    Success,
+    Error,
+}
+
+impl PageTone {
+    /// The class of the note in `PAGE_STYLE`
+    fn class(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Error => "error",
+        }
+    }
+
+    /// The icons of the notes of the program: a check in a circle, and an
+    /// exclamation mark in a circle
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Success => {
+                "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/></svg>"
+            }
+            Self::Error => {
+                "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 8v4M12 16h.01\"/></svg>"
+            }
+        }
+    }
+}
+
 /// The heading and the text of a page for the browser
 struct Page {
     heading: &'static str,
     text: &'static str,
-    is_error: bool,
+    tone: PageTone,
 }
 
 const SIGNED_IN_PAGE: Page = Page {
-    heading: "Anmeldung abgeschlossen",
+    heading: "Anmeldung erfolgreich",
     text: "Du kannst dieses Fenster schließen und zum SAM Desktop Companion zurückkehren.",
-    is_error: false,
+    tone: PageTone::Success,
 };
 const NOT_SIGNED_IN_PAGE: Page = Page {
     heading: "Anmeldung fehlgeschlagen",
     text: "Du kannst dieses Fenster schließen und die Anmeldung im SAM Desktop Companion erneut starten.",
-    is_error: true,
+    tone: PageTone::Error,
 };
 const NOT_FOUND_PAGE: Page = Page {
     heading: "Nicht gefunden",
     text: "Diese Seite gibt es nicht.",
-    is_error: true,
+    tone: PageTone::Error,
 };
 
-/// The colors of SAM: the background neutral-900, the text 95 % white, the
-/// muted text neutral-400, the red of the interaction (hsl(0 69% 45%) for the
-/// bar, hsl(0 69% 60%) for an error on the dark background). No external
-/// resource: the page must work without a network, and the Content Security
-/// Policy permits only these inline styles.
+/// The look of the program (`crates/app/src/theme.rs`): the background
+/// neutral-900, the text 95 % white, the values neutral-400, the borders
+/// white/20 and white/10, a heading in uppercase monospace letters, and a
+/// note with a colored top border in green-500 or in the red of SAM
+/// (#b92222). Only fonts of the system and no external resource: the page
+/// must work without a network, and the Content Security Policy permits only
+/// these inline styles.
 const PAGE_STYLE: &str = "\
 :root{color-scheme:dark}\
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#171717;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif}\
-main{box-sizing:border-box;width:min(28rem,calc(100% - 2rem));padding:2rem;border:1px solid rgba(255,255,255,.2);border-radius:.5rem;background:rgba(38,38,38,.5)}\
-.bar{width:3rem;height:3px;margin-bottom:1.5rem;border-radius:2px;background:#c22424}\
-.program,h1{margin:0;font-family:'Roboto Mono',ui-monospace,'Cascadia Mono',Consolas,monospace;font-weight:700;text-transform:uppercase}\
-.program{margin-bottom:.5rem;font-size:.75rem;letter-spacing:.05em;color:#a3a3a3}\
-h1{margin-bottom:1rem;font-size:1.25rem}\
-h1.error{color:#df5353}\
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#171717;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px}\
+main{box-sizing:border-box;width:min(32rem,calc(100% - 2rem));border:1px solid #ffffff33;border-radius:8px}\
+.program,h1{margin:0;font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;font-weight:700;text-transform:uppercase}\
+.program{padding:.75rem 1rem;border-bottom:1px solid #ffffff1a}\
+section{display:flex;flex-direction:column;gap:.75rem;padding:1rem}\
+h1{font-size:1rem}\
+.note{display:flex;gap:.5rem;align-items:flex-start;padding:.75rem 1rem;border-top:2px solid;border-radius:8px}\
+.note svg{flex:none;width:1rem;height:1rem;margin-top:2px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\
+.success{border-color:#22c55e;background:#22c55e1a;color:#22c55e}\
+.error{border-color:#b92222;background:#b922221a;color:#b92222}\
 p{margin:0;line-height:1.5;color:#a3a3a3}";
 
 /// The texts are constants without HTML characters
 fn create_page(status: StatusCode, page: &Page) -> Response<Full<Bytes>> {
-    let heading_class = if page.is_error {
-        " class=\"error\""
-    } else {
-        ""
-    };
     let html = format!(
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>SAM Desktop Companion</title><style>{PAGE_STYLE}</style></head><body><main><div class=\"bar\"></div><p class=\"program\">SAM Desktop Companion</p><h1{heading_class}>{heading}</h1><p>{text}</p></main></body></html>",
+        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>SAM Desktop Companion</title><style>{PAGE_STYLE}</style></head><body><main><p class=\"program\">SAM Desktop Companion</p><section><h1>{heading}</h1><div class=\"note {tone}\">{icon}<p>{text}</p></div></section></main></body></html>",
         heading = page.heading,
+        tone = page.tone.class(),
+        icon = page.tone.icon(),
         text = page.text,
     );
     let mut response = Response::new(Full::new(Bytes::from(html)));

@@ -156,12 +156,7 @@ async fn answers_the_browser_after_the_exchange_of_the_code() {
 
     let page = redirect.await.unwrap().unwrap();
     assert_eq!(page.status(), reqwest::StatusCode::OK);
-    assert!(
-        page.text()
-            .await
-            .unwrap()
-            .contains("Anmeldung abgeschlossen")
-    );
+    assert!(page.text().await.unwrap().contains("Anmeldung erfolgreich"));
 }
 
 /// A connection without a request keeps its place until the header read
