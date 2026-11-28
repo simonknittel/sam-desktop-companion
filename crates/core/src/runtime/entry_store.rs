@@ -1,7 +1,6 @@
 //! The own log entries in memory (`ownEntryStore.ts` of SAM). The reader
 //! gives each line only one time, thus the store keeps the entries of the
-//! installation folder for the upload after a start and for the requests for
-//! older entries.
+//! installation folder for the requests for older entries.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -31,13 +30,6 @@ impl LocalAccessEntry for Arc<RawMatch> {
     }
 }
 
-pub(crate) struct AppendedEntries {
-    /// The entries that the store did not have
-    pub added: Vec<Arc<RawMatch>>,
-    /// The keys of the entries that left the store above its limit
-    pub removed_keys: Vec<String>,
-}
-
 /// The own entries of the installation folder, by their key
 #[derive(Default)]
 pub(crate) struct OwnEntryStore {
@@ -53,14 +45,6 @@ impl OwnEntryStore {
         self.pruned_until.as_deref()
     }
 
-    pub fn get(&self, key: &str) -> Option<&Arc<RawMatch>> {
-        self.entries.get(key)
-    }
-
-    pub fn keys(&self) -> impl Iterator<Item = &String> {
-        self.entries.keys()
-    }
-
     pub fn values(&self) -> impl Iterator<Item = &Arc<RawMatch>> {
         self.entries.values()
     }
@@ -71,8 +55,9 @@ impl OwnEntryStore {
         self.pruned_until = None;
     }
 
-    /// A match can come a second time: only a new key adds an entry
-    pub fn append(&mut self, matches: Vec<RawMatch>) -> AppendedEntries {
+    /// The entries that the store did not have. A match can come a second
+    /// time: only a new key adds an entry.
+    pub fn append(&mut self, matches: Vec<RawMatch>) -> Vec<Arc<RawMatch>> {
         let mut added = Vec::new();
         for raw_match in matches {
             if self.entries.contains_key(&raw_match.hash) {
@@ -83,20 +68,17 @@ impl OwnEntryStore {
             added.push(entry);
         }
 
-        let removed_keys = self.prune();
-        if !removed_keys.is_empty() {
+        if self.prune() {
             added.retain(|entry| self.entries.contains_key(&entry.hash));
         }
-        AppendedEntries {
-            added,
-            removed_keys,
-        }
+        added
     }
 
-    /// Removes the oldest entries above the limit, and returns their keys
-    fn prune(&mut self) -> Vec<String> {
+    /// Removes the oldest entries above the limit. True when it removed
+    /// entries.
+    fn prune(&mut self) -> bool {
         if self.entries.len() <= MAXIMUM_OWN_ENTRIES {
-            return Vec::new();
+            return false;
         }
 
         let mut entries_by_age: Vec<&Arc<RawMatch>> = self.entries.values().collect();
@@ -125,10 +107,7 @@ impl OwnEntryStore {
         {
             self.pruned_until = Some(newest_pruned_entry.iso_date.clone());
         }
-        pruned_entries
-            .into_iter()
-            .map(|entry| entry.hash.clone())
-            .collect()
+        true
     }
 }
 
@@ -160,20 +139,20 @@ mod tests {
     #[test]
     fn removes_the_oldest_entries_above_the_limit_and_tells_their_time() {
         let mut store = OwnEntryStore::default();
-        let appended = store.append((0..MAXIMUM_OWN_ENTRIES).map(raw_match).collect());
-        assert_eq!(appended.added.len(), MAXIMUM_OWN_ENTRIES);
+        let added = store.append((0..MAXIMUM_OWN_ENTRIES).map(raw_match).collect());
+        assert_eq!(added.len(), MAXIMUM_OWN_ENTRIES);
         assert!(store.pruned_until().is_none());
 
         // A match that the store has does not count
-        let appended = store.append(vec![raw_match(0), raw_match(MAXIMUM_OWN_ENTRIES)]);
+        let added = store.append(vec![raw_match(0), raw_match(MAXIMUM_OWN_ENTRIES)]);
         let removed_count = MAXIMUM_OWN_ENTRIES + 1 - ENTRIES_KEPT_AFTER_PRUNE;
-        assert_eq!(appended.removed_keys.len(), removed_count);
-        assert_eq!(appended.added.len(), 1);
+        assert_eq!(added.len(), 1);
         assert_eq!(store.values().count(), ENTRIES_KEPT_AFTER_PRUNE);
         assert_eq!(
             store.pruned_until(),
             Some(raw_match(removed_count - 1).iso_date.as_str())
         );
-        assert!(store.get(&raw_match(removed_count).hash).is_some());
+        let oldest_kept = raw_match(removed_count);
+        assert!(store.values().any(|entry| entry.hash == oldest_kept.hash));
     }
 }

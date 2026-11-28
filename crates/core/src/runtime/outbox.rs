@@ -13,7 +13,8 @@ use crate::log_file::RawMatch;
 use crate::protocol::{IsoDateTime, LogEntry};
 
 /// The outbox holds entries of the store, thus its limit is the limit of the
-/// store. Above it, the oldest entries stay on the computer.
+/// store. Above it, the oldest entries stay on the computer, for example
+/// after a long time without a connection.
 const MAXIMUM_OUTBOX_ENTRIES: usize = MAXIMUM_OWN_ENTRIES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,14 +45,19 @@ fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
     })
 }
 
-/// The entries of the runtime that wait for the channel. The runtime gives
-/// the channel only a few batches at a time. Thus the rules of the local
-/// access layer apply again right before each send (a type that the owner
-/// turned off stops its entries), and a large request for older entries does
-/// not fill the queue of the channel.
+/// The entries of the runtime that wait for the channel, only in memory:
+/// also while there is no connection, until the `welcome` of the next
+/// connection. A quit or a crash loses them. The runtime gives the channel
+/// only a few batches at a time. Thus the rules of the local access layer
+/// apply again right before each send (a type that the owner turned off
+/// stops its entries), and a large request for older entries does not fill
+/// the queue of the channel.
 #[derive(Default)]
 pub(crate) struct Outbox {
     entries: VecDeque<(Arc<RawMatch>, UploadKind)>,
+    /// The outbox dropped entries since it was last empty. Thus the
+    /// diagnostics log gets one warning, not one for each read.
+    has_dropped_entries: bool,
 }
 
 impl Outbox {
@@ -71,15 +77,33 @@ impl Outbox {
         self.entries
             .extend(entries.into_iter().map(|entry| (entry, kind)));
         let excess_count = self.entries.len().saturating_sub(MAXIMUM_OUTBOX_ENTRIES);
+        if excess_count == 0 {
+            return;
+        }
         self.entries.drain(..excess_count);
+        if !self.has_dropped_entries {
+            self.has_dropped_entries = true;
+            tracing::warn!(
+                limit = MAXIMUM_OUTBOX_ENTRIES,
+                "the queue of the upload is full: the oldest entries stay on the computer"
+            );
+        }
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.has_dropped_entries = false;
     }
 
     pub fn remove(&mut self, kind: UploadKind) {
         self.entries.retain(|(_, entry_kind)| *entry_kind != kind);
+        self.forget_drops_when_empty();
+    }
+
+    fn forget_drops_when_empty(&mut self) {
+        if self.entries.is_empty() {
+            self.has_dropped_entries = false;
+        }
     }
 
     /// Takes the oldest entries, and gives those that the local access layer
@@ -90,19 +114,18 @@ impl Outbox {
         &mut self,
         count: usize,
         layer: &LocalAccessLayer,
-        now: DateTime<Utc>,
     ) -> Vec<(UploadKind, LogEntry)> {
         let taken: Vec<(Arc<RawMatch>, UploadKind)> = self
             .entries
             .drain(..count.min(self.entries.len()))
             .collect();
+        self.forget_drops_when_empty();
 
         let automatic_entries = layer.select_automatic_uploads(
             taken
                 .iter()
                 .filter(|(_, kind)| *kind == UploadKind::Automatic)
                 .map(|(entry, _)| entry),
-            now,
         );
         let confirmed_entries = taken
             .iter()

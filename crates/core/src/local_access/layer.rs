@@ -1,6 +1,6 @@
 //! The local access layer (see "Local access layer" of the concept and
 //! `localAccessLayer.ts` of SAM): the rules of `log_entries` for each log
-//! entry type, and the rule for the upload (decision 27).
+//! entry type, and the rule for the automatic upload (decision 27).
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -8,10 +8,6 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 
-use super::live_periods::{
-    LivePeriods, OWN_HEARTBEAT_GAP_MILLISECONDS, RESTART_GAP_MILLISECONDS,
-    continue_or_start_period, end_last_period, is_in_live_period, prune_live_periods,
-};
 use super::storage::{
     InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredFileContent, StoredState,
     TurnedOnAtByType,
@@ -45,33 +41,17 @@ impl<Entry: LocalAccessEntry + ?Sized> LocalAccessEntry for &Entry {
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayUploadState {
-    /// The program did not get the `welcome` of this run yet: no period
-    /// starts, because the relay can have a switch that the program does not
-    /// know
+    /// The program did not get the `welcome` of this connection yet, or the
+    /// channel connects again: the entries wait in the queue of the runtime
     Unknown,
     /// The relay accepts the uploads
     Accepting,
-    /// A switch turned off the capability (`program_turned_off`). It removes
-    /// all periods.
+    /// A switch turned off the capability (`program_turned_off`). No entry
+    /// goes up automatically.
     Stopped,
     /// The connection ended without a new attempt (for example a refused
-    /// token or no relay): the period ends without a continuation
+    /// token or no relay). No entry goes up automatically.
     Ended,
-}
-
-/// How the reading ends
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReadingEnd {
-    /// The program quits while it reads: the owner quits it, the operating
-    /// system ends the session, or an update restarts it. Like the close of
-    /// the tab of the browser runtime: a next start within 30 seconds
-    /// continues the period.
-    Quit,
-    /// The owner stops the reading or signs out, or the program lost the
-    /// access to the log files. The period ends, and the next start starts a
-    /// new period, also within 30 seconds. Thus the entries of the stopped
-    /// time stay on the computer (decision 27).
-    Stop,
 }
 
 /// The summary of the rule of `log_entries` for the `announce` message
@@ -89,8 +69,8 @@ pub struct EntryTimeRange {
     pub end: DateTime<Utc>,
 }
 
-/// `None` for a text that is not a valid time. Such an entry is in no
-/// period.
+/// `None` for a text that is not a valid time. Such an entry never goes up
+/// automatically.
 fn to_entry_time(iso_date: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(iso_date)
         .ok()
@@ -117,16 +97,24 @@ pub fn find_time_range<Entry: LocalAccessEntry>(entries: &[Entry]) -> Option<Ent
 
 /// All is off by default. A log entry goes up automatically only when:
 ///
-/// - its type is on, and was on at the time of the entry,
-/// - its time is in a live period,
-/// - the relay told that it accepts the uploads.
+/// - the program reads live, and the time of the entry is not before the
+///   time since which it reads live (`reads_live_since`),
+/// - its type is on, and its time is not before the time when the owner
+///   turned the type on,
+/// - no switch turned off the capability, and the connection did not end.
+///
+/// The time since which the program reads live is only in memory: the
+/// start of the reading sets it, and the end of a switch or of an ended
+/// connection sets it again. Thus the entries of a time without a reading,
+/// with a switch or with an ended connection never go up automatically, also
+/// not after a restart. A different installation folder restarts the
+/// reading.
 ///
 /// One copy of the program runs for each settings folder, thus the layer
-/// keeps its values in memory and writes each change to its file. Each
-/// method that changes a value returns the error of the write. After a failed
-/// write, the changed value goes back to its default (all types off, or no
-/// live period), like in the browser storage. Thus a failed write never keeps
-/// a value that permits an upload.
+/// keeps the rules of the types in memory and writes each change to its
+/// file. After a failed write, the rules go back to their default (all types
+/// off), like in the browser storage. Thus a failed write never keeps a value
+/// that permits an upload.
 #[derive(Debug)]
 pub struct LocalAccessLayer {
     file: LocalAccessFile,
@@ -134,11 +122,10 @@ pub struct LocalAccessLayer {
     /// One rule for all versions of a type, under its oldest version
     rule_types: HashSet<String>,
     state: StoredState,
-    /// The program reads the log
-    is_reading: bool,
+    /// In milliseconds since the epoch. None while the program does not read
+    /// live.
+    reads_live_since: Option<i64>,
     relay_state: RelayUploadState,
-    /// The program extends the last period with its heartbeats
-    is_own_period_open: bool,
 }
 
 impl LocalAccessLayer {
@@ -169,9 +156,8 @@ impl LocalAccessLayer {
             oldest_type_by_type,
             rule_types,
             state,
-            is_reading: false,
+            reads_live_since: None,
             relay_state: RelayUploadState::Unknown,
-            is_own_period_open: false,
         };
         Ok((layer, problem))
     }
@@ -213,19 +199,10 @@ impl LocalAccessLayer {
         self.set_turned_on_at_by_type(turned_on_at_by_type)
     }
 
-    /// The start of the oldest stored live period. Only the entries from
-    /// this time on can go up automatically. None without a live period.
-    pub fn oldest_live_period_start(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
-        let live_periods = prune_live_periods(&self.state.live_periods, now.timestamp_millis());
-        DateTime::from_timestamp_millis(live_periods.periods.first()?.started_at)
-    }
-
-    /// Removes all live periods: only the lines that the program reads live
-    /// from now on go up automatically. For a different installation folder,
-    /// because the periods are the times of the previous folder.
-    pub fn remove_live_periods(&mut self) -> io::Result<()> {
-        self.is_own_period_open = false;
-        self.set_live_periods(LivePeriods::default())
+    /// The time since which the program reads live. None while it does not
+    /// read.
+    pub fn reads_live_since(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp_millis(self.reads_live_since?)
     }
 
     pub fn announcement_summary(&self) -> CapabilityRuleSummary {
@@ -241,78 +218,61 @@ impl LocalAccessLayer {
         }
     }
 
-    /// The program starts to read the log
-    pub fn start_reading(&mut self, now: DateTime<Utc>) -> io::Result<()> {
-        self.is_reading = true;
-        self.update_periods(now, true)
+    /// The program starts to read the log, also with a different
+    /// installation folder
+    pub fn start_reading(&mut self, now: DateTime<Utc>) {
+        self.reads_live_since = Some(now.timestamp_millis());
     }
 
-    /// Each `LIVE_PERIOD_HEARTBEAT_INTERVAL` while the program reads, and
-    /// after a change of the rules
-    pub fn heartbeat(&mut self, now: DateTime<Utc>) -> io::Result<()> {
-        self.update_periods(now, true)
-    }
-
-    /// The program stops to read. Call it also when the program does not
-    /// read, so that a next start does not continue the period of a previous
-    /// run.
-    pub fn stop_reading(&mut self, reading_end: ReadingEnd, now: DateTime<Utc>) -> io::Result<()> {
-        self.is_reading = false;
-        self.update_periods(now, reading_end == ReadingEnd::Quit)
+    /// The program stops to read, for example at a sign-out or at a quit
+    pub fn stop_reading(&mut self) {
+        self.reads_live_since = None;
     }
 
     /// What the relay told: the `welcome` of each connection, the switch, and
-    /// the end of the connection
-    pub fn set_relay_state(
-        &mut self,
-        relay_state: RelayUploadState,
-        now: DateTime<Utc>,
-    ) -> io::Result<()> {
+    /// the end of the connection. When the uploads start again after a switch
+    /// or after an ended connection, the program reads live from this time:
+    /// the entries of the time before never go up automatically.
+    pub fn set_relay_state(&mut self, relay_state: RelayUploadState, now: DateTime<Utc>) {
+        let was_upload_stopped = matches!(
+            self.relay_state,
+            RelayUploadState::Stopped | RelayUploadState::Ended
+        );
+        if was_upload_stopped
+            && relay_state == RelayUploadState::Accepting
+            && self.reads_live_since.is_some()
+        {
+            self.reads_live_since = Some(now.timestamp_millis());
+        }
         self.relay_state = relay_state;
-        self.update_periods(now, true)
     }
 
-    /// The entries that go up automatically now. Call it for the entries of
-    /// each read, and again for the waiting entries before each send: a
-    /// switch or a type that turned off stops them.
+    /// The entries that go up automatically. Call it for the entries of each
+    /// read, and again for the waiting entries right before each send: a
+    /// switch or a type that turned off stops them. While the program waits
+    /// for the `welcome`, the entries can go up, and wait in the queue of the
+    /// runtime.
     pub fn select_automatic_uploads<Entry: LocalAccessEntry>(
         &self,
         entries: impl IntoIterator<Item = Entry>,
-        now: DateTime<Utc>,
     ) -> Vec<Entry> {
-        if self.relay_state != RelayUploadState::Accepting {
+        if matches!(
+            self.relay_state,
+            RelayUploadState::Stopped | RelayUploadState::Ended
+        ) {
             return Vec::new();
         }
 
-        let now = now.timestamp_millis();
-        let live_periods = prune_live_periods(&self.state.live_periods, now);
-        let is_last_period_open = self.is_last_period_open(&live_periods, now);
-
         entries
             .into_iter()
-            .filter(|entry| self.goes_up_automatically(&live_periods, is_last_period_open, entry))
-            .collect()
-    }
-
-    /// The first upload after a start: the entries that go up automatically
-    /// (they can be in the stored live periods of a previous run) and that
-    /// the relay does not have. `relay_keys` are the keys that the relay has
-    /// in the time range of these entries (see `find_time_range`).
-    pub fn select_first_uploads<Entry: LocalAccessEntry>(
-        &self,
-        entries: impl IntoIterator<Item = Entry>,
-        relay_keys: &HashSet<String>,
-        now: DateTime<Utc>,
-    ) -> Vec<Entry> {
-        self.select_automatic_uploads(entries, now)
-            .into_iter()
-            .filter(|entry| !relay_keys.contains(entry.key()))
+            .filter(|entry| self.goes_up_automatically(entry))
             .collect()
     }
 
     /// An entry of the type can go up after a confirmation of the owner, or
     /// while it waits for its send: the type is on, and no switch turned off
-    /// the capability. It does not read the live periods.
+    /// the capability. It does not read the time since which the program
+    /// reads live.
     pub fn permits_upload(&self, entry_type: &str) -> bool {
         self.relay_state != RelayUploadState::Stopped && self.is_log_entry_type_on(entry_type)
     }
@@ -336,11 +296,7 @@ impl LocalAccessLayer {
         &self,
         entries: impl IntoIterator<Item = Entry>,
         window: &EntryWindow,
-        now: DateTime<Utc>,
     ) -> Vec<Entry> {
-        let now = now.timestamp_millis();
-        let live_periods = prune_live_periods(&self.state.live_periods, now);
-        let is_last_period_open = self.is_last_period_open(&live_periods, now);
         let start = window.start.map(|start| start.timestamp_millis());
         let end = window.end.map(|end| end.timestamp_millis());
 
@@ -351,26 +307,15 @@ impl LocalAccessLayer {
                     && to_entry_time(entry.iso_date()).is_some_and(|time| {
                         start.is_none_or(|start| time >= start) && end.is_none_or(|end| time < end)
                     })
-                    && !self.goes_up_automatically(&live_periods, is_last_period_open, entry)
+                    && !self.goes_up_automatically(entry)
             })
             .collect()
     }
 
-    /// False when a switch removed the own period
-    fn is_last_period_open(&self, live_periods: &LivePeriods, now: i64) -> bool {
-        self.is_own_period_open
-            && live_periods.can_continue_last_period
-            && live_periods.periods.last().is_some_and(|last_period| {
-                now - last_period.ended_at <= OWN_HEARTBEAT_GAP_MILLISECONDS
-            })
-    }
-
-    fn goes_up_automatically(
-        &self,
-        live_periods: &LivePeriods,
-        is_last_period_open: bool,
-        entry: &impl LocalAccessEntry,
-    ) -> bool {
+    fn goes_up_automatically(&self, entry: &impl LocalAccessEntry) -> bool {
+        let Some(reads_live_since) = self.reads_live_since else {
+            return false;
+        };
         let Some(&turned_on_at) = self
             .rule_type(entry.entry_type())
             .and_then(|rule_type| self.state.turned_on_at_by_type.get(rule_type))
@@ -381,55 +326,7 @@ impl LocalAccessLayer {
             return false;
         };
 
-        time >= turned_on_at && is_in_live_period(live_periods, time, is_last_period_open)
-    }
-
-    /// Brings the periods in line with the reading, the switches and the
-    /// clock. `can_continue`: false when the end of the reading must not let
-    /// a next start continue the last period (see `ReadingEnd`).
-    fn update_periods(&mut self, now: DateTime<Utc>, can_continue: bool) -> io::Result<()> {
-        let now = now.timestamp_millis();
-
-        // When the capability is on again, only the lines that the program
-        // reads live from then on go up automatically (decision 27)
-        if self.relay_state == RelayUploadState::Stopped {
-            self.is_own_period_open = false;
-            return self.set_live_periods(LivePeriods::default());
-        }
-
-        let live_periods = prune_live_periods(&self.state.live_periods, now);
-        let is_open_wanted = self.is_reading && self.relay_state == RelayUploadState::Accepting;
-        let is_own_period_still_open =
-            self.is_own_period_open && live_periods.can_continue_last_period;
-        let gap_limit = if is_own_period_still_open {
-            OWN_HEARTBEAT_GAP_MILLISECONDS
-        } else {
-            RESTART_GAP_MILLISECONDS
-        };
-
-        let next_live_periods = if is_open_wanted {
-            continue_or_start_period(&live_periods, now, gap_limit)
-        } else if is_own_period_still_open {
-            // Only a quit lets a next start continue the period
-            end_last_period(
-                &live_periods,
-                now,
-                gap_limit,
-                can_continue && self.relay_state == RelayUploadState::Accepting,
-            )
-        } else if !can_continue {
-            // A stop before the period opened (for example a period of the
-            // previous run): no start can continue it
-            LivePeriods {
-                can_continue_last_period: false,
-                ..live_periods
-            }
-        } else {
-            live_periods
-        };
-
-        self.is_own_period_open = is_open_wanted;
-        self.set_live_periods(prune_live_periods(&next_live_periods, now))
+        time >= reads_live_since && time >= turned_on_at
     }
 
     fn set_turned_on_at_by_type(
@@ -440,26 +337,14 @@ impl LocalAccessLayer {
             return Ok(());
         }
         self.state.turned_on_at_by_type = turned_on_at_by_type;
-        self.save(|state| state.turned_on_at_by_type.clear())
-    }
 
-    fn set_live_periods(&mut self, live_periods: LivePeriods) -> io::Result<()> {
-        if live_periods == self.state.live_periods {
-            return Ok(());
-        }
-        self.state.live_periods = live_periods;
-        self.save(|state| state.live_periods = LivePeriods::default())
-    }
-
-    /// Writes only a changed value. After a failed write, `reset_changed_value`
-    /// sets the changed value to its default, and the file goes away. When
-    /// the removal also fails, the old file stays: the error of the write
-    /// tells the caller.
-    fn save(&mut self, reset_changed_value: impl FnOnce(&mut StoredState)) -> io::Result<()> {
+        // After a failed write, all types are off and the file goes away.
+        // When the removal also fails, the old file stays: the error of the
+        // write tells the caller.
         let Err(error) = self.file.save(&self.state) else {
             return Ok(());
         };
-        reset_changed_value(&mut self.state);
+        self.state.turned_on_at_by_type.clear();
         let _ = self.file.remove();
         Err(error)
     }
@@ -479,6 +364,5 @@ fn to_state(
 
     StoredState {
         turned_on_at_by_type,
-        live_periods: content.live_periods,
     }
 }

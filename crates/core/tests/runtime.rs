@@ -107,6 +107,9 @@ struct RelayRecord {
     /// The relay service records the entries, but sends no `ack` and does
     /// not keep them
     is_holding_acks: bool,
+    /// The relay service closes its connections with a restart and refuses
+    /// new connections
+    is_down: bool,
 }
 
 impl RelayRecord {
@@ -199,6 +202,10 @@ impl FakeRelay {
         let connection_record = Arc::clone(&record);
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
+                // The drop of the stream refuses the connection
+                if connection_record.borrow().is_down {
+                    continue;
+                }
                 if let Ok(socket) = tokio_tungstenite::accept_async(stream).await {
                     tokio::spawn(serve_connection(socket, Arc::clone(&connection_record)));
                 }
@@ -252,16 +259,25 @@ async fn wait_for_switch_off(record: &mut watch::Receiver<RelayRecord>) {
     let _ = record.wait_for(|record| record.is_program_turned_off).await;
 }
 
+async fn wait_for_down(record: &mut watch::Receiver<RelayRecord>) {
+    let _ = record.wait_for(|record| record.is_down).await;
+}
+
 async fn serve_connection(
     mut socket: WebSocketStream<TcpStream>,
     record: Arc<watch::Sender<RelayRecord>>,
 ) {
     let mut switch = record.subscribe();
+    let mut down = record.subscribe();
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
             () = wait_for_switch_off(&mut switch) => {
                 close(&mut socket, RelayCloseReason::ProgramTurnedOff).await;
+                return;
+            }
+            () = wait_for_down(&mut down) => {
+                close(&mut socket, RelayCloseReason::RelayServiceRestart).await;
                 return;
             }
         };
@@ -412,8 +428,6 @@ impl TestComputer {
     fn spawn_runtime(&self, relay: &FakeRelay) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
-        timings.heartbeat_interval = Duration::from_millis(100);
-        timings.relay_check_retry_delay = Duration::from_millis(200);
         timings.key_request_timeout = Duration::from_secs(5);
         timings.channel.first_reconnect_delay = Duration::from_millis(100);
         timings.channel.maximum_reconnect_delay = Duration::from_millis(200);
@@ -562,48 +576,109 @@ async fn the_live_entries_of_all_channel_folders_go_up() {
 }
 
 #[tokio::test]
-async fn after_a_restart_within_the_live_period_only_the_entries_that_the_relay_does_not_have_go_up()
- {
+async fn only_the_entries_from_the_start_of_the_reading_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
+    computer.write_line(&join_line(Utc::now() - TimeDelta::minutes(1), 2001));
     let mut first_run = computer.spawn_runtime(&relay);
     first_run.start(&["joinPu"]).await;
 
-    let uploaded_at = Utc::now();
-    computer.write_line(&join_line(uploaded_at, 2001));
-    relay.wait_for(|record| record.has("port[2001]")).await;
+    computer.write_line(&join_line(Utc::now(), 2002));
+    relay.wait_for(|record| record.has("port[2002]")).await;
     first_run.handle.quit().await;
 
     // The game writes while the program restarts, for example for an update
-    let written_at = Utc::now();
-    computer.write_line(&join_line(written_at, 2002));
+    computer.write_line(&join_line(Utc::now(), 2003));
     let mut second_run = computer.spawn_runtime(&relay);
     second_run.start(&[]).await;
-    relay.wait_for(|record| record.has("port[2002]")).await;
+    computer.write_line(&join_line(Utc::now(), 2004));
+    relay.wait_for(|record| record.has("port[2004]")).await;
     tokio::time::sleep(SETTLE_TIME).await;
 
     let record = relay.record();
-    assert_eq!(record.received_count("port[2001]"), 1);
+    assert_eq!(record.received_count("port[2001]"), 0);
     assert_eq!(record.received_count("port[2002]"), 1);
-    // The check covers the entries of the stored live period
-    let key_request = record.key_requests.first().expect("a check of the relay");
-    assert_eq!(
-        key_request.start.as_ref().map(|start| start.as_str()),
-        Some(to_iso_date(uploaded_at).as_str())
-    );
-    assert_eq!(
-        key_request.end.as_ref().map(|end| end.as_str()),
-        Some(to_iso_date(written_at + TimeDelta::milliseconds(1)).as_str())
-    );
+    assert_eq!(record.received_count("port[2003]"), 0);
+    assert_eq!(record.received_count("port[2004]"), 1);
+    // No check of the keys of the relay service after a start
+    assert!(record.key_requests.is_empty());
     second_run.handle.quit().await;
 }
 
 #[tokio::test]
-async fn the_switch_of_the_organization_removes_the_live_periods() {
+async fn an_entry_during_a_short_disconnect_goes_up_after_the_reconnect() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let mut first_run = computer.spawn_runtime(&relay);
-    first_run.start(&["joinPu"]).await;
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["joinPu"]).await;
+
+    relay.change(|record| record.is_down = true);
+    runtime
+        .wait_for(|snapshot| snapshot.channel.status != ChannelStatus::Connected)
+        .await;
+    computer.write_line(&join_line(Utc::now(), 2101));
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert_eq!(relay.record().received_count("port[2101]"), 0);
+
+    relay.change(|record| record.is_down = false);
+    relay.wait_for(|record| record.has("port[2101]")).await;
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert_eq!(relay.record().received_count("port[2101]"), 1);
+    runtime.handle.quit().await;
+}
+
+#[tokio::test]
+async fn a_different_folder_reads_live_from_its_selection() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["joinPu"]).await;
+
+    // The game writes into a different installation before its selection
+    let other_installation = computer.root.join("Other").join("StarCitizen");
+    let other_live_log = other_installation.join("LIVE").join("Game.log");
+    fs::create_dir_all(other_live_log.parent().expect("a channel folder"))
+        .expect("a channel folder");
+    let write_other_line = |line: &str| {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&other_live_log)
+            .expect("Game.log opens");
+        file.write_all(format!("{line}\r\n").as_bytes())
+            .expect("the line is written");
+    };
+    write_other_line(&format!(
+        "<{}> Log started",
+        to_iso_date(Utc::now() - TimeDelta::hours(1))
+    ));
+    write_other_line(&join_line(Utc::now(), 2201));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+
+    runtime.send(RuntimeCommand::SelectInstallationFolder(
+        other_installation.clone(),
+    ));
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.installation_folder.path() == Some(&other_installation)
+                && snapshot.status == RuntimeStatus::Reading
+                && snapshot.channel.status == ChannelStatus::Connected
+        })
+        .await;
+    write_other_line(&join_line(Utc::now(), 2202));
+    relay.wait_for(|record| record.has("port[2202]")).await;
+    tokio::time::sleep(SETTLE_TIME).await;
+
+    assert_eq!(relay.record().received_count("port[2201]"), 0);
+    runtime.handle.quit().await;
+}
+
+#[tokio::test]
+async fn the_entries_of_the_time_of_a_switch_never_go_up() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["joinPu"]).await;
 
     // The relay service gets the line, but the switch comes before its `ack`
     relay.change(|record| record.is_holding_acks = true);
@@ -612,37 +687,38 @@ async fn the_switch_of_the_organization_removes_the_live_periods() {
         .wait_for(|record| record.received_count("port[3001]") == 1)
         .await;
     relay.change(|record| record.is_program_turned_off = true);
-    first_run
+    runtime
         .wait_for(|snapshot| snapshot.channel.is_program_turned_off())
         .await;
+    computer.write_line(&join_line(Utc::now(), 3002));
+    tokio::time::sleep(SETTLE_TIME).await;
 
     relay.change(|record| {
         record.is_program_turned_off = false;
         record.is_holding_acks = false;
     });
-    first_run
-        .wait_for(|snapshot| snapshot.channel.status == ChannelStatus::Connected)
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.channel.status == ChannelStatus::Connected
+                && !snapshot.channel.is_program_turned_off()
+        })
         .await;
-    first_run.handle.quit().await;
-
-    // A restart within 30 seconds continues only the period after the switch
-    let mut second_run = computer.spawn_runtime(&relay);
-    second_run.start(&[]).await;
-    computer.write_line(&join_line(Utc::now(), 3002));
-    relay.wait_for(|record| record.has("port[3002]")).await;
+    computer.write_line(&join_line(Utc::now(), 3003));
+    relay.wait_for(|record| record.has("port[3003]")).await;
     tokio::time::sleep(SETTLE_TIME).await;
 
     let record = relay.record();
     assert_eq!(record.received_count("port[3001]"), 1);
     assert!(!record.has("port[3001]"));
-    second_run.handle.quit().await;
+    assert_eq!(record.received_count("port[3002]"), 0);
+    runtime.handle.quit().await;
 }
 
 #[tokio::test]
 async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_confirmation() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    // Older than the live periods: only the request reads the file
+    // Older than the start of the reading: only the request reads the file
     let session_start = Local::now() - TimeDelta::days(10);
     let line_at = |minutes| session_start.with_timezone(&Utc) + TimeDelta::minutes(minutes);
     let shared_line = fine_line(line_at(1), 701);

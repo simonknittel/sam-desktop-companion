@@ -55,12 +55,11 @@ pub enum RuntimeProblem {
     /// A start without an installation folder. The runtime stays stopped.
     NoInstallationFolder,
     /// The file of the local access layer was not readable or not valid at
-    /// the start of the program. All types are off and no live period
-    /// applies. The next change of the types replaces the file.
+    /// the start of the program. All types are off. The next change of the
+    /// types replaces the file.
     LocalAccessNotLoaded,
-    /// A write of the file of the local access layer failed. The changed
-    /// value went back to its default: the types are off, or no live period
-    /// applies.
+    /// A write of the file of the local access layer failed. The rules went
+    /// back to their default: all types are off.
     LocalAccessNotSaved,
 }
 

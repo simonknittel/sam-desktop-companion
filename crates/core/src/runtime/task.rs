@@ -30,9 +30,7 @@ use crate::channel::{
     ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
     ChannelState, ChannelStatus, ConnectionTokenSource, FeedEntryKeysQuery, PermittedEntries,
 };
-use crate::local_access::{
-    EntryTimeRange, LocalAccessLayer, ReadingEnd, RelayUploadState, find_time_range,
-};
+use crate::local_access::{EntryTimeRange, LocalAccessLayer, RelayUploadState, find_time_range};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
@@ -87,13 +85,6 @@ impl Drop for KeyCheck {
 
 fn to_iso_date_time(time: DateTime<Utc>) -> Option<IsoDateTime> {
     IsoDateTime::parse(&time.to_rfc3339_opts(SecondsFormat::Millis, true)).ok()
-}
-
-/// The check for the upload after a start
-struct FirstUploadCheck {
-    relay_check: KeyCheck,
-    checked_keys: Vec<String>,
-    candidates: Vec<Arc<RawMatch>>,
 }
 
 struct ReadJob {
@@ -346,10 +337,8 @@ enum Event {
     ChannelState(bool),
     Channel(Option<ChannelEvent>),
     Read(Result<FolderRead, JoinError>),
-    FirstUploadKeys(Result<RelayKeys, JoinError>),
     OlderEntriesKeys(Result<RelayKeys, JoinError>),
     ReadTimer,
-    Heartbeat,
 }
 
 /// Starts the channel task and the runtime task on the current tokio runtime
@@ -434,14 +423,9 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         read: None,
         is_read_requested: false,
         read_at: None,
-        heartbeat_at: None,
         channel_state: ChannelState::default(),
         relay_state: RelayUploadState::Unknown,
         is_relay_welcomed: false,
-        is_first_upload_done: false,
-        first_upload_check: None,
-        relay_check_at: None,
-        waiting_keys: HashSet::new(),
         outbox: Outbox::default(),
         ledger: ChannelLedger::default(),
         uploads: UploadSummary::default(),
@@ -487,7 +471,6 @@ struct RuntimeTask {
     /// A read starts right after the read in flight
     is_read_requested: bool,
     read_at: Option<Instant>,
-    heartbeat_at: Option<Instant>,
 
     /// The last state that the runtime handled
     channel_state: ChannelState,
@@ -495,14 +478,7 @@ struct RuntimeTask {
     relay_state: RelayUploadState,
     /// The relay service sent the `welcome` in this run
     is_relay_welcomed: bool,
-    /// The check of the entries that were read before the first upload of
-    /// this run is done (see `run_first_upload`)
-    is_first_upload_done: bool,
-    first_upload_check: Option<FirstUploadCheck>,
-    /// After a failed check, the next check waits until this time
-    relay_check_at: Option<Instant>,
-    /// The keys of the entries that wait for the first upload of this run
-    waiting_keys: HashSet<String>,
+    /// The entries that wait for the connection, only in memory
     outbox: Outbox,
     ledger: ChannelLedger,
     uploads: UploadSummary,
@@ -523,12 +499,8 @@ impl RuntimeTask {
                     Event::Channel(event)
                 }
                 read = wait_for_read(&mut self.read) => Event::Read(read),
-                keys = wait_for_keys(
-                    self.first_upload_check.as_mut().map(|check| &mut check.relay_check),
-                ) => Event::FirstUploadKeys(keys),
                 keys = wait_for_keys(self.older.relay_check()) => Event::OlderEntriesKeys(keys),
                 () = sleep_until(self.read_at) => Event::ReadTimer,
-                () = sleep_until(self.heartbeat_at) => Event::Heartbeat,
             };
 
             let flow = self.handle_event(event).await;
@@ -554,10 +526,8 @@ impl RuntimeTask {
             Event::ChannelState(false) | Event::Channel(None) => self.is_channel_running = false,
             Event::Channel(Some(event)) => self.handle_channel_event(event).await,
             Event::Read(read) => self.handle_read(read).await,
-            Event::FirstUploadKeys(keys) => self.handle_first_upload_keys(keys).await,
             Event::OlderEntriesKeys(keys) => self.handle_older_entries_keys(keys),
             Event::ReadTimer => self.start_read(),
-            Event::Heartbeat => self.heartbeat(),
         }
         ControlFlow::Continue(())
     }
@@ -565,7 +535,7 @@ impl RuntimeTask {
     async fn handle_command(&mut self, command: RuntimeCommand) -> ControlFlow<()> {
         match command {
             RuntimeCommand::Start => self.start().await,
-            RuntimeCommand::Stop => self.stop(ReadingEnd::Stop).await,
+            RuntimeCommand::Stop => self.stop().await,
             RuntimeCommand::SelectInstallationFolder(path) => {
                 self.select_installation_folder(path).await;
             }
@@ -674,50 +644,37 @@ impl RuntimeTask {
         self.has_completed_read = false;
         self.relay_state = RelayUploadState::Unknown;
         self.is_relay_welcomed = false;
-        self.is_first_upload_done = false;
-        self.first_upload_check = None;
-        self.relay_check_at = None;
 
+        // Each start waits for a new `welcome`, and reads live from now on
         let now = Utc::now();
-        // Like the new layer of the browser runtime at each start: each start
-        // waits for a new `welcome`
-        self.update_layer(|layer| {
-            layer.set_relay_state(RelayUploadState::Unknown, now)?;
-            layer.start_reading(now)
-        });
+        {
+            let mut layer = lock(&self.layer);
+            layer.set_relay_state(RelayUploadState::Unknown, now);
+            layer.start_reading(now);
+        }
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
         // tries again
         let _ = self.channel.connect().await;
-        // The entries of the previous run can be in the live periods and wait
-        // for their upload
-        self.waiting_keys.extend(self.store.keys().cloned());
-
-        self.heartbeat_at = Some(Instant::now() + self.timings.heartbeat_interval);
         self.request_read();
     }
 
-    /// A stop (also when the runtime does not read: a next start must not
-    /// continue the period of a previous run) or a quit
-    async fn stop(&mut self, reading_end: ReadingEnd) {
-        let now = Utc::now();
+    /// A stop or a quit. The entries that wait for the connection are lost:
+    /// nothing of the live upload is on the disk.
+    async fn stop(&mut self) {
         if !self.is_running {
-            if reading_end == ReadingEnd::Stop {
-                self.update_layer(|layer| layer.stop_reading(ReadingEnd::Stop, now));
-            }
             return;
         }
 
         self.is_running = false;
         self.has_completed_read = false;
         self.read_at = None;
-        self.heartbeat_at = None;
         self.is_read_requested = false;
         if let Some(read) = &self.read {
             read.stop.store(true, Ordering::Relaxed);
         }
-        self.first_upload_check = None;
-        self.update_layer(|layer| layer.stop_reading(reading_end, now));
+        lock(&self.layer).stop_reading();
+        self.outbox.clear();
 
         if self.channel.disconnect().await.is_ok() {
             // Each later state of the channel is from after the disconnect.
@@ -732,9 +689,7 @@ impl RuntimeTask {
     }
 
     async fn quit(&mut self) {
-        if self.is_running {
-            self.stop(ReadingEnd::Quit).await;
-        }
+        self.stop().await;
     }
 
     async fn select_installation_folder(&mut self, path: PathBuf) {
@@ -745,9 +700,8 @@ impl RuntimeTask {
         }
 
         let was_running = self.is_running;
-        // No line of the new folder continues the period of the previous
-        // folder
-        self.stop(ReadingEnd::Stop).await;
+        // The start with the new folder reads live from its time
+        self.stop().await;
 
         // The result of a read in flight is for the previous folder
         if let Some(read) = &self.read {
@@ -756,9 +710,6 @@ impl RuntimeTask {
         self.folder_generation += 1;
         self.reader = Arc::new(Mutex::new(LogFileReader::new(Arc::clone(&self.rules))));
         self.expire_older_entries_request();
-        // The live periods are the times of the previous folder
-        self.update_layer(LocalAccessLayer::remove_live_periods);
-        self.waiting_keys.clear();
         self.store.clear();
         self.newest_log_line_at = None;
         self.oldest_session_start = None;
@@ -788,14 +739,7 @@ impl RuntimeTask {
     async fn set_log_entry_types(&mut self, entry_types: &[String], is_on: bool) {
         let now = Utc::now();
         let entry_types: Vec<&str> = entry_types.iter().map(String::as_str).collect();
-        let is_running = self.is_running;
-        self.update_layer(|layer| {
-            layer.set_log_entry_types(&entry_types, is_on, now)?;
-            if is_running {
-                layer.heartbeat(now)?;
-            }
-            Ok(())
-        });
+        self.update_layer(|layer| layer.set_log_entry_types(&entry_types, is_on, now));
         // The change replaced the file that was not valid
         if self.problem == Some(RuntimeProblem::LocalAccessNotLoaded) {
             self.problem = None;
@@ -803,17 +747,6 @@ impl RuntimeTask {
 
         self.update_announcement().await;
         self.flush_outbox().await;
-    }
-
-    fn heartbeat(&mut self) {
-        self.heartbeat_at = None;
-        if !self.is_running {
-            return;
-        }
-
-        self.heartbeat_at = Some(Instant::now() + self.timings.heartbeat_interval);
-        let now = Utc::now();
-        self.update_layer(|layer| layer.heartbeat(now));
     }
 
     /// One read at a time. A read that is requested during a read runs after
@@ -838,14 +771,13 @@ impl RuntimeTask {
         self.is_read_requested = false;
 
         // The entries that can go up automatically are not older than the
-        // oldest stored live period. Its entries that did not go up yet go
-        // up after the check of the relay (see `run_first_upload`).
-        let now = Utc::now();
+        // time since which the runtime reads live. The reader still reads the
+        // rest of a `Game.log` that the game moved into `logbackups/`.
         let live_window = EntryWindow {
             start: Some(
                 lock(&self.layer)
-                    .oldest_live_period_start(now)
-                    .unwrap_or(now),
+                    .reads_live_since()
+                    .unwrap_or_else(Utc::now),
             ),
             end: None,
         };
@@ -931,10 +863,7 @@ impl RuntimeTask {
             log_file_count: output.log_file_count,
         })
         .await;
-        let appended = self.store.append(output.matches);
-        for key in &appended.removed_keys {
-            self.waiting_keys.remove(key);
-        }
+        let added = self.store.append(output.matches);
         // A read of an older window must not move the time back
         if output.newest_log_line_at > self.newest_log_line_at {
             self.newest_log_line_at = output.newest_log_line_at;
@@ -942,12 +871,13 @@ impl RuntimeTask {
         self.oldest_session_start = output.oldest_session_start;
 
         // A read of a stopped run also adds its entries to the store: the
-        // reader does not give them again, and the next start offers them
+        // reader does not give them again, and a request for older entries
+        // offers them
         if self.is_running {
             if !output.is_stopped {
                 self.has_completed_read = true;
             }
-            self.handle_read_entries(appended.added).await;
+            self.handle_read_entries(added).await;
         }
 
         if let Some(id) = read.older_request_id {
@@ -955,101 +885,13 @@ impl RuntimeTask {
         }
     }
 
+    /// The new entries that go up automatically wait in the outbox until the
+    /// channel has the `welcome` and space
     async fn handle_read_entries(&mut self, added: Vec<Arc<RawMatch>>) {
         if !self.can_upload() {
             return;
         }
-
-        if !self.is_first_upload_done {
-            self.waiting_keys
-                .extend(added.iter().map(|entry| entry.hash.clone()));
-            self.run_first_upload().await;
-            return;
-        }
-
-        let automatic_uploads = lock(&self.layer).select_automatic_uploads(added, Utc::now());
-        self.enqueue(automatic_uploads, UploadKind::Automatic).await;
-    }
-
-    /// The first upload of a run: the entries that were read before it. They
-    /// can be in the live periods of a previous run, thus the relay service
-    /// can already have them. It needs a complete read and the `welcome`:
-    /// before the `welcome`, the layer does not know the switches.
-    async fn run_first_upload(&mut self) {
-        if self.is_first_upload_done
-            || self.first_upload_check.is_some()
-            || !self.is_running
-            || !self.has_completed_read
-            || !self.is_relay_welcomed
-            || self.relay_check_at.is_some_and(|at| Instant::now() < at)
-        {
-            return;
-        }
-
-        let checked_keys: Vec<String> = self.waiting_keys.iter().cloned().collect();
-        let stored_entries: Vec<Arc<RawMatch>> = checked_keys
-            .iter()
-            .filter_map(|key| self.store.get(key))
-            .cloned()
-            .collect();
-        let candidates = lock(&self.layer).select_automatic_uploads(stored_entries, Utc::now());
-
-        // The channel removes the entries while the program is off, and the
-        // relay service refuses the check
-        if let Some(range) = find_time_range(&candidates)
-            && !self.current_channel_state().is_program_turned_off()
-        {
-            self.first_upload_check = Some(FirstUploadCheck {
-                relay_check: KeyCheck::spawn(
-                    &self.channel,
-                    range,
-                    self.timings.key_request_timeout,
-                ),
-                checked_keys,
-                candidates,
-            });
-            return;
-        }
-
-        self.finish_first_upload(&checked_keys, candidates).await;
-    }
-
-    async fn handle_first_upload_keys(&mut self, keys: Result<RelayKeys, JoinError>) {
-        let Some(check) = self.first_upload_check.take() else {
-            return;
-        };
-        // Without a connection, no entry goes up either. The next read after
-        // the delay tries again.
-        let Some(relay_keys) = keys.ok().flatten() else {
-            self.relay_check_at = Some(Instant::now() + self.timings.relay_check_retry_delay);
-            return;
-        };
-
-        let missing_entries =
-            lock(&self.layer).select_first_uploads(check.candidates, &relay_keys, Utc::now());
-        self.finish_first_upload(&check.checked_keys, missing_entries)
-            .await;
-    }
-
-    async fn finish_first_upload(
-        &mut self,
-        checked_keys: &[String],
-        missing_entries: Vec<Arc<RawMatch>>,
-    ) {
-        for key in checked_keys {
-            self.waiting_keys.remove(key);
-        }
-        self.is_first_upload_done = true;
-        self.enqueue(missing_entries, UploadKind::Automatic).await;
-
-        // The new lines of the reads during the check
-        let later_entries: Vec<Arc<RawMatch>> = self
-            .waiting_keys
-            .drain()
-            .filter_map(|key| self.store.get(&key).cloned())
-            .collect();
-        let automatic_uploads =
-            lock(&self.layer).select_automatic_uploads(later_entries, Utc::now());
+        let automatic_uploads = lock(&self.layer).select_automatic_uploads(added);
         self.enqueue(automatic_uploads, UploadKind::Automatic).await;
     }
 
@@ -1074,9 +916,7 @@ impl RuntimeTask {
                     break;
                 }
 
-                let sendable = self
-                    .outbox
-                    .take_sendable(space, &lock(&self.layer), Utc::now());
+                let sendable = self.outbox.take_sendable(space, &lock(&self.layer));
                 if sendable.is_empty() {
                     continue;
                 }
@@ -1107,19 +947,16 @@ impl RuntimeTask {
                 && relay_state != self.relay_state
             {
                 self.relay_state = relay_state;
-                let now = Utc::now();
-                self.update_layer(|layer| layer.set_relay_state(relay_state, now));
+                lock(&self.layer).set_relay_state(relay_state, Utc::now());
             }
         }
 
         // No entry goes up: the runtime does not keep them for the upload
         if state.status == ChannelStatus::Ended {
-            self.waiting_keys.clear();
             self.outbox.clear();
         }
 
         self.channel_state = state;
-        self.run_first_upload().await;
         self.flush_outbox().await;
     }
 
@@ -1157,18 +994,17 @@ impl RuntimeTask {
         self.flush_outbox().await;
     }
 
-    /// The switch removes the live periods also when the runtime did not see
-    /// the state with `program_turned_off`. Then the relay state follows the
-    /// current state of the channel again, because the channel can already
-    /// be connected again.
+    /// The switch stops the automatic upload also when the runtime did not
+    /// see the state with `program_turned_off`. Then the relay state follows
+    /// the current state of the channel again, because the channel can
+    /// already be connected again: then the runtime reads live from now on.
     async fn handle_program_turned_off(&mut self) {
         if !self.is_running {
             return;
         }
 
         self.relay_state = RelayUploadState::Stopped;
-        let now = Utc::now();
-        self.update_layer(|layer| layer.set_relay_state(RelayUploadState::Stopped, now));
+        lock(&self.layer).set_relay_state(RelayUploadState::Stopped, Utc::now());
 
         let state = self.current_channel_state();
         self.handle_channel_state(state).await;
@@ -1261,11 +1097,7 @@ impl RuntimeTask {
             return;
         }
 
-        let entries = lock(&self.layer).select_older_entries(
-            self.store.values().cloned(),
-            &window,
-            Utc::now(),
-        );
+        let entries = lock(&self.layer).select_older_entries(self.store.values().cloned(), &window);
         self.older = match find_time_range(&entries) {
             Some(range) => OlderEntriesStage::CheckingRelay {
                 id,

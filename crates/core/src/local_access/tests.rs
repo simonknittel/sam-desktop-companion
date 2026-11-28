@@ -1,6 +1,5 @@
 //! The tests of the critical rules, like `localAccessLayer.test.ts` of SAM
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -8,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 
-use super::{LoadProblem, LocalAccessEntry, LocalAccessLayer, ReadingEnd, RelayUploadState};
+use super::{LoadProblem, LocalAccessEntry, LocalAccessLayer, RelayUploadState};
 use crate::log_file::LogFileRules;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
@@ -76,10 +75,8 @@ impl Computer {
     fn start_program(&self) -> LocalAccessLayer {
         let (mut layer, problem) = self.load();
         assert!(problem.is_none());
-        layer.start_reading(self.now).unwrap();
-        layer
-            .set_relay_state(RelayUploadState::Accepting, self.now)
-            .unwrap();
+        layer.start_reading(self.now);
+        layer.set_relay_state(RelayUploadState::Accepting, self.now);
         layer
     }
 
@@ -100,9 +97,9 @@ impl Drop for Computer {
 }
 
 #[test]
-fn after_a_switch_only_the_lines_read_live_from_its_end_go_up() {
+fn only_the_entries_from_the_start_of_the_reading_go_up() {
     let mut computer = Computer::new();
-    let older_line = computer.entry("joinPu");
+    let line_before_start = computer.entry("joinPu");
     computer.advance(60);
 
     let mut layer = computer.start_program();
@@ -110,86 +107,96 @@ fn after_a_switch_only_the_lines_read_live_from_its_end_go_up() {
         .set_log_entry_types(&["joinPu"], true, computer.now)
         .unwrap();
     computer.advance(5);
-    let live_line = computer.entry("joinPu");
-    computer.advance(5);
-    layer.heartbeat(computer.now).unwrap();
+    let line_after_start = computer.entry("joinPu");
     assert_eq!(
-        layer.select_automatic_uploads([&older_line, &live_line], computer.now),
-        [&live_line]
+        layer.select_automatic_uploads([&line_before_start, &line_after_start]),
+        [&line_after_start]
     );
+
+    // Before the `welcome` of a new connection, the entries wait in the
+    // queue of the runtime
+    layer.set_relay_state(RelayUploadState::Unknown, computer.now);
+    assert_eq!(
+        layer.select_automatic_uploads([&line_after_start]),
+        [&line_after_start]
+    );
+
+    // A restart of the program, also a short one, reads live from its time
+    drop(layer);
+    computer.advance(5);
+    let line_while_not_running = computer.entry("joinPu");
+    computer.advance(5);
+    let mut second_run = computer.start_program();
+    computer.advance(5);
+    let line_of_second_run = computer.entry("joinPu");
+    assert_eq!(
+        second_run.select_automatic_uploads([
+            &line_before_start,
+            &line_while_not_running,
+            &line_of_second_run
+        ]),
+        [&line_of_second_run]
+    );
+
+    // A different installation folder restarts the reading
+    second_run.stop_reading();
+    assert!(
+        second_run
+            .select_automatic_uploads([&line_of_second_run])
+            .is_empty()
+    );
+    computer.advance(5);
+    second_run.start_reading(computer.now);
+    assert_eq!(second_run.reads_live_since(), Some(computer.now));
+    assert!(
+        second_run
+            .select_automatic_uploads([&line_of_second_run])
+            .is_empty()
+    );
+}
+
+#[test]
+fn after_a_switch_only_the_lines_read_live_from_its_end_go_up() {
+    let mut computer = Computer::new();
+    let mut layer = computer.start_program();
+    layer
+        .set_log_entry_types(&["joinPu"], true, computer.now)
+        .unwrap();
+    computer.advance(5);
+    let live_line = computer.entry("joinPu");
 
     // The live line did not go up before the switch, for example because the
     // relay was not available
-    layer
-        .set_relay_state(RelayUploadState::Stopped, computer.now)
-        .unwrap();
+    layer.set_relay_state(RelayUploadState::Stopped, computer.now);
     computer.advance(5);
     let stopped_line = computer.entry("joinPu");
+    assert!(layer.select_automatic_uploads([&live_line]).is_empty());
+
+    computer.advance(5);
+    layer.set_relay_state(RelayUploadState::Accepting, computer.now);
+    computer.advance(5);
+    let line_after_switch = computer.entry("joinPu");
+    assert_eq!(
+        layer.select_automatic_uploads([&live_line, &stopped_line, &line_after_switch]),
+        [&line_after_switch]
+    );
+
+    // Like the switch: a connection that ended
+    layer.set_relay_state(RelayUploadState::Ended, computer.now);
+    computer.advance(5);
+    let line_without_connection = computer.entry("joinPu");
     assert!(
         layer
-            .select_automatic_uploads([&live_line], computer.now)
+            .select_automatic_uploads([&line_after_switch])
             .is_empty()
     );
-
     computer.advance(5);
-    layer
-        .set_relay_state(RelayUploadState::Accepting, computer.now)
-        .unwrap();
-    computer.advance(5);
-    let line_after_start = computer.entry("joinPu");
-
-    assert_eq!(
-        layer.select_automatic_uploads(
-            [&older_line, &live_line, &stopped_line, &line_after_start],
-            computer.now
-        ),
-        [&line_after_start]
+    layer.set_relay_state(RelayUploadState::Accepting, computer.now);
+    assert!(
+        layer
+            .select_automatic_uploads([&line_after_switch, &line_without_connection])
+            .is_empty()
     );
-}
-
-#[test]
-fn a_restart_after_a_crash_uploads_the_lines_of_the_gap_only_within_30_seconds() {
-    for (gap_seconds, is_uploaded) in [(20, true), (60, false)] {
-        let mut computer = Computer::new();
-        let mut first_run = computer.start_program();
-        first_run
-            .set_log_entry_types(&["joinPu"], true, computer.now)
-            .unwrap();
-        computer.advance(10);
-        first_run.heartbeat(computer.now).unwrap();
-
-        // The program crashes: the period ends at its last heartbeat
-        drop(first_run);
-        computer.advance(5);
-        let line_of_gap = computer.entry("joinPu");
-        computer.advance(gap_seconds - 5);
-
-        let second_run = computer.start_program();
-        let uploads = second_run.select_automatic_uploads([&line_of_gap], computer.now);
-        assert_eq!(uploads.len(), usize::from(is_uploaded), "{gap_seconds} s");
-    }
-}
-
-#[test]
-fn only_a_quit_lets_a_restart_continue_the_period() {
-    for (reading_end, is_uploaded) in [(ReadingEnd::Quit, true), (ReadingEnd::Stop, false)] {
-        let mut computer = Computer::new();
-        let mut first_run = computer.start_program();
-        first_run
-            .set_log_entry_types(&["joinPu"], true, computer.now)
-            .unwrap();
-        computer.advance(10);
-        first_run.stop_reading(reading_end, computer.now).unwrap();
-        drop(first_run);
-
-        computer.advance(5);
-        let line_of_gap = computer.entry("joinPu");
-        computer.advance(5);
-
-        let second_run = computer.start_program();
-        let uploads = second_run.select_automatic_uploads([&line_of_gap], computer.now);
-        assert_eq!(uploads.len(), usize::from(is_uploaded), "{reading_end:?}");
-    }
 }
 
 #[test]
@@ -210,81 +217,30 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
     let line_of_type_that_is_off = computer.entry("ownDeath");
 
     assert_eq!(
-        layer.select_automatic_uploads(
-            [
-                &line_before_turn_on,
-                &line_after_turn_on,
-                &line_of_type_that_is_off
-            ],
-            computer.now
-        ),
+        layer.select_automatic_uploads([
+            &line_before_turn_on,
+            &line_after_turn_on,
+            &line_of_type_that_is_off
+        ]),
         [&line_after_turn_on]
     );
     let summary = layer.announcement_summary();
     assert!(summary.is_on && summary.is_filtered);
-}
 
-#[test]
-fn after_a_restart_offers_the_entries_of_the_stored_periods_that_the_relay_does_not_have() {
-    let mut computer = Computer::new();
-    let first_run_start = computer.now;
-    let mut first_run = computer.start_program();
-    first_run
-        .set_log_entry_types(&["joinPu"], true, computer.now)
+    // A type that turns off stops also its waiting entries
+    layer
+        .set_log_entry_types(&["contractCompleteNotificationV2"], false, computer.now)
         .unwrap();
-    computer.advance(5);
-    let line_that_the_relay_has = computer.entry("joinPu");
-    computer.advance(1);
-    let line_that_did_not_go_up = computer.entry("joinPu");
-    computer.advance(4);
-    first_run.heartbeat(computer.now).unwrap();
-    drop(first_run);
-
-    // No continuation: the lines of the gap stay on the computer
-    computer.advance(600);
-    let line_of_gap = computer.entry("joinPu");
-    computer.advance(10);
-    let mut second_run = computer.start_program();
-
-    let relay_keys = HashSet::from([line_that_the_relay_has.key.clone()]);
-    let stored_lines = [
-        &line_that_the_relay_has,
-        &line_that_did_not_go_up,
-        &line_of_gap,
-    ];
-    assert_eq!(
-        second_run.select_first_uploads(stored_lines, &relay_keys, computer.now),
-        [&line_that_did_not_go_up]
-    );
-    // The read of the runtime starts at the first stored period
-    assert_eq!(
-        second_run.oldest_live_period_start(computer.now),
-        Some(first_run_start)
-    );
-
-    // A different installation folder
-    second_run.remove_live_periods().unwrap();
     assert!(
-        second_run
-            .select_first_uploads(stored_lines, &relay_keys, computer.now)
+        layer
+            .select_automatic_uploads([&line_after_turn_on])
             .is_empty()
     );
-    assert_eq!(second_run.oldest_live_period_start(computer.now), None);
-
-    drop(second_run);
-
-    // A period older than the retention time is not stored any more
-    let mut third_run = computer.start_program();
-    third_run
-        .stop_reading(ReadingEnd::Stop, computer.now)
-        .unwrap();
-    computer.advance(8 * 24 * 60 * 60);
-    assert_eq!(third_run.oldest_live_period_start(computer.now), None);
 }
 
 #[test]
 fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
-    let mut computer = Computer::new();
+    let computer = Computer::new();
     assert!(LocalAccessLayer::load(&computer.settings_folder, "../other", &RULES).is_err());
 
     fs::write(
@@ -296,29 +252,41 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     assert!(matches!(problem, Some(LoadProblem::InvalidJson(_))));
     assert!(!layer.announcement_summary().is_on);
 
-    layer.start_reading(computer.now).unwrap();
-    layer
-        .set_relay_state(RelayUploadState::Accepting, computer.now)
-        .unwrap();
     layer
         .set_log_entry_types(&["earnedNotificationV2"], true, computer.now)
         .unwrap();
-    computer.advance(10);
-    layer.heartbeat(computer.now).unwrap();
     drop(layer);
 
     let stored: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(computer.file_path()).unwrap()).unwrap();
     assert_eq!(stored["log_entry_types"][0]["type"], "earnedNotification");
-    assert_eq!(
-        stored["live_periods"]["periods"][0]["ended_at"],
-        "2026-11-23T18:00:10.000Z"
-    );
-    assert_eq!(stored["live_periods"]["can_continue_last_period"], true);
 
     let (layer, problem) = computer.load();
     assert!(problem.is_none());
     assert!(layer.is_log_entry_type_on("earnedNotification"));
     assert!(layer.is_log_entry_type_on("earnedNotificationV2"));
     assert!(!layer.is_log_entry_type_on("joinPu"));
+}
+
+/// A file of an earlier version has the stored live periods
+#[test]
+fn loads_a_file_with_live_periods_and_leaves_them_out_at_the_next_write() {
+    let computer = Computer::new();
+    fs::write(
+        computer.file_path(),
+        r#"{"version":1,"log_entry_types":[{"type":"joinPu","turned_on_at":"2026-11-23T17:00:00.000Z"}],"live_periods":{"periods":[{"started_at":"2026-11-23T17:00:00.000Z","ended_at":"2026-11-23T17:30:00.000Z"}],"can_continue_last_period":true}}"#,
+    )
+    .unwrap();
+
+    let (mut layer, problem) = computer.load();
+    assert!(problem.is_none());
+    assert!(layer.is_log_entry_type_on("joinPu"));
+
+    layer
+        .set_log_entry_types(&["ownDeath"], true, computer.now)
+        .unwrap();
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(computer.file_path()).unwrap()).unwrap();
+    assert!(stored.get("live_periods").is_none());
+    assert_eq!(stored["log_entry_types"].as_array().map(Vec::len), Some(2));
 }

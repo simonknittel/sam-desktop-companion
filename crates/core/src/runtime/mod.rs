@@ -13,8 +13,8 @@
 //!   [`RuntimeSnapshot`], the state that the UI shows.
 //! - `RuntimeHandle::send` sends a [`RuntimeCommand`]. It does not block and
 //!   does not need tokio, thus the UI thread can call it.
-//! - `RuntimeHandle::quit` ends the reading with `ReadingEnd::Quit` and
-//!   waits until the runtime wrote its last values.
+//! - `RuntimeHandle::quit` ends the reading and waits until the runtime
+//!   task ended.
 //!
 //! The program keeps the installation folder in its own settings
 //! (`Settings::installation_folder`): it gives the folder in
@@ -44,12 +44,9 @@ pub use snapshot::{
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
-use crate::local_access::{InvalidCitizenIdError, LIVE_PERIOD_HEARTBEAT_INTERVAL};
+use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
-
-/// `RELAY_CHECK_RETRY_DELAY_MILLISECONDS` of the browser runtime
-const RELAY_CHECK_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 /// The browser runtime waits 30 seconds for each page of the keys. This
 /// limit is for all pages of one request: it covers a reconnect after a short
@@ -61,8 +58,7 @@ pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
     /// its file for the citizen in it.
     pub settings_folder: PathBuf,
-    /// The citizen of the login. Each citizen has separate rules and live
-    /// periods.
+    /// The citizen of the login. Each citizen has separate rules.
     pub citizen_id: String,
     pub runtime_id: RuntimeId,
     pub runtime_version: RuntimeVersion,
@@ -77,11 +73,6 @@ pub struct RuntimeConfiguration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeTimings {
     pub read_interval: Duration,
-    pub heartbeat_interval: Duration,
-    /// After a failed check of the keys of the relay service for the upload
-    /// after a start. The runtime tries again at the next read after this
-    /// delay.
-    pub relay_check_retry_delay: Duration,
     /// For all pages of one request of the keys of the relay service
     pub key_request_timeout: Duration,
     pub channel: ChannelTimings,
@@ -91,8 +82,6 @@ impl RuntimeTimings {
     pub fn new(relay_limits: &RelayLimits) -> Self {
         Self {
             read_interval: LOG_FOLDER_READ_INTERVAL,
-            heartbeat_interval: LIVE_PERIOD_HEARTBEAT_INTERVAL,
-            relay_check_retry_delay: RELAY_CHECK_RETRY_DELAY,
             key_request_timeout: KEY_REQUEST_TIMEOUT,
             channel: ChannelTimings::new(relay_limits),
         }
@@ -149,9 +138,8 @@ impl RuntimeHandle {
         self.commands.send(command).map_err(|_| RuntimeStoppedError)
     }
 
-    /// Ends the reading with `ReadingEnd::Quit`, and waits until the runtime
-    /// task ended. Call it before the program exits: a next start within 30
-    /// seconds then continues the live period.
+    /// Ends the reading, and waits until the runtime task ended. Call it
+    /// before the program exits.
     pub async fn quit(&self) {
         let mut snapshot = self.snapshot.clone();
         if self.send(RuntimeCommand::Quit).is_err() {

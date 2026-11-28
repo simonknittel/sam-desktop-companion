@@ -498,9 +498,7 @@ impl Companion {
         cx.notify();
     }
 
-    /// A stop without a continuation of the live period, then the quit.
-    /// The setting of the start stays: the next sign-in starts the runtime
-    /// again.
+    /// A stop, then the quit. The next sign-in starts the runtime again.
     fn end_runtime(&mut self, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.runtime, RuntimeSlot::None);
         if let RuntimeSlot::Ready(runtime) = previous {
@@ -783,8 +781,8 @@ impl Companion {
         cx.notify();
     }
 
-    /// Quits the runtime, so that a next start within 30 seconds continues
-    /// the live period, and then the program
+    /// Quits the runtime, so that it ends its connection, and then the
+    /// program
     pub fn quit_program(&mut self, cx: &mut Context<Self>) {
         if self.is_quitting {
             return;

@@ -1,5 +1,5 @@
 //! The file of the local access layer (`localAccessStorage.ts` of SAM): the
-//! rules for the log entry types and the live periods of one citizen
+//! rules for the log entry types of one citizen
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 
-use super::live_periods::{LivePeriod, LivePeriods};
 use crate::atomic_file::write_atomically;
 
 /// A file of a different version gives the defaults
@@ -21,12 +20,8 @@ const MAXIMUM_STORED_TYPE_RULES: usize = 1_000;
 /// The longest type has 33 characters
 const MAXIMUM_TYPE_LENGTH: usize = 100;
 
-/// Far above `MAXIMUM_LIVE_PERIODS`, thus a file with more periods (for
-/// example of a later version of the program) still gives its newest periods
-const MAXIMUM_STORED_PERIODS: usize = 1_000;
-
-/// Far above a file with the maximum number of rules and periods (about 200
-/// KB), so that a broken file cannot fill the memory
+/// Far above a file with the maximum number of rules (about 100 KB), so
+/// that a broken file cannot fill the memory
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
 
 const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
@@ -39,7 +34,6 @@ pub(crate) type TurnedOnAtByType = BTreeMap<String, i64>;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StoredState {
     pub turned_on_at_by_type: TurnedOnAtByType,
-    pub live_periods: LivePeriods,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -60,11 +54,12 @@ pub enum LoadProblem {
 )]
 pub struct InvalidCitizenIdError;
 
+/// Ignores unknown fields, for example `live_periods` of an earlier version
+/// of the program. The next write leaves them out.
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredFile {
     version: u32,
     log_entry_types: Vec<StoredTypeRule>,
-    live_periods: StoredLivePeriods,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -73,18 +68,6 @@ struct StoredTypeRule {
     #[serde(rename = "type")]
     entry_type: String,
     turned_on_at: String,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct StoredLivePeriods {
-    periods: Vec<StoredLivePeriod>,
-    can_continue_last_period: bool,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct StoredLivePeriod {
-    started_at: String,
-    ended_at: String,
 }
 
 /// Like `toISOString()` of JavaScript. An empty text for a time that chrono
@@ -103,7 +86,7 @@ fn to_time(iso_date: &str, field: &'static str) -> Result<i64, LoadProblem> {
 
 /// The file of the local access layer of one citizen in a settings folder.
 /// Each citizen has a separate file, thus a citizen never uploads with the
-/// rules or the live periods of a different citizen on the same computer.
+/// rules of a different citizen on the same computer.
 #[derive(Debug)]
 pub(crate) struct LocalAccessFile {
     path: PathBuf,
@@ -149,8 +132,8 @@ impl LocalAccessFile {
         write_atomically(&self.path, &bytes)
     }
 
-    /// No file gives the defaults: all types off and no live period. Thus a
-    /// failed save does not keep an old file that permits an upload.
+    /// No file gives the defaults: all types off. Thus a failed save does
+    /// not keep an old file that permits an upload.
     pub fn remove(&self) -> io::Result<()> {
         match fs::remove_file(&self.path) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
@@ -163,7 +146,6 @@ impl LocalAccessFile {
 /// patterns yet.
 pub(crate) struct StoredFileContent {
     pub turned_on_at_by_type: Vec<(String, i64)>,
-    pub live_periods: LivePeriods,
 }
 
 fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
@@ -172,9 +154,6 @@ fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
     }
     if stored.log_entry_types.len() > MAXIMUM_STORED_TYPE_RULES {
         return Err(LoadProblem::InvalidValue("log_entry_types"));
-    }
-    if stored.live_periods.periods.len() > MAXIMUM_STORED_PERIODS {
-        return Err(LoadProblem::InvalidValue("periods"));
     }
 
     let turned_on_at_by_type = stored
@@ -191,24 +170,8 @@ fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
         })
         .collect::<Result<_, _>>()?;
 
-    let periods = stored
-        .live_periods
-        .periods
-        .iter()
-        .map(|period| {
-            Ok(LivePeriod {
-                started_at: to_time(&period.started_at, "started_at")?,
-                ended_at: to_time(&period.ended_at, "ended_at")?,
-            })
-        })
-        .collect::<Result<_, LoadProblem>>()?;
-
     Ok(StoredFileContent {
         turned_on_at_by_type,
-        live_periods: LivePeriods {
-            periods,
-            can_continue_last_period: stored.live_periods.can_continue_last_period,
-        },
     })
 }
 
@@ -223,17 +186,5 @@ fn to_stored_file(state: &StoredState) -> StoredFile {
                 turned_on_at: to_iso_date(turned_on_at),
             })
             .collect(),
-        live_periods: StoredLivePeriods {
-            periods: state
-                .live_periods
-                .periods
-                .iter()
-                .map(|period| StoredLivePeriod {
-                    started_at: to_iso_date(period.started_at),
-                    ended_at: to_iso_date(period.ended_at),
-                })
-                .collect(),
-            can_continue_last_period: state.live_periods.can_continue_last_period,
-        },
     }
 }
