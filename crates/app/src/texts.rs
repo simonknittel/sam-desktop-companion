@@ -262,7 +262,6 @@ mod tests {
         ChannelState {
             status,
             close_reason,
-            queued_entry_count: 0,
         }
     }
 

@@ -736,7 +736,6 @@ async fn the_entries_in_the_channel_at_a_stop_never_go_up_after_a_new_start() {
                 && snapshot.channel.status == ChannelStatus::Idle
         })
         .await;
-    assert_eq!(runtime.snapshot.borrow().channel.queued_entry_count, 0);
 
     relay.change(|record| record.is_holding_acks = false);
     runtime.start(&[]).await;

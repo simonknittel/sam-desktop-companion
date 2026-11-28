@@ -23,9 +23,8 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::protocol::{
-    AcknowledgementErrorCode, AnnounceContent, CapabilityId, ConnectionToken, FeedEntriesContent,
-    FeedEntriesSource, FeedEntryKey, IsoDateTime, LogEntry, RelayCloseReason, RuntimeId,
-    RuntimeKind, RuntimeVersion, SharedDefinitions,
+    AcknowledgementErrorCode, AnnounceContent, ConnectionToken, FeedEntriesContent, FeedEntryKey,
+    IsoDateTime, LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
 };
 
 pub use socket::RelayUrl;
@@ -36,11 +35,6 @@ pub use timings::ChannelTimings;
 /// program, not of the shared definitions: a newer relay service does not
 /// change the messages that this program can read.
 pub const CHANNEL_PROTOCOL_VERSION: u32 = 2;
-
-/// The entries that wait for the upload or for their `ack`
-/// (`maximumQueuedEntries` of the browser runtime): 100 full batches, which
-/// the client sends in approximately 100 seconds
-pub const MAXIMUM_QUEUED_ENTRIES: usize = 10_000;
 
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;
@@ -87,24 +81,18 @@ pub trait PermittedEntries: Send + Sync + 'static {
     /// channel asks before each send (also before a resend after a reconnect)
     /// and after each change of the announcement, and removes the other
     /// entries.
-    fn select_permitted_entries(
-        &self,
-        source: &FeedEntriesSource,
-        entries: Vec<LogEntry>,
-    ) -> Vec<LogEntry>;
+    fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry>;
 }
 
 pub struct ChannelConfiguration {
     pub definitions: Arc<SharedDefinitions>,
     pub runtime_id: RuntimeId,
-    pub runtime_kind: RuntimeKind,
     pub runtime_version: RuntimeVersion,
     /// The first announcement. [`ChannelClient::update_announcement`]
     /// changes it.
     pub announcement: AnnounceContent,
     pub timings: ChannelTimings,
-    /// None: the channel sends all entries of a capability that is on
-    pub permitted_entries: Option<Arc<dyn PermittedEntries>>,
+    pub permitted_entries: Arc<dyn PermittedEntries>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -145,8 +133,6 @@ pub struct ChannelState {
     /// close without a reason (for example a lost network connection) keeps
     /// the previous reason.
     pub close_reason: Option<ChannelCloseReason>,
-    /// The entries that wait for the upload or for their `ack`
-    pub queued_entry_count: usize,
 }
 
 impl ChannelState {
@@ -162,38 +148,15 @@ impl ChannelState {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChannelDropReason {
-    /// The queue was full ([`MAXIMUM_QUEUED_ENTRIES`]), thus the client
-    /// removed the oldest waiting entries
-    QueueFull,
-    /// One entry does not fit into one message
-    MessageTooLarge,
-    /// The switch of the organization turned off the Remote Control Program
-    TurnedOff,
-    /// The rule of the capability (or of the entry) is off
-    LocalAccessLayer,
-    /// The relay service refused the entries, and the protocol says: do not
-    /// send again
-    RefusedByRelay,
-    /// `disconnect()` stopped the channel
-    Stopped,
-}
-
+/// Each entry that the channel got leaves it with one event
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChannelEvent {
-    EntriesAccepted {
-        capability_id: CapabilityId,
-        entry_count: usize,
-        /// The entries that the relay service did not have before. None when
-        /// the relay service did not tell.
-        new_entry_count: Option<u32>,
-    },
-    EntriesDropped {
-        capability_id: CapabilityId,
-        entry_count: usize,
-        reason: ChannelDropReason,
-    },
+    /// The relay service accepted the entries
+    EntriesAccepted { entry_count: usize },
+    /// The entries do not go up: the switch of the organization or the local
+    /// access layer, a refusal of the relay service, an entry that does not
+    /// fit into one message, or the end of the channel
+    EntriesDropped { entry_count: usize },
     /// The relay service refused or closed the connection with
     /// `program_turned_off`. The `watch` channel of the state keeps only the
     /// newest state, thus a reconnect can replace the state with this reason
@@ -218,14 +181,6 @@ pub struct FeedEntryKeysQuery {
     pub maximum_page_count: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct FeedEntryKeys {
-    /// The keys of all pages, in ascending order on each page
-    pub keys: Vec<FeedEntryKey>,
-    /// False when the channel stopped at `maximum_page_count`
-    pub is_complete: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FeedEntryKeysError {
     /// The protocol says: do not send again
@@ -248,10 +203,9 @@ pub enum FeedEntryKeysError {
 
 pub enum ChannelCommand {
     Connect,
-    /// Closes the connection and removes all entries of the queue
-    /// ([`ChannelDropReason::Stopped`]): the entries of a stopped runtime do
-    /// not go up after its next start. A reconnect after a lost connection
-    /// keeps the queue.
+    /// Closes the connection and removes all entries of the queue: the
+    /// entries of a stopped runtime do not go up after its next start. A
+    /// reconnect after a lost connection keeps the queue.
     Disconnect,
     /// After a change of the local access layer or of the connectors: the
     /// channel removes the waiting entries that the local access layer does
@@ -259,14 +213,16 @@ pub enum ChannelCommand {
     UpdateAnnouncement(AnnounceContent),
     /// Queues the entries. The channel sends them in batches when the relay
     /// service accepted an announcement that contains the connector and the
-    /// capability, and keeps each batch until its `ack`.
+    /// capability, and keeps each batch until its `ack`. The queue has no
+    /// limit: the runtime gives the channel only a few batches at a time.
     SendFeedEntries(FeedEntriesContent),
     /// The channel requests the pages one after the other at the rate of
     /// the relay service, also across a reconnect. Each page has its own
-    /// time limit ([`ChannelTimings::key_page_timeout`]).
+    /// time limit ([`ChannelTimings::key_page_timeout`]). The answer has the
+    /// keys of all pages, in ascending order on each page.
     RequestFeedEntryKeys {
         query: FeedEntryKeysQuery,
-        answer: oneshot::Sender<Result<FeedEntryKeys, FeedEntryKeysError>>,
+        answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
     },
 }
 
@@ -355,7 +311,7 @@ impl ChannelClient {
     pub async fn request_feed_entry_keys(
         &self,
         query: FeedEntryKeysQuery,
-    ) -> Result<FeedEntryKeys, FeedEntryKeysError> {
+    ) -> Result<Vec<FeedEntryKey>, FeedEntryKeysError> {
         let (answer, receiver) = oneshot::channel();
         self.send_command(ChannelCommand::RequestFeedEntryKeys { query, answer })
             .await

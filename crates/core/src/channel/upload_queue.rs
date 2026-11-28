@@ -21,11 +21,11 @@ pub(crate) struct QueuedBatch {
     byte_length: usize,
 }
 
-pub(crate) struct AddedEntries {
-    /// The oldest waiting batches that the queue removed to stay in its limit
-    pub(crate) dropped_batches: Vec<QueuedBatch>,
-    /// The entries that do not fit into one message
-    pub(crate) too_large_entry_count: usize,
+impl QueuedBatch {
+    pub(crate) fn keep_entries(&mut self, entries: Vec<LogEntry>) {
+        self.byte_length = get_batch_byte_length(&self.source, &entries);
+        self.entries = entries;
+    }
 }
 
 /// The bytes of the entry in a message. An entry that cannot be serialized
@@ -61,38 +61,25 @@ fn get_batch_byte_length(source: &FeedEntriesSource, entries: &[LogEntry]) -> us
 
 pub(crate) struct UploadQueue {
     definitions: Arc<SharedDefinitions>,
-    maximum_entry_count: usize,
     /// In the order of the upload
     waiting_batches: VecDeque<QueuedBatch>,
     /// In the order of the sending
     sent_batches: Vec<(MessageId, QueuedBatch)>,
-    entry_count: usize,
 }
 
 impl UploadQueue {
-    pub(crate) fn new(definitions: Arc<SharedDefinitions>, maximum_entry_count: usize) -> Self {
+    pub(crate) fn new(definitions: Arc<SharedDefinitions>) -> Self {
         Self {
             definitions,
-            maximum_entry_count,
             waiting_batches: VecDeque::new(),
             sent_batches: Vec::new(),
-            entry_count: 0,
         }
     }
 
-    /// The waiting and the sent entries
-    pub(crate) fn entry_count(&self) -> usize {
-        self.entry_count
-    }
-
     /// Adds the entries in batches of the maximum of the capability, each
-    /// below the maximum message size. When the queue is full, it removes the
-    /// oldest waiting batches.
-    pub(crate) fn add(
-        &mut self,
-        source: &FeedEntriesSource,
-        entries: Vec<LogEntry>,
-    ) -> AddedEntries {
+    /// below the maximum message size. Gives the number of the entries that
+    /// do not fit into one message: they do not go into the queue.
+    pub(crate) fn add(&mut self, source: &FeedEntriesSource, entries: Vec<LogEntry>) -> usize {
         let maximum_entries_per_batch = self
             .definitions
             .capability(source.capability_id)
@@ -127,45 +114,19 @@ impl UploadQueue {
                     byte_length: empty_batch_byte_length + entry_byte_length,
                 }),
             }
-
-            self.entry_count += 1;
         }
 
-        let mut dropped_batches = Vec::new();
-        while self.entry_count > self.maximum_entry_count {
-            let Some(oldest_batch) = self.waiting_batches.pop_front() else {
-                break;
-            };
-            self.entry_count -= oldest_batch.entries.len();
-            dropped_batches.push(oldest_batch);
-        }
-
-        AddedEntries {
-            dropped_batches,
-            too_large_entry_count,
-        }
+        too_large_entry_count
     }
 
     /// Takes all waiting batches out of the queue. `restore_waiting()` puts
-    /// back the batches that continue to wait. The entry count includes them.
+    /// back the batches that continue to wait.
     pub(crate) fn take_waiting(&mut self) -> VecDeque<QueuedBatch> {
         std::mem::take(&mut self.waiting_batches)
     }
 
     pub(crate) fn restore_waiting(&mut self, batches: VecDeque<QueuedBatch>) {
         self.waiting_batches = batches;
-    }
-
-    /// For a taken batch that leaves the queue
-    pub(crate) fn remove_entries(&mut self, entry_count: usize) {
-        self.entry_count = self.entry_count.saturating_sub(entry_count);
-    }
-
-    /// Keeps only the given entries of a taken batch
-    pub(crate) fn keep_entries(&mut self, batch: &mut QueuedBatch, entries: Vec<LogEntry>) {
-        self.remove_entries(batch.entries.len().saturating_sub(entries.len()));
-        batch.byte_length = get_batch_byte_length(&batch.source, &entries);
-        batch.entries = entries;
     }
 
     pub(crate) fn mark_sent(&mut self, message_id: MessageId, batch: QueuedBatch) {
@@ -179,13 +140,11 @@ impl UploadQueue {
             .iter()
             .position(|(sent_message_id, _)| sent_message_id == message_id)?;
         let (_, batch) = self.sent_batches.remove(position);
-        self.remove_entries(batch.entries.len());
         Some(batch)
     }
 
     /// Puts a refused batch back to the front, to send it again
     pub(crate) fn return_to_front(&mut self, batch: QueuedBatch) {
-        self.entry_count += batch.entries.len();
         self.waiting_batches.push_front(batch);
     }
 

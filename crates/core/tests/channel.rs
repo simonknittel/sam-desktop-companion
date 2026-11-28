@@ -10,10 +10,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use companion_core::channel::{
-    ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelDropReason, ChannelEvent,
-    ChannelEvents, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
-    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeys, FeedEntryKeysError,
-    FeedEntryKeysQuery, RelayUrl,
+    ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
+    ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError, ConnectionTokenGrant,
+    ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery, PermittedEntries, RelayUrl,
 };
 use companion_core::protocol::{
     AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId,
@@ -113,6 +112,15 @@ fn get_line_numbers(message: &UpMessage) -> Vec<u32> {
 
 fn create_key(character: char) -> FeedEntryKey {
     FeedEntryKey::parse(&character.to_string().repeat(64)).expect("a valid key")
+}
+
+/// The local access layer permits each entry
+struct PermitAllEntries;
+
+impl PermittedEntries for PermitAllEntries {
+    fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry> {
+        entries
+    }
 }
 
 /// Gives the tokens `token-1`, `token-2`, …
@@ -273,11 +281,10 @@ impl TestChannel {
         let configuration = ChannelConfiguration {
             definitions: Arc::clone(&definitions),
             runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
-            runtime_kind: RuntimeKind::DesktopCompanion,
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
             announcement: create_announcement(&definitions),
             timings,
-            permitted_entries: None,
+            permitted_entries: Arc::new(PermitAllEntries),
         };
         let token_source = FakeTokenSource {
             relay_url: relay.relay_url.clone(),
@@ -380,23 +387,12 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     connection.acknowledge(&second_batch, Some(50)).await;
     assert_eq!(
         channel.next_event().await,
-        ChannelEvent::EntriesAccepted {
-            capability_id: CapabilityId::LogEntries,
-            entry_count: 100,
-            new_entry_count: Some(100),
-        }
+        ChannelEvent::EntriesAccepted { entry_count: 100 }
     );
     assert_eq!(
         channel.next_event().await,
-        ChannelEvent::EntriesAccepted {
-            capability_id: CapabilityId::LogEntries,
-            entry_count: 50,
-            new_entry_count: Some(50),
-        }
+        ChannelEvent::EntriesAccepted { entry_count: 50 }
     );
-    channel
-        .wait_for_state(|state| state.queued_entry_count == 0)
-        .await;
 }
 
 #[tokio::test]
@@ -466,10 +462,9 @@ async fn sends_a_batch_without_an_ack_again_after_a_reconnect() {
 
     // A lost connection without a reason, before the `ack`
     drop(connection);
-    let state = channel
+    channel
         .wait_for_state(|state| state.status != ChannelStatus::Connected)
         .await;
-    assert_eq!(state.queued_entry_count, 3);
 
     let mut second_connection = relay.next_connection().await;
     second_connection.welcome().await;
@@ -480,15 +475,8 @@ async fn sends_a_batch_without_an_ack_again_after_a_reconnect() {
     second_connection.acknowledge(&resent_batch, Some(0)).await;
     assert_eq!(
         channel.next_event().await,
-        ChannelEvent::EntriesAccepted {
-            capability_id: CapabilityId::LogEntries,
-            entry_count: 3,
-            new_entry_count: Some(0),
-        }
+        ChannelEvent::EntriesAccepted { entry_count: 3 }
     );
-    channel
-        .wait_for_state(|state| state.queued_entry_count == 0)
-        .await;
 }
 
 #[tokio::test]
@@ -588,10 +576,7 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
         .expect("the request task runs");
     assert_eq!(
         keys,
-        Ok(FeedEntryKeys {
-            keys: vec![create_key('a'), create_key('b'), create_key('c')],
-            is_complete: true,
-        })
+        Ok(vec![create_key('a'), create_key('b'), create_key('c')])
     );
 
     let other_request = connection.receive().await;
@@ -615,13 +600,7 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
         .await
         .expect("the keys in time")
         .expect("the request task runs");
-    assert_eq!(
-        other_keys,
-        Ok(FeedEntryKeys {
-            keys: vec![create_key('d')],
-            is_complete: true,
-        })
-    );
+    assert_eq!(other_keys, Ok(vec![create_key('d')]));
 }
 
 /// Like the browser runtime: the time limit is for each page, not for all
@@ -685,11 +664,7 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
         .expect("the channel runs");
     assert_eq!(
         channel.next_event().await,
-        ChannelEvent::EntriesDropped {
-            capability_id: CapabilityId::LogEntries,
-            entry_count: 10,
-            reason: ChannelDropReason::TurnedOff,
-        }
+        ChannelEvent::EntriesDropped { entry_count: 10 }
     );
 
     // The program can be on again: the channel tries again

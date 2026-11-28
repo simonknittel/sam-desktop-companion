@@ -2,7 +2,7 @@
 //! runtime (`channelClient.ts`), as one loop that handles the commands, the
 //! socket and the timers one after the other
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::future::{Future, pending};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,10 +15,10 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, AnnounceContent, CapabilityId,
-    ConnectionToken, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKeysContent,
-    FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, MessageId, RelayCloseReason,
-    RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage,
-    UpMessageBody, parse_down_message,
+    ConnectionToken, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
+    FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, MessageId,
+    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
 use super::rate_limiter::RateLimiter;
@@ -29,9 +29,9 @@ use super::socket::{
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
     CHANNEL_PROTOCOL_VERSION, ChannelCloseReason, ChannelCommand, ChannelConfiguration,
-    ChannelDropReason, ChannelEvent, ChannelState, ChannelStatus, ChannelTimings,
-    ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeys,
-    FeedEntryKeysError, FeedEntryKeysQuery, MAXIMUM_QUEUED_ENTRIES, PermittedEntries,
+    ChannelEvent, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
+    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery,
+    PermittedEntries,
 };
 
 type TokenRequestFuture =
@@ -130,14 +130,14 @@ impl Connection {
 
 struct KeyRequest {
     query: FeedEntryKeysQuery,
-    keys: Vec<crate::protocol::FeedEntryKey>,
+    keys: Vec<FeedEntryKey>,
     page_count: u32,
-    next_page_cursor: Option<crate::protocol::FeedEntryKey>,
+    next_page_cursor: Option<FeedEntryKey>,
     /// The `feed_entry_keys_request` of this connection without an answer
     pending_message_id: Option<MessageId>,
     /// The end of the time limit of the current page
     page_deadline: Instant,
-    answer: oneshot::Sender<Result<FeedEntryKeys, FeedEntryKeysError>>,
+    answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,45 +219,23 @@ fn close_reason_of_token_error(error: ConnectionTokenError) -> Option<ChannelClo
     }
 }
 
-/// The rate of the batches of the capability: one batch less of burst than
-/// the relay service accepts, because the network can make two batches
-/// arrive closer together than the client sent them
-fn get_upload_rate_limiter<'limiters>(
-    rate_limiters: &'limiters mut HashMap<CapabilityId, RateLimiter>,
-    definitions: &SharedDefinitions,
-    capability_id: CapabilityId,
-) -> &'limiters mut RateLimiter {
-    rate_limiters.entry(capability_id).or_insert_with(|| {
-        RateLimiter::new(
-            Duration::from_millis(
-                definitions
-                    .capability(capability_id)
-                    .minimum_upload_interval_milliseconds,
-            ),
-            definitions
-                .relay_limits()
-                .upload_burst_batches
-                .saturating_sub(1),
-        )
-    })
-}
-
 pub(super) struct ChannelTask<Source> {
     definitions: Arc<SharedDefinitions>,
     token_source: Arc<Source>,
     tls_configuration: Arc<TlsConfiguration>,
     runtime_id: RuntimeId,
-    runtime_kind: RuntimeKind,
     runtime_version: RuntimeVersion,
     timings: ChannelTimings,
-    permitted_entries: Option<Arc<dyn PermittedEntries>>,
+    permitted_entries: Arc<dyn PermittedEntries>,
     commands: mpsc::Receiver<ChannelCommand>,
     state_sender: watch::Sender<ChannelState>,
     events: mpsc::UnboundedSender<ChannelEvent>,
     state: ChannelState,
     announcement: AnnounceContent,
     queue: UploadQueue,
-    upload_rate_limiters: HashMap<CapabilityId, RateLimiter>,
+    /// `log_entries` is the only feed capability of the catalog
+    upload_interval: Duration,
+    upload_rate_limiter: RateLimiter,
     key_request_rate_limiter: RateLimiter,
     /// Only the first request has a `feed_entry_keys_request` on the
     /// connection, because the data lane of the relay service holds 8
@@ -281,15 +259,25 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let ChannelConfiguration {
             definitions,
             runtime_id,
-            runtime_kind,
             runtime_version,
             announcement,
             timings,
             permitted_entries,
         } = configuration;
         let relay_limits = definitions.relay_limits();
-        // One request less of burst than the relay service accepts, like the
-        // batches
+        // One batch less of burst than the relay service accepts, because the
+        // network can make two batches arrive closer together than the client
+        // sent them
+        let upload_interval = Duration::from_millis(
+            definitions
+                .capability(CapabilityId::LogEntries)
+                .minimum_upload_interval_milliseconds,
+        );
+        let upload_rate_limiter = RateLimiter::new(
+            upload_interval,
+            relay_limits.upload_burst_batches.saturating_sub(1),
+        );
+        // Also one request less of burst
         let key_request_rate_limiter = RateLimiter::new(
             Duration::from_millis(relay_limits.feed_entry_key_request_interval_milliseconds),
             relay_limits
@@ -298,12 +286,11 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         );
 
         Self {
-            queue: UploadQueue::new(Arc::clone(&definitions), MAXIMUM_QUEUED_ENTRIES),
+            queue: UploadQueue::new(Arc::clone(&definitions)),
             definitions,
             token_source: Arc::new(token_source),
             tls_configuration: Arc::new(TlsConfiguration::default()),
             runtime_id,
-            runtime_kind,
             runtime_version,
             timings,
             permitted_entries,
@@ -312,7 +299,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             events,
             state: ChannelState::default(),
             announcement,
-            upload_rate_limiters: HashMap::new(),
+            upload_interval,
+            upload_rate_limiter,
             key_request_rate_limiter,
             key_requests: VecDeque::new(),
             connection: None,
@@ -441,23 +429,11 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         });
     }
 
-    fn update_queued_entry_count(&mut self) {
-        self.state.queued_entry_count = self.queue.entry_count();
-        self.publish_state();
-    }
-
-    fn report_dropped(
-        &self,
-        capability_id: CapabilityId,
-        entry_count: usize,
-        reason: ChannelDropReason,
-    ) {
+    fn report_dropped(&self, entry_count: usize) {
         // The caller can drop the receiver of the events
-        let _ = self.events.send(ChannelEvent::EntriesDropped {
-            capability_id,
-            entry_count,
-            reason,
-        });
+        let _ = self
+            .events
+            .send(ChannelEvent::EntriesDropped { entry_count });
     }
 
     fn connect(&mut self) {
@@ -481,14 +457,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // back into the waiting batches
         self.close_connection();
         for batch in self.queue.take_waiting() {
-            self.queue.remove_entries(batch.entries.len());
-            self.report_dropped(
-                batch.source.capability_id,
-                batch.entries.len(),
-                ChannelDropReason::Stopped,
-            );
+            self.report_dropped(batch.entries.len());
         }
-        self.state.queued_entry_count = self.queue.entry_count();
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
         self.publish_state();
@@ -516,28 +486,15 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        if let Some(reason) = self.get_drop_reason(&source) {
-            self.report_dropped(source.capability_id, entries.len(), reason);
+        if !self.is_upload_permitted(&source) {
+            self.report_dropped(entries.len());
             return;
         }
 
-        let added_entries = self.queue.add(&source, entries);
-        if added_entries.too_large_entry_count > 0 {
-            self.report_dropped(
-                source.capability_id,
-                added_entries.too_large_entry_count,
-                ChannelDropReason::MessageTooLarge,
-            );
+        let too_large_entry_count = self.queue.add(&source, entries);
+        if too_large_entry_count > 0 {
+            self.report_dropped(too_large_entry_count);
         }
-        for batch in &added_entries.dropped_batches {
-            self.report_dropped(
-                batch.source.capability_id,
-                batch.entries.len(),
-                ChannelDropReason::QueueFull,
-            );
-        }
-
-        self.update_queued_entry_count();
         self.send_waiting_batches();
     }
 
@@ -545,11 +502,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// removes the entries and does not keep them for later: an automatic
     /// upload after the program is on again would send entries of a time in
     /// which the program was off (decision 27 and "Switches" of the concept).
-    fn get_drop_reason(&self, source: &FeedEntriesSource) -> Option<ChannelDropReason> {
-        if self.state.is_program_turned_off() {
-            return Some(ChannelDropReason::TurnedOff);
-        }
-
+    fn is_upload_permitted(&self, source: &FeedEntriesSource) -> bool {
         // All is off by default (principle 2): a capability without a rule
         // does not upload
         let is_capability_on = self
@@ -558,27 +511,19 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             .capability_rules
             .iter()
             .any(|rule| rule.capability_id == source.capability_id && rule.is_on);
-        (!is_capability_on).then_some(ChannelDropReason::LocalAccessLayer)
+        is_capability_on && !self.state.is_program_turned_off()
     }
 
     /// Removes the entries of a taken batch that the local access layer does
     /// not permit now. False when no entry stays: the batch leaves the queue.
-    fn keep_permitted_entries(&mut self, batch: &mut QueuedBatch) -> bool {
-        let Some(permitted_entries) = self.permitted_entries.clone() else {
-            return true;
-        };
-
+    fn keep_permitted_entries(&self, batch: &mut QueuedBatch) -> bool {
         let entries = std::mem::take(&mut batch.entries);
         let entry_count = entries.len();
-        let permitted = permitted_entries.select_permitted_entries(&batch.source, entries);
+        let permitted = self.permitted_entries.select_permitted_entries(entries);
         let removed_count = entry_count.saturating_sub(permitted.len());
         if removed_count > 0 {
-            self.queue.keep_entries(batch, permitted);
-            self.report_dropped(
-                batch.source.capability_id,
-                removed_count,
-                ChannelDropReason::LocalAccessLayer,
-            );
+            batch.keep_entries(permitted);
+            self.report_dropped(removed_count);
         } else {
             batch.entries = permitted;
         }
@@ -590,12 +535,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     fn apply_access_change(&mut self) {
         let mut remaining_batches = VecDeque::new();
         for batch in self.queue.take_waiting() {
-            match self.get_drop_reason(&batch.source) {
-                Some(reason) => {
-                    self.queue.remove_entries(batch.entries.len());
-                    self.report_dropped(batch.source.capability_id, batch.entries.len(), reason);
-                }
-                None => remaining_batches.push_back(batch),
+            if self.is_upload_permitted(&batch.source) {
+                remaining_batches.push_back(batch);
+            } else {
+                self.report_dropped(batch.entries.len());
             }
         }
 
@@ -606,8 +549,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         }
         self.queue.restore_waiting(permitted_batches);
-
-        self.update_queued_entry_count();
         self.send_waiting_batches();
     }
 
@@ -679,7 +620,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             UpMessageBody::Hello(HelloContent {
                 token,
                 runtime_id: self.runtime_id.clone(),
-                runtime_kind: self.runtime_kind,
+                runtime_kind: RuntimeKind::DesktopCompanion,
                 runtime_version: self.runtime_version.clone(),
             }),
             CHANNEL_PROTOCOL_VERSION,
@@ -902,35 +843,25 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         };
         match content {
-            AcknowledgementContent::Accepted {
-                new_entry_count, ..
-            } => {
+            AcknowledgementContent::Accepted { .. } => {
                 let _ = self.events.send(ChannelEvent::EntriesAccepted {
-                    capability_id: batch.source.capability_id,
                     entry_count: batch.entries.len(),
-                    new_entry_count,
                 });
             }
             AcknowledgementContent::Refused { error_code, .. } => {
                 self.handle_refused_batch(batch, error_code)
             }
         }
-        self.update_queued_entry_count();
     }
 
     /// Follows the "send again" notes of `AcknowledgementErrorCode`
     fn handle_refused_batch(&mut self, batch: QueuedBatch, error_code: AcknowledgementErrorCode) {
         let now = Instant::now();
-        let capability_id = batch.source.capability_id;
 
         match error_code {
             AcknowledgementErrorCode::MessageNotValid
             | AcknowledgementErrorCode::EntriesNotValid => {
-                self.report_dropped(
-                    capability_id,
-                    batch.entries.len(),
-                    ChannelDropReason::RefusedByRelay,
-                );
+                self.report_dropped(batch.entries.len());
             }
             // The uploads wait for the `ack` of a new `announce`
             AcknowledgementErrorCode::CapabilityNotAnnounced => {
@@ -942,34 +873,20 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
             AcknowledgementErrorCode::RateLimitExceeded => {
                 self.queue.return_to_front(batch);
-                let interval = Duration::from_millis(
-                    self.definitions
-                        .capability(capability_id)
-                        .minimum_upload_interval_milliseconds,
-                );
-                get_upload_rate_limiter(
-                    &mut self.upload_rate_limiters,
-                    &self.definitions,
-                    capability_id,
-                )
-                .pause(now, interval);
+                self.upload_rate_limiter.pause(now, self.upload_interval);
                 self.send_waiting_batches();
             }
             AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
                 self.queue.return_to_front(batch);
-                get_upload_rate_limiter(
-                    &mut self.upload_rate_limiters,
-                    &self.definitions,
-                    capability_id,
-                )
-                .pause(now, self.timings.retry_delay);
+                self.upload_rate_limiter
+                    .pause(now, self.timings.retry_delay);
                 self.send_waiting_batches();
             }
         }
     }
 
-    /// Sends the waiting batches in their order, as the rate of each
-    /// capability permits, and schedules the next batch
+    /// Sends the waiting batches in their order, as the rate permits, and
+    /// schedules the next batch
     fn send_waiting_batches(&mut self) {
         self.upload_at = None;
         let Some(announcement) = self
@@ -981,27 +898,15 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         };
 
         let now = Instant::now();
-        let mut blocked_capability_ids = Vec::new();
-        let mut next_batch_at: Option<Instant> = None;
         let mut remaining_batches = VecDeque::new();
 
         for mut batch in self.queue.take_waiting() {
-            let capability_id = batch.source.capability_id;
-            if blocked_capability_ids.contains(&capability_id)
-                || !announcement.is_feed_source_announced(&batch.source)
-            {
+            if self.upload_at.is_some() || !announcement.is_feed_source_announced(&batch.source) {
                 remaining_batches.push_back(batch);
                 continue;
             }
-
-            let rate_limiter = get_upload_rate_limiter(
-                &mut self.upload_rate_limiters,
-                &self.definitions,
-                capability_id,
-            );
-            if let Some(batch_at) = rate_limiter.next_allowed_after(now) {
-                blocked_capability_ids.push(capability_id);
-                next_batch_at = Some(next_batch_at.map_or(batch_at, |at| at.min(batch_at)));
+            if let Some(batch_at) = self.upload_rate_limiter.next_allowed_after(now) {
+                self.upload_at = Some(batch_at);
                 remaining_batches.push_back(batch);
                 continue;
             }
@@ -1010,12 +915,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 continue;
             }
 
-            get_upload_rate_limiter(
-                &mut self.upload_rate_limiters,
-                &self.definitions,
-                capability_id,
-            )
-            .record(now);
+            self.upload_rate_limiter.record(now);
             let message = UpMessage::new(
                 UpMessageBody::FeedEntries(FeedEntriesContent {
                     source: batch.source.clone(),
@@ -1030,14 +930,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
 
         self.queue.restore_waiting(remaining_batches);
-        self.upload_at = next_batch_at;
-        self.update_queued_entry_count();
     }
 
     fn request_feed_entry_keys(
         &mut self,
         query: FeedEntryKeysQuery,
-        answer: oneshot::Sender<Result<FeedEntryKeys, FeedEntryKeysError>>,
+        answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
     ) {
         let error = if self.state.is_program_turned_off() {
             Some(FeedEntryKeysError::TurnedOff)
@@ -1127,10 +1025,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let is_last_page = content.next_page_cursor.is_none();
         if is_last_page || request.page_count >= request.query.maximum_page_count.max(1) {
             if let Some(request) = self.key_requests.pop_front() {
-                let _ = request.answer.send(Ok(FeedEntryKeys {
-                    keys: request.keys,
-                    is_complete: is_last_page,
-                }));
+                let _ = request.answer.send(Ok(request.keys));
             }
         } else {
             request.next_page_cursor = content.next_page_cursor;

@@ -35,7 +35,7 @@ use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_l
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, RelayCloseReason, RuntimeKind, SharedDefinitions,
+    LogEntry, RelayCloseReason, SharedDefinitions,
 };
 
 /// `MAXIMUM_KEY_PAGES` of the browser runtime: 2 times the entries of the
@@ -64,12 +64,7 @@ impl KeyCheck {
                 maximum_page_count: MAXIMUM_KEY_PAGES,
             };
             let keys = channel.request_feed_entry_keys(query).await.ok()?;
-            Some(
-                keys.keys
-                    .into_iter()
-                    .map(|key| key.as_str().to_owned())
-                    .collect(),
-            )
+            Some(keys.iter().map(|key| key.as_str().to_owned()).collect())
         }))
     }
 }
@@ -209,11 +204,7 @@ impl OlderEntriesStage {
 struct LayerPermittedEntries(Arc<Mutex<LocalAccessLayer>>);
 
 impl PermittedEntries for LayerPermittedEntries {
-    fn select_permitted_entries(
-        &self,
-        _source: &FeedEntriesSource,
-        mut entries: Vec<LogEntry>,
-    ) -> Vec<LogEntry> {
+    fn select_permitted_entries(&self, mut entries: Vec<LogEntry>) -> Vec<LogEntry> {
         let layer = lock(&self.0);
         entries.retain(|entry| layer.permits_upload(&entry.entry_type));
         entries
@@ -385,11 +376,10 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         ChannelConfiguration {
             definitions,
             runtime_id: configuration.runtime_id,
-            runtime_kind: RuntimeKind::DesktopCompanion,
             runtime_version: configuration.runtime_version,
             announcement,
             timings: timings.channel.clone(),
-            permitted_entries: Some(Arc::new(LayerPermittedEntries(Arc::clone(&layer)))),
+            permitted_entries: Arc::new(LayerPermittedEntries(Arc::clone(&layer))),
         },
         token_source,
     )
@@ -963,7 +953,7 @@ impl RuntimeTask {
 
     async fn handle_channel_event(&mut self, event: ChannelEvent) {
         match event {
-            ChannelEvent::EntriesAccepted { entry_count, .. } => {
+            ChannelEvent::EntriesAccepted { entry_count } => {
                 let settled = self.ledger.settle(entry_count);
                 self.uploads.entry_count = self
                     .uploads
@@ -983,7 +973,7 @@ impl RuntimeTask {
                         .sum::<usize>();
                 }
             }
-            ChannelEvent::EntriesDropped { entry_count, .. } => {
+            ChannelEvent::EntriesDropped { entry_count } => {
                 self.ledger.settle(entry_count);
             }
             ChannelEvent::ProgramTurnedOff => {
