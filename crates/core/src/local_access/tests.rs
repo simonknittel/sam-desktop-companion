@@ -5,32 +5,16 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 use super::storage::LoadProblem;
-use super::{LocalAccessEntry, LocalAccessLayer, RelayUploadState};
-use crate::log_file::LogFileRules;
+use super::{LocalAccessLayer, RelayUploadState};
+use crate::log_file::{LogFileRules, RawMatch};
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 
 static RULES: LazyLock<LogFileRules> = LazyLock::new(|| LogFileRules::load().unwrap());
 static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct TestEntry {
-    entry_type: &'static str,
-    iso_date: String,
-}
-
-impl LocalAccessEntry for TestEntry {
-    fn entry_type(&self) -> &str {
-        self.entry_type
-    }
-
-    fn iso_date(&self) -> &str {
-        &self.iso_date
-    }
-}
 
 /// One settings folder and one clock for all runs of the program
 struct Computer {
@@ -76,10 +60,16 @@ impl Computer {
         layer
     }
 
-    fn entry(&self, entry_type: &'static str) -> TestEntry {
-        TestEntry {
-            entry_type,
-            iso_date: self.now.to_rfc3339_opts(SecondsFormat::Millis, true),
+    /// The rules read only the type and the time
+    fn entry(&self, entry_type: &str) -> RawMatch {
+        RawMatch {
+            entry_type: entry_type.to_owned(),
+            event_at: self.now,
+            raw_line: String::new(),
+            hash: String::new(),
+            line_number: 1,
+            game_environment: None,
+            game_build: None,
         }
     }
 }
@@ -107,14 +97,9 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
     let line_after_turn_on = computer.entry("contractCompleteNotificationV2");
     let line_of_type_that_is_off = computer.entry("ownDeath");
 
-    assert_eq!(
-        layer.select_automatic_uploads([
-            &line_before_turn_on,
-            &line_after_turn_on,
-            &line_of_type_that_is_off
-        ]),
-        [&line_after_turn_on]
-    );
+    assert!(!layer.goes_up_automatically(&line_before_turn_on));
+    assert!(layer.goes_up_automatically(&line_after_turn_on));
+    assert!(!layer.goes_up_automatically(&line_of_type_that_is_off));
     let summary = layer.announcement_summary();
     assert!(summary.is_on && summary.is_filtered);
 
@@ -122,11 +107,7 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
     layer
         .set_log_entry_types(&["contractCompleteNotificationV2"], false, computer.now)
         .unwrap();
-    assert!(
-        layer
-            .select_automatic_uploads([&line_after_turn_on])
-            .is_empty()
-    );
+    assert!(!layer.goes_up_automatically(&line_after_turn_on));
 }
 
 #[test]

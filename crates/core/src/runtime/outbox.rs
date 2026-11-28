@@ -4,8 +4,6 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use chrono::{DateTime, SecondsFormat, Utc};
-
 use super::commands::OlderEntriesRequestId;
 use super::entry_store::MAXIMUM_OWN_ENTRIES;
 use crate::local_access::LocalAccessLayer;
@@ -26,20 +24,16 @@ pub(crate) enum UploadKind {
     Confirmed(OlderEntriesRequestId),
 }
 
-/// None for an entry that the relay service would refuse: a time that is
-/// not valid, or a line number above the limit of the protocol
+/// None for an entry that the relay service would refuse: a time outside of
+/// the years 0 to 9999, or a line number above the `int32` of the protocol
 fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
-    let event_at = DateTime::parse_from_rfc3339(&entry.iso_date)
-        .ok()?
-        .with_timezone(&Utc)
-        .to_rfc3339_opts(SecondsFormat::Millis, true);
-    let line_number = i32::try_from(entry.line_number).ok()?;
+    let line_number = u32::try_from(i32::try_from(entry.line_number).ok()?).ok()?;
 
     Some(LogEntry {
         entry_type: entry.entry_type.clone(),
         raw_line: entry.raw_line.clone(),
-        event_at: IsoDateTime::parse(&event_at).ok()?,
-        line_number: u32::try_from(line_number).ok()?,
+        event_at: IsoDateTime::from_date_time(entry.event_at)?,
+        line_number,
         game_environment: entry.game_environment.clone(),
         game_build: entry.game_build.clone(),
     })
@@ -121,24 +115,13 @@ impl Outbox {
             .collect();
         self.forget_drops_when_empty();
 
-        let automatic_entries = layer.select_automatic_uploads(
-            taken
-                .iter()
-                .filter(|(_, kind)| *kind == UploadKind::Automatic)
-                .map(|(entry, _)| entry),
-        );
-        let confirmed_entries = taken
-            .iter()
-            .filter(|(entry, kind)| {
-                matches!(kind, UploadKind::Confirmed(_)) && layer.permits_upload(&entry.entry_type)
-            })
-            .map(|(entry, kind)| (*kind, entry));
-
-        automatic_entries
+        taken
             .into_iter()
-            .map(|entry| (UploadKind::Automatic, entry))
-            .chain(confirmed_entries)
-            .filter_map(|(kind, entry)| Some((kind, to_log_entry(entry)?)))
+            .filter(|(entry, kind)| match kind {
+                UploadKind::Automatic => layer.goes_up_automatically(entry),
+                UploadKind::Confirmed(_) => layer.permits_upload(&entry.entry_type),
+            })
+            .filter_map(|(entry, kind)| Some((kind, to_log_entry(&entry)?)))
             .collect()
     }
 }

@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use chrono::NaiveDateTime;
+use chrono::{NaiveDateTime, SecondsFormat};
 use serde::Deserialize;
 
 use super::file_system::FileSystemLogFile;
@@ -113,7 +113,7 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
                 (
                     found.line_number,
                     found.entry_type,
-                    found.iso_date,
+                    found.event_at.to_rfc3339_opts(SecondsFormat::Millis, true),
                     found.raw_line,
                     found.hash,
                     found.game_environment,

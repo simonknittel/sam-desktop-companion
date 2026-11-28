@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use chrono::{DateTime, Utc};
+
 use super::definitions::LogFileRules;
 use super::header::LogFileHeader;
 use super::iso_date::find_preceding_iso_date;
@@ -52,7 +54,9 @@ impl<File: LogFile + ?Sized> LogFile for &File {
 pub struct RawMatch {
     /// The newest version of the pattern that matches the line
     pub entry_type: String,
-    pub iso_date: String,
+    /// The time of the timestamp of the line, or of the preceding line (see
+    /// `takes_time_of_preceding_line` of the patterns)
+    pub event_at: DateTime<Utc>,
     /// The text of the match with the IP marker. No IP address leaves the
     /// connector, also not to the local view. A match of two lines contains
     /// the line end of the file between the lines.
@@ -249,7 +253,9 @@ fn collect_match(
     } else {
         captures.name(ISO_DATE_GROUP).map(|group| group.as_str())
     };
-    let Some(iso_date) = iso_date.filter(|iso_date| !iso_date.is_empty()) else {
+    // The relay refuses an entry without a valid time
+    let Some(event_at) = iso_date.and_then(|iso_date| DateTime::parse_from_rfc3339(iso_date).ok())
+    else {
         return;
     };
 
@@ -276,7 +282,7 @@ fn collect_match(
 
     collected.matches.push(RawMatch {
         entry_type: pattern.entry_type.clone(),
-        iso_date: iso_date.to_owned(),
+        event_at: event_at.with_timezone(&Utc),
         hash: create_log_entry_hash(&pattern.oldest_type, &raw_line),
         raw_line,
         line_number: line_numbering.line_number(line_start),

@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::local_access::LocalAccessEntry;
+use chrono::{DateTime, Utc};
+
 use crate::log_file::RawMatch;
 
 /// `MAXIMUM_OWN_ENTRIES` of the browser runtime. The entries of 14 days of
@@ -16,29 +17,19 @@ pub(crate) const MAXIMUM_OWN_ENTRIES: usize = 50_000;
 /// limit. Thus it sorts the entries only one time for many new entries.
 const ENTRIES_KEPT_AFTER_PRUNE: usize = MAXIMUM_OWN_ENTRIES / 10 * 9;
 
-impl LocalAccessEntry for Arc<RawMatch> {
-    fn entry_type(&self) -> &str {
-        &self.entry_type
-    }
-
-    fn iso_date(&self) -> &str {
-        &self.iso_date
-    }
-}
-
 /// The own entries of the installation folder, by their key
 #[derive(Default)]
 pub(crate) struct OwnEntryStore {
     entries: HashMap<String, Arc<RawMatch>>,
-    pruned_until: Option<String>,
+    pruned_until: Option<DateTime<Utc>>,
 }
 
 impl OwnEntryStore {
-    /// The time (`iso_date`) of the newest entry that left the store above
-    /// its limit. The store can miss entries up to this time, and the reader
-    /// does not read them again. None: no entry left the store.
-    pub fn pruned_until(&self) -> Option<&str> {
-        self.pruned_until.as_deref()
+    /// The time of the newest entry that left the store above its limit. The
+    /// store can miss entries up to this time, and the reader does not read
+    /// them again. None: no entry left the store.
+    pub fn pruned_until(&self) -> Option<DateTime<Utc>> {
+        self.pruned_until
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Arc<RawMatch>> {
@@ -78,14 +69,7 @@ impl OwnEntryStore {
         }
 
         let mut entries_by_age: Vec<&Arc<RawMatch>> = self.entries.values().collect();
-        // The game writes all timestamps in one format, thus the text order is
-        // the time order
-        entries_by_age.sort_by(|first, second| {
-            first
-                .iso_date
-                .cmp(&second.iso_date)
-                .then(first.line_number.cmp(&second.line_number))
-        });
+        entries_by_age.sort_by_key(|entry| (entry.event_at, entry.line_number));
         let pruned_entries: Vec<Arc<RawMatch>> = entries_by_age
             [..self.entries.len() - ENTRIES_KEPT_AFTER_PRUNE]
             .iter()
@@ -98,10 +82,9 @@ impl OwnEntryStore {
         if let Some(newest_pruned_entry) = pruned_entries.last()
             && self
                 .pruned_until
-                .as_ref()
-                .is_none_or(|pruned_until| newest_pruned_entry.iso_date > *pruned_until)
+                .is_none_or(|pruned_until| newest_pruned_entry.event_at > pruned_until)
         {
-            self.pruned_until = Some(newest_pruned_entry.iso_date.clone());
+            self.pruned_until = Some(newest_pruned_entry.event_at);
         }
         true
     }
@@ -109,22 +92,19 @@ impl OwnEntryStore {
 
 #[cfg(test)]
 mod tests {
+    use chrono::{DateTime, TimeDelta};
+
     use super::{ENTRIES_KEPT_AFTER_PRUNE, MAXIMUM_OWN_ENTRIES, OwnEntryStore};
     use crate::log_file::RawMatch;
 
     fn raw_match(second: usize) -> RawMatch {
-        let iso_date = format!(
-            "2026-11-{:02}T{:02}:{:02}:{:02}.000Z",
-            1 + second / 86_400,
-            second / 3_600 % 24,
-            second / 60 % 60,
-            second % 60
-        );
+        let event_at = "2026-11-01T00:00:00Z".parse::<DateTime<_>>().unwrap()
+            + TimeDelta::seconds(second as i64);
         RawMatch {
             entry_type: "joinPu".to_owned(),
-            raw_line: format!("<{iso_date}> line {second}"),
+            raw_line: format!("<{event_at}> line {second}"),
             hash: format!("{second:064x}"),
-            iso_date,
+            event_at,
             line_number: second as u64 + 1,
             game_environment: None,
             game_build: None,
@@ -146,7 +126,7 @@ mod tests {
         assert_eq!(store.values().count(), ENTRIES_KEPT_AFTER_PRUNE);
         assert_eq!(
             store.pruned_until(),
-            Some(raw_match(removed_count - 1).iso_date.as_str())
+            Some(raw_match(removed_count - 1).event_at)
         );
         let oldest_kept = raw_match(removed_count);
         assert!(store.values().any(|entry| entry.hash == oldest_kept.hash));

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -30,7 +30,7 @@ use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
     ConnectionTokenSource, FeedEntryKeysQuery, PermittedEntries,
 };
-use crate::local_access::{EntryTimeRange, LocalAccessLayer, RelayUploadState, find_time_range};
+use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
@@ -55,14 +55,9 @@ type RelayKeys = Option<HashSet<String>>;
 struct KeyCheck(JoinHandle<RelayKeys>);
 
 impl KeyCheck {
-    fn spawn(channel: &ChannelClient, range: EntryTimeRange) -> Self {
+    fn spawn(channel: &ChannelClient, query: FeedEntryKeysQuery) -> Self {
         let channel = channel.clone();
         Self(tokio::spawn(async move {
-            let query = FeedEntryKeysQuery {
-                start: Some(to_iso_date_time(range.start)?),
-                end: Some(to_iso_date_time(range.end)?),
-                maximum_page_count: MAXIMUM_KEY_PAGES,
-            };
             let keys = channel.request_feed_entry_keys(query).await.ok()?;
             Some(keys.iter().map(|key| key.as_str().to_owned()).collect())
         }))
@@ -75,8 +70,18 @@ impl Drop for KeyCheck {
     }
 }
 
-fn to_iso_date_time(time: DateTime<Utc>) -> Option<IsoDateTime> {
-    IsoDateTime::parse(&time.to_rfc3339_opts(SecondsFormat::Millis, true)).ok()
+/// The keys of the relay service from the oldest to the newest entry
+/// (`getTimeRange` of SAM). None without entries.
+fn create_key_query(entries: &[Arc<RawMatch>]) -> Option<FeedEntryKeysQuery> {
+    let oldest = entries.iter().map(|entry| entry.event_at).min()?;
+    let newest = entries.iter().map(|entry| entry.event_at).max()?;
+    // The end of the window is exclusive
+    let end = newest.checked_add_signed(TimeDelta::milliseconds(1))?;
+    Some(FeedEntryKeysQuery {
+        start: Some(IsoDateTime::from_date_time(oldest)?),
+        end: Some(IsoDateTime::from_date_time(end)?),
+        maximum_page_count: MAXIMUM_KEY_PAGES,
+    })
 }
 
 struct ReadJob {
@@ -846,7 +851,8 @@ impl RuntimeTask {
         if !self.can_upload() {
             return;
         }
-        let automatic_uploads = lock(&self.layer).select_automatic_uploads(added);
+        let mut automatic_uploads = added;
+        automatic_uploads.retain(|entry| lock(&self.layer).goes_up_automatically(entry));
         self.enqueue(automatic_uploads, UploadKind::Automatic).await;
     }
 
@@ -1029,13 +1035,10 @@ impl RuntimeTask {
             );
         }
 
-        let is_above_memory_limit = self.store.pruned_until().is_some_and(|pruned_until| {
-            let pruned_until = DateTime::parse_from_rfc3339(pruned_until).ok();
-            match (window.start, pruned_until) {
-                (Some(start), Some(pruned_until)) => start <= pruned_until,
-                _ => true,
-            }
-        });
+        let is_above_memory_limit = self
+            .store
+            .pruned_until()
+            .is_some_and(|pruned_until| window.start.is_none_or(|start| start <= pruned_until));
         if is_above_memory_limit {
             self.older = OlderEntriesStage::Failed {
                 id,
@@ -1044,19 +1047,26 @@ impl RuntimeTask {
             return;
         }
 
-        let entries = lock(&self.layer).select_older_entries(self.store.values().cloned(), &window);
-        self.older = match find_time_range(&entries) {
-            Some(range) => OlderEntriesStage::CheckingRelay {
+        let entries: Vec<Arc<RawMatch>> = {
+            let layer = lock(&self.layer);
+            self.store
+                .values()
+                .filter(|entry| layer.is_older_entry(entry, &window))
+                .cloned()
+                .collect()
+        };
+        self.older = match create_key_query(&entries) {
+            Some(query) => OlderEntriesStage::CheckingRelay {
                 id,
                 window,
-                relay_check: KeyCheck::spawn(&self.channel, range),
+                relay_check: KeyCheck::spawn(&self.channel, query),
                 entries,
             },
             None => OlderEntriesStage::WaitingForConfirmation {
                 id,
                 window,
+                counts_by_type: count_by_rule_type(&self.rules, &entries),
                 entries,
-                counts_by_type: BTreeMap::new(),
             },
         };
     }
@@ -1110,7 +1120,8 @@ impl RuntimeTask {
             return;
         }
 
-        let entries = lock(&self.layer).select_permitted_uploads(entries);
+        let mut entries = entries;
+        entries.retain(|entry| lock(&self.layer).permits_upload(&entry.entry_type));
         self.older = OlderEntriesStage::Uploading {
             id,
             entry_count: entries.len(),

@@ -6,7 +6,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SecondsFormat};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
@@ -29,7 +29,7 @@ const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 /// The rules of the log entry types that are on, by their oldest version (see
 /// `supersedes` of the patterns), with the time when the owner turned them
 /// on. A type that is off has no item.
-pub(crate) type TurnedOnAtByType = BTreeMap<String, i64>;
+pub(crate) type TurnedOnAtByType = BTreeMap<String, DateTime<Utc>>;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct StoredState {
@@ -70,17 +70,14 @@ struct StoredTypeRule {
     turned_on_at: String,
 }
 
-/// Like `toISOString()` of JavaScript. An empty text for a time that chrono
-/// cannot show: the load refuses it, and gives the defaults.
-fn to_iso_date(time: i64) -> String {
-    DateTime::from_timestamp_millis(time)
-        .map(|date_time| date_time.to_rfc3339_opts(SecondsFormat::Millis, true))
-        .unwrap_or_default()
+/// Like `toISOString()` of JavaScript
+fn to_iso_date(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
-fn to_time(iso_date: &str, field: &'static str) -> Result<i64, LoadProblem> {
+fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, LoadProblem> {
     DateTime::parse_from_rfc3339(iso_date)
-        .map(|date_time| date_time.timestamp_millis())
+        .map(|date_time| date_time.with_timezone(&Utc))
         .map_err(|_| LoadProblem::InvalidValue(field))
 }
 
@@ -145,7 +142,7 @@ impl LocalAccessFile {
 /// The values of a valid file. The types are not checked against the
 /// patterns yet.
 pub(crate) struct StoredFileContent {
-    pub turned_on_at_by_type: Vec<(String, i64)>,
+    pub turned_on_at_by_type: Vec<(String, DateTime<Utc>)>,
 }
 
 fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {

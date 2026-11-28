@@ -6,30 +6,13 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 
 use super::storage::{
     InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredFileContent, StoredState,
     TurnedOnAtByType,
 };
-use crate::log_file::{EntryWindow, LogFileRules};
-
-/// The parts of a log entry that the rules read
-pub trait LocalAccessEntry {
-    fn entry_type(&self) -> &str;
-    /// The time of the entry in ISO 8601
-    fn iso_date(&self) -> &str;
-}
-
-impl<Entry: LocalAccessEntry + ?Sized> LocalAccessEntry for &Entry {
-    fn entry_type(&self) -> &str {
-        (**self).entry_type()
-    }
-
-    fn iso_date(&self) -> &str {
-        (**self).iso_date()
-    }
-}
+use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,37 +35,11 @@ pub struct CapabilityRuleSummary {
     pub is_filtered: bool,
 }
 
-/// `end` is exclusive
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct EntryTimeRange {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
-}
-
-/// `None` for a text that is not a valid time. Such an entry never goes up
-/// automatically.
-fn to_entry_time(iso_date: &str) -> Option<i64> {
-    DateTime::parse_from_rfc3339(iso_date)
-        .ok()
-        .map(|date_time| date_time.timestamp_millis())
-}
-
-/// The time range for the request of the keys that the relay has: from the
-/// oldest to the newest entry (`getTimeRange` of SAM). `None` when no entry
-/// has a valid time.
-pub fn find_time_range<Entry: LocalAccessEntry>(entries: &[Entry]) -> Option<EntryTimeRange> {
-    let times = entries
-        .iter()
-        .filter_map(|entry| to_entry_time(entry.iso_date()));
-    let (start, end) = times.fold(None, |range, time| match range {
-        None => Some((time, time)),
-        Some((start, end)) => Some((time.min(start), time.max(end))),
-    })?;
-
-    Some(EntryTimeRange {
-        start: DateTime::from_timestamp_millis(start)?,
-        end: DateTime::from_timestamp_millis(end + 1)?,
-    })
+/// The game writes its timestamps in milliseconds. Thus an entry in the same
+/// millisecond as a time of the rules is not before it, like with the clock
+/// of JavaScript.
+fn to_milliseconds(time: DateTime<Utc>) -> DateTime<Utc> {
+    time.trunc_subsecs(3)
 }
 
 /// All is off by default. A log entry goes up automatically only when:
@@ -111,9 +68,8 @@ pub struct LocalAccessLayer {
     /// One rule for all versions of a type, under its oldest version
     rule_types: HashSet<String>,
     state: StoredState,
-    /// In milliseconds since the epoch. None while the program does not read
-    /// live.
-    reads_live_since: Option<i64>,
+    /// None while the program does not read live
+    reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
 }
 
@@ -179,7 +135,7 @@ impl LocalAccessLayer {
             if is_on {
                 turned_on_at_by_type
                     .entry(rule_type.to_owned())
-                    .or_insert(now.timestamp_millis());
+                    .or_insert(to_milliseconds(now));
             } else {
                 turned_on_at_by_type.remove(rule_type);
             }
@@ -191,7 +147,7 @@ impl LocalAccessLayer {
     /// The time since which the program reads live. None while it does not
     /// read.
     pub fn reads_live_since(&self) -> Option<DateTime<Utc>> {
-        DateTime::from_timestamp_millis(self.reads_live_since?)
+        self.reads_live_since
     }
 
     pub fn announcement_summary(&self) -> CapabilityRuleSummary {
@@ -210,7 +166,7 @@ impl LocalAccessLayer {
     /// The program starts to read the log, also with a different
     /// installation folder
     pub fn start_reading(&mut self, now: DateTime<Utc>) {
-        self.reads_live_since = Some(now.timestamp_millis());
+        self.reads_live_since = Some(to_milliseconds(now));
     }
 
     /// The program stops to read, for example at a sign-out or at a quit
@@ -227,28 +183,18 @@ impl LocalAccessLayer {
             && relay_state == RelayUploadState::Accepting
             && self.reads_live_since.is_some()
         {
-            self.reads_live_since = Some(now.timestamp_millis());
+            self.reads_live_since = Some(to_milliseconds(now));
         }
         self.relay_state = relay_state;
     }
 
-    /// The entries that go up automatically. Call it for the entries of each
-    /// read, and again for the waiting entries right before each send: a
-    /// switch or a type that turned off stops them. While the program waits
-    /// for the `welcome`, the entries can go up, and wait in the queue of the
+    /// The entry goes up automatically. Ask for the entries of each read, and
+    /// again for the waiting entries right before each send: a switch or a
+    /// type that turned off stops them. While the program waits for the
+    /// `welcome`, the entries can go up, and wait in the queue of the
     /// runtime.
-    pub fn select_automatic_uploads<Entry: LocalAccessEntry>(
-        &self,
-        entries: impl IntoIterator<Item = Entry>,
-    ) -> Vec<Entry> {
-        if self.relay_state == RelayUploadState::Stopped {
-            return Vec::new();
-        }
-
-        entries
-            .into_iter()
-            .filter(|entry| self.goes_up_automatically(entry))
-            .collect()
+    pub fn goes_up_automatically(&self, entry: &RawMatch) -> bool {
+        self.relay_state != RelayUploadState::Stopped && self.is_read_live(entry)
     }
 
     /// An entry of the type can go up after a confirmation of the owner, or
@@ -259,56 +205,28 @@ impl LocalAccessLayer {
         self.relay_state != RelayUploadState::Stopped && self.is_log_entry_type_on(entry_type)
     }
 
-    /// The entries that `permits_upload` permits
-    pub fn select_permitted_uploads<Entry: LocalAccessEntry>(
-        &self,
-        entries: impl IntoIterator<Item = Entry>,
-    ) -> Vec<Entry> {
-        entries
-            .into_iter()
-            .filter(|entry| self.permits_upload(entry.entry_type()))
-            .collect()
+    /// An entry for a request for older entries (decision 27): the entry is
+    /// in the window, its type is on, and it does not go up automatically.
+    /// The caller leaves out the entries that the relay has.
+    pub fn is_older_entry(&self, entry: &RawMatch, window: &EntryWindow) -> bool {
+        let is_in_window = window.start.is_none_or(|start| entry.event_at >= start)
+            && window.end.is_none_or(|end| entry.event_at < end);
+        is_in_window && self.is_log_entry_type_on(&entry.entry_type) && !self.is_read_live(entry)
     }
 
-    /// The entries for a request for older entries (decision 27): the entries
-    /// of the window whose types are on and which do not go up automatically.
-    /// The caller leaves out the entries that the relay has. An entry without
-    /// a valid time is in no window.
-    pub fn select_older_entries<Entry: LocalAccessEntry>(
-        &self,
-        entries: impl IntoIterator<Item = Entry>,
-        window: &EntryWindow,
-    ) -> Vec<Entry> {
-        let start = window.start.map(|start| start.timestamp_millis());
-        let end = window.end.map(|end| end.timestamp_millis());
-
-        entries
-            .into_iter()
-            .filter(|entry| {
-                self.is_log_entry_type_on(entry.entry_type())
-                    && to_entry_time(entry.iso_date()).is_some_and(|time| {
-                        start.is_none_or(|start| time >= start) && end.is_none_or(|end| time < end)
-                    })
-                    && !self.goes_up_automatically(entry)
-            })
-            .collect()
-    }
-
-    fn goes_up_automatically(&self, entry: &impl LocalAccessEntry) -> bool {
+    /// The program read the entry live, while its type was on
+    fn is_read_live(&self, entry: &RawMatch) -> bool {
         let Some(reads_live_since) = self.reads_live_since else {
             return false;
         };
         let Some(&turned_on_at) = self
-            .rule_type(entry.entry_type())
+            .rule_type(&entry.entry_type)
             .and_then(|rule_type| self.state.turned_on_at_by_type.get(rule_type))
         else {
             return false;
         };
-        let Some(time) = to_entry_time(entry.iso_date()) else {
-            return false;
-        };
 
-        time >= reads_live_since && time >= turned_on_at
+        entry.event_at >= reads_live_since && entry.event_at >= turned_on_at
     }
 
     fn set_turned_on_at_by_type(

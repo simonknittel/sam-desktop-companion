@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -257,3 +258,12 @@ checked_text!(
     "date and time",
     is_iso_date_time
 );
+
+impl IsoDateTime {
+    /// Like `toISOString()` of JavaScript. None for a year that does not have
+    /// 4 digits.
+    pub fn from_date_time(time: DateTime<Utc>) -> Option<Self> {
+        let text = time.to_rfc3339_opts(SecondsFormat::Millis, true);
+        is_iso_date_time(&text).then_some(Self(text))
+    }
+}

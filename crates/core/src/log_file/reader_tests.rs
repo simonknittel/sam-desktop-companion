@@ -2,6 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use chrono::{DateTime, Utc};
+
 use super::reader::{LogFileReader, RawMatch};
 use super::test_support::{MemoryLogFile, read_log_fixture, rules};
 
@@ -12,7 +14,7 @@ const LIVE_SESSION: &str = "LIVE/Game.log";
 
 const JOIN_PU_LINE: &str = "<2026-11-23T17:32:05.001Z> [Notice] <Join PU> address[192.0.2.44] port[64336] shard[pub_euw1b_10512345_100] locationId[-281470681677823] [Team_GameServices][GIM][Matchmaking]";
 
-type MatchKey = (String, String, u64, String);
+type MatchKey = (String, DateTime<Utc>, u64, String);
 
 fn to_match_keys(matches: &[RawMatch]) -> BTreeSet<MatchKey> {
     matches
@@ -20,7 +22,7 @@ fn to_match_keys(matches: &[RawMatch]) -> BTreeSet<MatchKey> {
         .map(|found| {
             (
                 found.entry_type.clone(),
-                found.iso_date.clone(),
+                found.event_at,
                 found.line_number,
                 found.raw_line.clone(),
             )
