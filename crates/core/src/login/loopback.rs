@@ -49,7 +49,7 @@ enum PageTone {
 }
 
 impl PageTone {
-    /// The class of the note in `PAGE_STYLE`
+    /// The class of the heading in `PAGE_STYLE`
     fn class(self) -> &'static str {
         match self {
             Self::Success => "success",
@@ -95,30 +95,27 @@ const NOT_FOUND_PAGE: Page = Page {
 };
 
 /// The look of the program (`crates/app/src/theme.rs`): the background
-/// neutral-900, the text 95 % white, the values neutral-400, the borders
-/// white/20 and white/10, a heading in uppercase monospace letters, and a
-/// note with a colored top border in green-500 or in the red of SAM
-/// (#b92222). Only fonts of the system and no external resource: the page
-/// must work without a network, and the Content Security Policy permits only
-/// these inline styles.
+/// neutral-900, the text 95 % white, the muted text neutral-400, a heading in
+/// uppercase monospace letters, and an icon in green-500 or in the red of SAM
+/// (#b92222). All in the center of the page, without borders. Only fonts of
+/// the system and no external resource: the page must work without a
+/// network, and the Content Security Policy permits only these inline styles.
 const PAGE_STYLE: &str = "\
 :root{color-scheme:dark}\
 body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#171717;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px}\
-main{box-sizing:border-box;width:min(32rem,calc(100% - 2rem));border:1px solid #ffffff33;border-radius:8px}\
+main{box-sizing:border-box;width:min(32rem,calc(100% - 2rem));display:flex;flex-direction:column;align-items:center;gap:.75rem;text-align:center}\
 .program,h1{margin:0;font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;font-weight:700;text-transform:uppercase}\
-.program{padding:.75rem 1rem;border-bottom:1px solid #ffffff1a}\
-section{display:flex;flex-direction:column;gap:.75rem;padding:1rem}\
-h1{font-size:1rem}\
-.note{display:flex;gap:.5rem;align-items:flex-start;padding:.75rem 1rem;border-top:2px solid;border-radius:8px}\
-.note svg{flex:none;width:1rem;height:1rem;margin-top:2px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\
-.success{border-color:#22c55e;background:#22c55e1a;color:#22c55e}\
-.error{border-color:#b92222;background:#b922221a;color:#b92222}\
+.program{font-size:.75rem;color:#a3a3a3}\
+h1{display:flex;align-items:center;gap:.5rem;font-size:1.25rem}\
+h1 svg{flex:none;width:1.25em;height:1.25em;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}\
+.success svg{stroke:#22c55e}\
+.error svg{stroke:#b92222}\
 p{margin:0;line-height:1.5;color:#a3a3a3}";
 
 /// The texts are constants without HTML characters
 fn create_page(status: StatusCode, page: &Page) -> Response<Full<Bytes>> {
     let html = format!(
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>SAM Desktop Companion</title><style>{PAGE_STYLE}</style></head><body><main><p class=\"program\">SAM Desktop Companion</p><section><h1>{heading}</h1><div class=\"note {tone}\">{icon}<p>{text}</p></div></section></main></body></html>",
+        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>SAM Desktop Companion</title><style>{PAGE_STYLE}</style></head><body><main><p class=\"program\">SAM Desktop Companion</p><h1 class=\"{tone}\">{icon}{heading}</h1><p>{text}</p></main></body></html>",
         heading = page.heading,
         tone = page.tone.class(),
         icon = page.tone.icon(),
