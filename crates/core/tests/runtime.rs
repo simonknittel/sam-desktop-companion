@@ -6,6 +6,8 @@
 // in the helper functions (see `clippy.toml`).
 #![cfg(test)]
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -15,27 +17,23 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
-use companion_core::channel::{
-    ChannelStatus, ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl,
-};
+use common::{FakeTokenSource, ReceivedMessage};
+use companion_core::channel::{ChannelStatus, RelayUrl};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    AcknowledgementContent, CloseReasonContent, ConnectionToken, DownMessage, DownMessageBody,
-    FeedEntryKey, FeedEntryKeysContent, FeedEntryKeysRequestContent, IsoDateTime, LogEntry,
-    RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions, UpMessage, UpMessageBody,
-    WelcomeContent, parse_up_message,
+    FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
 };
 use companion_core::runtime::{
     InstallationFolderState, OlderEntriesState, RuntimeCommand, RuntimeConfiguration,
     RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
 };
 use futures_util::{SinkExt, StreamExt};
+use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
 /// The longest wait for a state of the runtime or of the relay service
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,6 +84,53 @@ fn key_of(entry_type: &str, raw_line: &str) -> String {
     create_log_entry_hash(oldest_type, raw_line)
 }
 
+fn parse_time(text: &str) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(text)
+        .expect("a valid time")
+        .with_timezone(&Utc)
+}
+
+/// An entry of a `feed_entries` message
+#[derive(Clone, Debug)]
+struct ReceivedEntry {
+    entry_type: String,
+    raw_line: String,
+    event_at: DateTime<Utc>,
+    game_environment: Option<String>,
+    game_build: Option<String>,
+}
+
+impl ReceivedEntry {
+    fn parse(entry: &Value) -> Self {
+        let text = |name: &str| entry[name].as_str().map(str::to_owned);
+        Self {
+            entry_type: text("type").expect("a type"),
+            raw_line: text("raw_line").expect("a raw line"),
+            event_at: parse_time(entry["event_at"].as_str().expect("a time")),
+            game_environment: text("game_environment"),
+            game_build: text("game_build"),
+        }
+    }
+}
+
+/// A `feed_entry_keys_request` message
+#[derive(Clone, Debug)]
+struct KeyRequest {
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+    page_cursor: Option<String>,
+}
+
+impl KeyRequest {
+    fn parse(content: &Value) -> Self {
+        Self {
+            start: content["start"].as_str().map(parse_time),
+            end: content["end"].as_str().map(parse_time),
+            page_cursor: content["page_cursor"].as_str().map(str::to_owned),
+        }
+    }
+}
+
 fn is_type_on(snapshot: &RuntimeSnapshot, entry_type: &str) -> bool {
     snapshot
         .log_entry_types
@@ -98,11 +143,11 @@ fn is_type_on(snapshot: &RuntimeSnapshot, entry_type: &str) -> bool {
 struct RelayRecord {
     /// The entries of all `feed_entries` messages, also of the messages
     /// without an `ack`
-    received: Vec<LogEntry>,
+    received: Vec<ReceivedEntry>,
     /// The entries that the relay service has: the time and the raw line by
     /// the key
-    stored: BTreeMap<String, (String, String)>,
-    key_requests: Vec<FeedEntryKeysRequestContent>,
+    stored: BTreeMap<String, (DateTime<Utc>, String)>,
+    key_requests: Vec<KeyRequest>,
     is_program_turned_off: bool,
     /// The relay service records the entries, but sends no `ack` and does
     /// not keep them
@@ -126,38 +171,23 @@ impl RelayRecord {
             .any(|(_, raw_line)| raw_line.contains(token))
     }
 
-    fn store(&mut self, entry: &LogEntry) -> bool {
+    fn store(&mut self, entry: &ReceivedEntry) -> bool {
         self.stored
             .insert(
                 key_of(&entry.entry_type, &entry.raw_line),
-                (entry.event_at.as_str().to_owned(), entry.raw_line.clone()),
+                (entry.event_at, entry.raw_line.clone()),
             )
             .is_none()
     }
 
     /// The keys of the window in ascending order, after the cursor
-    fn find_key_page(
-        &self,
-        request: &FeedEntryKeysRequestContent,
-    ) -> (Vec<FeedEntryKey>, Option<FeedEntryKey>) {
-        let parse = |iso_date: &str| {
-            DateTime::parse_from_rfc3339(iso_date)
-                .expect("a valid time")
-                .with_timezone(&Utc)
-        };
+    fn find_key_page(&self, request: &KeyRequest) -> (Vec<FeedEntryKey>, Option<FeedEntryKey>) {
         let mut keys = self
             .stored
             .iter()
             .filter(|(key, (event_at, _))| {
-                let event_at = parse(event_at);
-                request
-                    .start
-                    .as_ref()
-                    .is_none_or(|start| event_at >= parse(start.as_str()))
-                    && request
-                        .end
-                        .as_ref()
-                        .is_none_or(|end| event_at < parse(end.as_str()))
+                request.start.is_none_or(|start| *event_at >= start)
+                    && request.end.is_none_or(|end| *event_at < end)
                     && request
                         .page_cursor
                         .as_ref()
@@ -171,19 +201,6 @@ impl RelayRecord {
             None => None,
         };
         (page, next_page_cursor)
-    }
-}
-
-struct FakeTokenSource {
-    relay_url: RelayUrl,
-}
-
-impl ConnectionTokenSource for FakeTokenSource {
-    async fn request_connection_token(&self) -> Result<ConnectionTokenGrant, ConnectionTokenError> {
-        Ok(ConnectionTokenGrant {
-            token: ConnectionToken::parse("token").expect("a valid token"),
-            relay_url: self.relay_url.clone(),
-        })
     }
 }
 
@@ -234,27 +251,6 @@ impl FakeRelay {
     }
 }
 
-async fn send(socket: &mut WebSocketStream<TcpStream>, body: DownMessageBody) {
-    let message = DownMessage::new(body, DEFINITIONS.protocol_version());
-    let text = serde_json::to_string(&message).expect("the message serializes");
-    // The runtime can close the connection first
-    let _ = socket.send(Message::text(text)).await;
-}
-
-/// Like the relay service: the `close` message, then the close code
-async fn close(socket: &mut WebSocketStream<TcpStream>, reason: RelayCloseReason) {
-    send(
-        socket,
-        DownMessageBody::Close(CloseReasonContent { reason }),
-    )
-    .await;
-    let frame = CloseFrame {
-        code: DEFINITIONS.close_code(reason).into(),
-        reason: "".into(),
-    };
-    let _ = socket.close(Some(frame)).await;
-}
-
 async fn wait_for_switch_off(record: &mut watch::Receiver<RelayRecord>) {
     let _ = record.wait_for(|record| record.is_program_turned_off).await;
 }
@@ -273,11 +269,12 @@ async fn serve_connection(
         let message = tokio::select! {
             message = socket.next() => message,
             () = wait_for_switch_off(&mut switch) => {
-                close(&mut socket, RelayCloseReason::ProgramTurnedOff).await;
+                common::close(&mut socket, &DEFINITIONS, RelayCloseReason::ProgramTurnedOff).await;
                 return;
             }
             () = wait_for_down(&mut down) => {
-                close(&mut socket, RelayCloseReason::RelayServiceRestart).await;
+                common::close(&mut socket, &DEFINITIONS, RelayCloseReason::RelayServiceRestart)
+                    .await;
                 return;
             }
         };
@@ -286,60 +283,46 @@ async fn serve_connection(
             Some(Ok(_)) => continue,
             None | Some(Err(_)) => return,
         };
-        let message =
-            parse_up_message(text.as_str(), &DEFINITIONS).expect("a valid message of the runtime");
-        if let Some(body) = answer(&record, message) {
-            send(&mut socket, body).await;
+        if let Some(answer) = answer(&record, &ReceivedMessage::parse(text.as_str())) {
+            // The runtime can close the connection first
+            let _ = socket.send(answer).await;
         }
     }
 }
 
-fn answer(record: &watch::Sender<RelayRecord>, message: UpMessage) -> Option<DownMessageBody> {
-    let message_id = message.id;
-    match message.body {
-        UpMessageBody::Hello(_) => Some(DownMessageBody::Welcome(WelcomeContent {})),
-        UpMessageBody::Announce(_)
-        | UpMessageBody::Heartbeat(_)
-        | UpMessageBody::TokenRenewal(_) => Some(DownMessageBody::Acknowledgement(
-            AcknowledgementContent::Accepted {
-                message_id,
-                new_entry_count: None,
-            },
-        )),
-        UpMessageBody::FeedEntries(content) => {
+fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Option<Message> {
+    match message.message_type.as_str() {
+        "hello" => Some(common::welcome()),
+        "feed_entries" => {
+            let entries: Vec<ReceivedEntry> = message.content["entries"]
+                .as_array()
+                .expect("a list of entries")
+                .iter()
+                .map(ReceivedEntry::parse)
+                .collect();
             let mut new_entry_count = None;
             record.send_modify(|record| {
-                record.received.extend(content.entries.iter().cloned());
+                record.received.extend(entries.iter().cloned());
                 if !record.is_holding_acks {
-                    let stored_count = content
-                        .entries
-                        .iter()
-                        .filter(|entry| record.store(entry))
-                        .count();
+                    let stored_count = entries.iter().filter(|entry| record.store(entry)).count();
                     new_entry_count = Some(u32::try_from(stored_count).expect("a small count"));
                 }
             });
-            new_entry_count.map(|new_entry_count| {
-                DownMessageBody::Acknowledgement(AcknowledgementContent::Accepted {
-                    message_id,
-                    new_entry_count: Some(new_entry_count),
-                })
-            })
+            new_entry_count.map(|new_entry_count| common::accepted(message, Some(new_entry_count)))
         }
-        UpMessageBody::FeedEntryKeysRequest(content) => {
+        "feed_entry_keys_request" => {
+            let request = KeyRequest::parse(&message.content);
             let mut page = None;
             record.send_modify(|record| {
-                page = Some(record.find_key_page(&content));
-                record.key_requests.push(content);
+                page = Some(record.find_key_page(&request));
+                record.key_requests.push(request);
             });
             page.map(|(keys, next_page_cursor)| {
-                DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
-                    message_id,
-                    keys,
-                    next_page_cursor,
-                })
+                common::feed_entry_keys(message, &keys, next_page_cursor.as_ref())
             })
         }
+        // `announce`, `heartbeat` and `token_renewal`
+        _ => Some(common::accepted(message, None)),
     }
 }
 
@@ -463,9 +446,7 @@ impl TestComputer {
                 installation_folder: Some(self.installation_folder()),
                 timings: Some(timings),
             },
-            FakeTokenSource {
-                relay_url: relay.relay_url.clone(),
-            },
+            FakeTokenSource::new(relay.relay_url.clone()),
         )
         .expect("the runtime starts");
 
@@ -755,7 +736,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     relay.change(|record| {
         record.stored.insert(
             key_of("fineNotification", &shared_line),
-            (to_iso_date(line_at(1)), shared_line.clone()),
+            (parse_time(&to_iso_date(line_at(1))), shared_line.clone()),
         );
     });
 
@@ -791,10 +772,9 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     let key_request = relay.record().key_requests.first().cloned();
     assert_eq!(
         key_request.and_then(|request| request.end),
-        Some(
-            IsoDateTime::parse(&to_iso_date(line_at(3) + TimeDelta::milliseconds(1)))
-                .expect("a valid time")
-        )
+        Some(parse_time(&to_iso_date(
+            line_at(3) + TimeDelta::milliseconds(1)
+        )))
     );
 
     tokio::time::sleep(SETTLE_TIME).await;

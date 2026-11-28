@@ -4,13 +4,17 @@
 //! [Protocol](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#protocol).
 //!
 //! The types are written by hand, because a generator cannot read the JSON
-//! Schema that Zod exports. The tests of `tests/protocol.rs` compare them with
+//! Schema that Zod exports. The tests of `tests.rs` compare them with
 //! the shared definitions and the shared test data.
 
 mod definitions;
 mod enums;
 mod messages;
 mod parse;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod up_parse;
 mod values;
 
 pub use definitions::{
@@ -27,7 +31,7 @@ pub use messages::{
     HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
     WelcomeContent,
 };
-pub use parse::{MessageParseError, MessageParseProblem, parse_down_message, parse_up_message};
+pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError,

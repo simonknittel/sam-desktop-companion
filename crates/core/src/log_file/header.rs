@@ -100,8 +100,8 @@ impl LogFileHeader {
     }
 }
 
-/// The check of a value. The protocol checks the values of the log entries
-/// with the same check.
+/// The check of a value. The schema of the log entries of the protocol has
+/// the same check.
 #[derive(Clone, Debug)]
 pub(crate) struct ValueCheck {
     expression: Regex,
@@ -199,6 +199,7 @@ impl LogFileHeaderRule {
         })
     }
 
+    #[cfg(test)]
     pub fn value_check(&self, field: HeaderField) -> &ValueCheck {
         match field {
             HeaderField::GameEnvironment => &self.game_environment.value_check,

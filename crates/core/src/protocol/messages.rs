@@ -3,9 +3,11 @@
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
+#[cfg(test)]
+use super::enums::DownMessageType;
 use super::enums::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, UpMessageType,
+    AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
+    UpMessageType,
 };
 use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
@@ -195,23 +197,32 @@ impl Serialize for UpMessage {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+// The program only reads the messages of the relay service. The tests also
+// write them.
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct WelcomeContent {}
 
 /// The content of `refusal` and of `close`
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct CloseReasonContent {
     pub reason: RelayCloseReason,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    test,
+    derive(Serialize),
+    serde(tag = "result", rename_all = "snake_case")
+)]
 pub enum AcknowledgementContent {
     Accepted {
         message_id: MessageId,
         /// For `feed_entries`: the entries that the relay service did not
         /// have before
-        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
         new_entry_count: Option<u32>,
     },
     Refused {
@@ -230,7 +241,8 @@ impl AcknowledgementContent {
 }
 
 /// The answer to an accepted `feed_entry_keys_request`. Protocol version 2.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
 pub struct FeedEntryKeysContent {
     /// The id of the `feed_entry_keys_request`
     pub message_id: MessageId,
@@ -254,8 +266,9 @@ pub enum DownMessageBody {
     FeedEntryKeys(FeedEntryKeysContent),
 }
 
+#[cfg(test)]
 impl DownMessageBody {
-    pub fn message_type(&self) -> DownMessageType {
+    fn message_type(&self) -> DownMessageType {
         match self {
             Self::Welcome(_) => DownMessageType::Welcome,
             Self::Refusal(_) => DownMessageType::Refusal,
@@ -275,17 +288,7 @@ pub struct DownMessage {
     pub body: DownMessageBody,
 }
 
-impl DownMessage {
-    /// Wraps the content into an envelope with a new message id
-    pub fn new(body: DownMessageBody, protocol_version: u32) -> Self {
-        Self {
-            id: MessageId::generate(),
-            protocol_version,
-            body,
-        }
-    }
-}
-
+#[cfg(test)]
 impl Serialize for DownMessage {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut envelope = serializer.serialize_struct("DownMessage", 4)?;

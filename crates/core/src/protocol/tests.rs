@@ -1,27 +1,34 @@
 //! The protocol against the shared test data and the shared definitions of SAM
 
-// Always true for an integration test. Clippy then accepts `expect()` also
-// in the helper functions (see `clippy.toml`).
-#![cfg(test)]
-
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
-use companion_core::channel::CHANNEL_PROTOCOL_VERSION;
-use companion_core::protocol::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message, parse_up_message,
-};
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::up_parse::{
+    MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, parse_up_message,
+};
+use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
+use super::{
+    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
+    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
+};
+use crate::channel::CHANNEL_PROTOCOL_VERSION;
+use crate::log_file::LogFileRules;
+
 const PROTOCOL_MESSAGE_CASES: &str =
-    include_str!("../../../shared/fixtures/protocol-messages/cases.json");
-const UP_MESSAGE_SCHEMA: &str = include_str!("../../../shared/definitions/up-message.schema.json");
+    include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
+const UP_MESSAGE_SCHEMA: &str =
+    include_str!("../../../../shared/definitions/up-message.schema.json");
 const DOWN_MESSAGE_SCHEMA: &str =
-    include_str!("../../../shared/definitions/down-message.schema.json");
-const PROTOCOL: &str = include_str!("../../../shared/definitions/protocol.json");
-const CATALOG: &str = include_str!("../../../shared/definitions/catalog.json");
-const LOG_FILE_HEADER: &str = include_str!("../../../shared/definitions/log-file-header.json");
+    include_str!("../../../../shared/definitions/down-message.schema.json");
+const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.json");
+const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
+const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
+
+static RULES: LazyLock<LogFileRules> =
+    LazyLock::new(|| LogFileRules::load().expect("the rules load"));
 
 #[derive(Deserialize)]
 struct Cases {
@@ -44,7 +51,7 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     for case in cases.cases {
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
-            "up" => parse_up_message(&text, &definitions)
+            "up" => parse_up_message(&text, &definitions, &RULES)
                 .map(|message| serde_json::to_value(message).expect("the message serializes")),
             "down" => parse_down_message(&text, &definitions)
                 .map(|message| serde_json::to_value(message).expect("the message serializes")),
@@ -126,7 +133,6 @@ fn json_keys(value: &Value) -> BTreeSet<String> {
 /// The hand-written types must change together with the definitions of SAM
 #[test]
 fn the_enums_agree_with_the_shared_definitions() {
-    let definitions = SharedDefinitions::load().expect("the definitions load");
     let protocol: Value = serde_json::from_str(PROTOCOL).expect("protocol.json is JSON");
     let catalog: Value = serde_json::from_str(CATALOG).expect("catalog.json is JSON");
 
@@ -172,9 +178,11 @@ fn the_enums_agree_with_the_shared_definitions() {
         schema_values(UP_MESSAGE_SCHEMA, "capability_id"),
     );
 
-    // The parser takes the log entry types from the patterns
-    let pattern_types: BTreeSet<String> =
-        definitions.log_entry_types().map(str::to_owned).collect();
+    // The parser of the tests takes the log entry types from the patterns
+    let pattern_types: BTreeSet<String> = RULES
+        .entry_types()
+        .map(|(entry_type, _)| entry_type.to_owned())
+        .collect();
     let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
     let mut schema_types = BTreeSet::new();
     collect_schema_values(
@@ -186,8 +194,8 @@ fn the_enums_agree_with_the_shared_definitions() {
     assert_eq!(pattern_types, schema_types);
 }
 
-/// The parser checks the header values of a log entry with the check of the
-/// header rule of the log files
+/// The parser of the tests checks the header values of a log entry with the
+/// check of the header rule of the log files
 #[test]
 fn the_check_of_the_header_values_agrees_with_the_schema() {
     let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
@@ -218,10 +226,60 @@ fn the_check_of_the_header_values_agrees_with_the_schema() {
 
 #[test]
 fn the_relay_service_accepts_the_protocol_version_of_the_channel() {
-    let definitions = SharedDefinitions::load().expect("the definitions load");
+    let protocol: Value = serde_json::from_str(PROTOCOL).expect("protocol.json is JSON");
 
-    assert!(definitions.accepts_protocol_version(CHANNEL_PROTOCOL_VERSION));
+    let accepted_versions = protocol["minimum_protocol_version"]
+        .as_u64()
+        .expect("a minimum version")
+        ..=protocol["protocol_version"].as_u64().expect("a version");
+    assert!(accepted_versions.contains(&u64::from(CHANNEL_PROTOCOL_VERSION)));
     for message_type in UpMessageType::ALL {
-        assert!(definitions.up_message_protocol_version(*message_type) <= CHANNEL_PROTOCOL_VERSION);
+        let added_in_version = protocol["up_message_protocol_versions"][message_type.as_str()]
+            .as_u64()
+            .expect("a version");
+        assert!(added_in_version <= u64::from(CHANNEL_PROTOCOL_VERSION));
     }
+}
+
+/// The properties of the content of the message type
+fn content_properties<'schema>(schema: &'schema Value, message_type: &str) -> &'schema Value {
+    let message = schema["oneOf"]
+        .as_array()
+        .expect("a list of the messages")
+        .iter()
+        .find(|message| message["properties"]["type"]["const"] == message_type)
+        .expect("the message type");
+    &message["properties"]["content"]["properties"]
+}
+
+/// The limits are copies of the Zod schemas of `protocol.ts`, because the
+/// shared definitions have them only in the JSON Schema
+#[test]
+fn the_limits_agree_with_the_json_schema() {
+    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
+
+    let hello = content_properties(&schema, "hello");
+    assert_eq!(hello["token"]["maxLength"], MAXIMUM_TOKEN_LENGTH);
+    assert_eq!(
+        hello["runtime_version"]["maxLength"],
+        MAXIMUM_RUNTIME_VERSION_LENGTH
+    );
+    assert_eq!(
+        content_properties(&schema, "token_renewal")["token"]["maxLength"],
+        MAXIMUM_TOKEN_LENGTH
+    );
+
+    let announce = content_properties(&schema, "announce");
+    assert_eq!(
+        announce["connectors"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CONNECTORS
+    );
+    assert_eq!(
+        announce["connectors"]["items"]["properties"]["capabilities"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CAPABILITIES
+    );
+    assert_eq!(
+        announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CAPABILITIES
+    );
 }

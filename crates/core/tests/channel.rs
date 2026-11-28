@@ -5,22 +5,22 @@
 // in the helper functions (see `clippy.toml`).
 #![cfg(test)]
 
+mod common;
+
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{
     ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
-    ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError, ConnectionTokenGrant,
-    ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery, PermittedEntries, RelayUrl,
+    ChannelState, ChannelStatus, ChannelTimings, FeedEntryKeysError, FeedEntryKeysQuery,
+    PermittedEntries, RelayUrl,
 };
 use companion_core::protocol::{
-    AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId,
-    CapabilityRule, CloseReasonContent, ConnectionToken, ConnectorId, DownMessage, DownMessageBody,
-    FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
+    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
+    ConnectionToken, ConnectorId, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
     FeedEntryKeysRequestContent, HelloContent, IsoDateTime, LocalAccessLayerSummary, LogEntry,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, UpMessage,
-    UpMessageBody, WelcomeContent, parse_up_message,
+    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -28,7 +28,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
 /// The longest wait for a message or a state of the channel
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -96,17 +95,13 @@ fn create_log_entries(
     }
 }
 
-fn get_line_numbers(message: &UpMessage) -> Vec<u32> {
-    let UpMessageBody::FeedEntries(content) = &message.body else {
-        panic!(
-            "expected feed_entries, got {:?}",
-            message.body.message_type()
-        );
-    };
-    content
-        .entries
+fn get_line_numbers(message: &ReceivedMessage) -> Vec<u64> {
+    assert_eq!(message.message_type, "feed_entries");
+    message.content["entries"]
+        .as_array()
+        .expect("a list of entries")
         .iter()
-        .map(|entry| entry.line_number)
+        .map(|entry| entry["line_number"].as_u64().expect("a line number"))
         .collect()
 }
 
@@ -120,22 +115,6 @@ struct PermitAllEntries;
 impl PermittedEntries for PermitAllEntries {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry> {
         entries
-    }
-}
-
-/// Gives the tokens `token-1`, `token-2`, …
-struct FakeTokenSource {
-    relay_url: RelayUrl,
-    token_count: Arc<AtomicU32>,
-}
-
-impl ConnectionTokenSource for FakeTokenSource {
-    async fn request_connection_token(&self) -> Result<ConnectionTokenGrant, ConnectionTokenError> {
-        let token_number = self.token_count.fetch_add(1, Ordering::SeqCst) + 1;
-        Ok(ConnectionTokenGrant {
-            token: ConnectionToken::parse(&format!("token-{token_number}")).expect("a valid token"),
-            relay_url: self.relay_url.clone(),
-        })
     }
 }
 
@@ -195,8 +174,8 @@ struct FakeRelayConnection {
 }
 
 impl FakeRelayConnection {
-    /// The next message of the client. Each message must be valid.
-    async fn receive(&mut self) -> UpMessage {
+    /// The next message of the client
+    async fn receive(&mut self) -> ReceivedMessage {
         loop {
             let message = timeout(WAIT_TIMEOUT, self.socket.next())
                 .await
@@ -204,8 +183,7 @@ impl FakeRelayConnection {
                 .expect("an open connection")
                 .expect("a message");
             if let Message::Text(text) = message {
-                return parse_up_message(text.as_str(), &self.definitions)
-                    .expect("a valid message of the client");
+                return ReceivedMessage::parse(text.as_str());
             }
         }
     }
@@ -217,50 +195,32 @@ impl FakeRelayConnection {
         );
     }
 
-    async fn send(&mut self, body: DownMessageBody) {
-        let message = DownMessage::new(body, self.definitions.protocol_version());
-        let text = serde_json::to_string(&message).expect("the message serializes");
+    async fn send(&mut self, message: Message) {
         self.socket
-            .send(Message::text(text))
+            .send(message)
             .await
             .expect("the message goes out");
     }
 
-    async fn acknowledge(&mut self, message: &UpMessage, new_entry_count: Option<u32>) {
-        self.send(DownMessageBody::Acknowledgement(
-            AcknowledgementContent::Accepted {
-                message_id: message.id.clone(),
-                new_entry_count,
-            },
-        ))
-        .await;
+    async fn acknowledge(&mut self, message: &ReceivedMessage, new_entry_count: Option<u32>) {
+        self.send(common::accepted(message, new_entry_count)).await;
     }
 
-    /// Like the relay service: the `close` message, then the close code
     async fn close(&mut self, reason: RelayCloseReason) {
-        self.send(DownMessageBody::Close(CloseReasonContent { reason }))
-            .await;
-        let frame = CloseFrame {
-            code: self.definitions.close_code(reason).into(),
-            reason: "".into(),
-        };
-        // The client can close the connection first
-        let _ = self.socket.close(Some(frame)).await;
+        common::close(&mut self.socket, &self.definitions, reason).await;
     }
 
     /// Answers the `hello` and the `announce` like the relay service, and
     /// gives the `hello`
-    async fn welcome(&mut self) -> HelloContent {
+    async fn welcome(&mut self) -> ReceivedMessage {
         let hello = self.receive().await;
-        let UpMessageBody::Hello(hello_content) = hello.body else {
-            panic!("expected hello, got {:?}", hello.body.message_type());
-        };
-        self.send(DownMessageBody::Welcome(WelcomeContent {})).await;
+        assert_eq!(hello.message_type, "hello");
+        self.send(common::welcome()).await;
 
         let announcement = self.receive().await;
-        assert!(matches!(announcement.body, UpMessageBody::Announce(_)));
+        assert_eq!(announcement.message_type, "announce");
         self.acknowledge(&announcement, None).await;
-        hello_content
+        hello
     }
 }
 
@@ -286,10 +246,7 @@ impl TestChannel {
             timings,
             permitted_entries: Arc::new(PermitAllEntries),
         };
-        let token_source = FakeTokenSource {
-            relay_url: relay.relay_url.clone(),
-            token_count: Arc::new(AtomicU32::new(0)),
-        };
+        let token_source = FakeTokenSource::new(relay.relay_url.clone());
         let (client, events) =
             ChannelClient::spawn(configuration, token_source).expect("a tokio runtime");
 
@@ -340,24 +297,19 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     let hello = connection.receive().await;
     // The desktop companion gets the own entry keys from the relay service
     assert_eq!(hello.protocol_version, 2);
-    assert_eq!(
-        hello.body,
-        UpMessageBody::Hello(HelloContent {
+    hello.assert_content(
+        "hello",
+        HelloContent {
             token: ConnectionToken::parse("token-1").expect("a valid token"),
             runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
             runtime_kind: RuntimeKind::DesktopCompanion,
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
-        })
+        },
     );
 
-    connection
-        .send(DownMessageBody::Welcome(WelcomeContent {}))
-        .await;
+    connection.send(common::welcome()).await;
     let announcement = connection.receive().await;
-    assert_eq!(
-        announcement.body,
-        UpMessageBody::Announce(create_announcement(&channel.definitions))
-    );
+    announcement.assert_content("announce", create_announcement(&channel.definitions));
     connection.acknowledge(&announcement, None).await;
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
@@ -411,9 +363,7 @@ async fn a_refusal_with_update_necessary_ends_the_channel_and_removes_its_entrie
     let mut connection = relay.next_connection().await;
     connection.receive().await;
     connection
-        .send(DownMessageBody::Refusal(CloseReasonContent {
-            reason: RelayCloseReason::UpdateNecessary,
-        }))
+        .send(common::refusal(RelayCloseReason::UpdateNecessary))
         .await;
 
     let state = channel
@@ -452,7 +402,7 @@ async fn connects_again_after_a_restart_of_the_relay_service() {
 
     let mut second_connection = relay.next_connection().await;
     let hello = second_connection.welcome().await;
-    assert_eq!(hello.token.as_str(), "token-2");
+    assert_eq!(hello.content["token"], "token-2");
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
         .await;
@@ -504,20 +454,15 @@ async fn renews_the_token_over_the_open_connection() {
     let mut connection = channel.connect(&mut relay).await;
     for expected_token in ["token-2", "token-3"] {
         let renewal = connection.receive().await;
-        let UpMessageBody::TokenRenewal(content) = &renewal.body else {
-            panic!(
-                "expected token_renewal, got {:?}",
-                renewal.body.message_type()
-            );
-        };
-        assert_eq!(content.token.as_str(), expected_token);
+        assert_eq!(renewal.message_type, "token_renewal");
+        assert_eq!(renewal.content["token"], expected_token);
         connection.acknowledge(&renewal, None).await;
     }
 
     // The accepted renewals moved the expiry of the token
     assert_eq!(channel.state.borrow().status, ChannelStatus::Connected);
     let renewal = connection.receive().await;
-    assert!(matches!(renewal.body, UpMessageBody::TokenRenewal(_)));
+    assert_eq!(renewal.message_type, "token_renewal");
 }
 
 /// The data lane of the relay service holds 8 messages, thus the client sends
@@ -548,39 +493,39 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
     let other_keys_request =
         tokio::spawn(async move { client.request_feed_entry_keys(other_query).await });
     connection.assert_no_message(SETTLE_TIME).await;
-    assert_eq!(
-        first_request.body,
-        UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+    first_request.assert_content(
+        "feed_entry_keys_request",
+        FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
             start: Some(start.clone()),
             end: Some(end.clone()),
             page_cursor: None,
-        })
+        },
     );
     connection
-        .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
-            message_id: first_request.id.clone(),
-            keys: vec![create_key('a'), create_key('b')],
-            next_page_cursor: Some(create_key('b')),
-        }))
+        .send(common::feed_entry_keys(
+            &first_request,
+            &[create_key('a'), create_key('b')],
+            Some(&create_key('b')),
+        ))
         .await;
 
     let second_request = connection.receive().await;
-    assert_eq!(
-        second_request.body,
-        UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+    second_request.assert_content(
+        "feed_entry_keys_request",
+        FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
             start: Some(start),
             end: Some(end),
             page_cursor: Some(create_key('b')),
-        })
+        },
     );
     connection
-        .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
-            message_id: second_request.id.clone(),
-            keys: vec![create_key('c')],
-            next_page_cursor: None,
-        }))
+        .send(common::feed_entry_keys(
+            &second_request,
+            &[create_key('c')],
+            None,
+        ))
         .await;
 
     let keys = timeout(WAIT_TIMEOUT, keys_request)
@@ -593,21 +538,21 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
     );
 
     let other_request = connection.receive().await;
-    assert_eq!(
-        other_request.body,
-        UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+    other_request.assert_content(
+        "feed_entry_keys_request",
+        FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
             start: None,
             end: None,
             page_cursor: None,
-        })
+        },
     );
     connection
-        .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
-            message_id: other_request.id.clone(),
-            keys: vec![create_key('d')],
-            next_page_cursor: None,
-        }))
+        .send(common::feed_entry_keys(
+            &other_request,
+            &[create_key('d')],
+            None,
+        ))
         .await;
     let other_keys = timeout(WAIT_TIMEOUT, other_keys_request)
         .await
@@ -639,11 +584,11 @@ async fn each_page_of_the_own_entry_keys_has_its_own_time_limit() {
         let request = connection.receive().await;
         tokio::time::sleep(KEY_PAGE_TIMEOUT * 3 / 4).await;
         connection
-            .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
-                message_id: request.id.clone(),
-                keys: vec![create_key(key)],
-                next_page_cursor: Some(create_key(key)),
-            }))
+            .send(common::feed_entry_keys(
+                &request,
+                &[create_key(key)],
+                Some(&create_key(key)),
+            ))
             .await;
     }
 

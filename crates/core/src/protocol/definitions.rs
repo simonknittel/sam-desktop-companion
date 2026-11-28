@@ -1,28 +1,21 @@
-//! The shared definitions of SAM in `shared/definitions/`: the protocol
-//! versions, the close codes, the rules to connect again, the catalog, the
-//! limits of the relay service, and the checks of the values of the header
-//! of a log file.
+//! The shared definitions of SAM in `shared/definitions/`: the close codes,
+//! the rules to connect again, the catalog and the limits of the relay
+//! service.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
 //! not use them. A test makes sure that the enums of this module agree with
 //! the copy of the definitions.
 
-use std::collections::{BTreeMap, BTreeSet};
-
 use serde::Deserialize;
 
-use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason, UpMessageType};
-use crate::log_file::{HeaderField, HeaderRuleError, LogFileHeaderRule, ValueCheck};
+use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason};
 
 const PROTOCOL_FILE: &str = "protocol.json";
 const CATALOG_FILE: &str = "catalog.json";
-const LOG_ENTRY_PATTERNS_FILE: &str = "log-entry-patterns.json";
 
 const PROTOCOL_JSON: &str = include_str!("../../../../shared/definitions/protocol.json");
 const CATALOG_JSON: &str = include_str!("../../../../shared/definitions/catalog.json");
-const LOG_ENTRY_PATTERNS_JSON: &str =
-    include_str!("../../../../shared/definitions/log-entry-patterns.json");
 
 #[derive(Debug, thiserror::Error)]
 pub enum DefinitionsError {
@@ -36,17 +29,12 @@ pub enum DefinitionsError {
         name: &'static str,
         value: &'static str,
     },
-    #[error(transparent)]
-    LogFileHeader(#[from] HeaderRuleError),
 }
 
 #[derive(Deserialize)]
 struct ProtocolFile {
-    protocol_version: u32,
-    minimum_protocol_version: u32,
     close_reasons: Vec<CloseReasonEntry>,
     reconnect_after_close_without_reason: bool,
-    up_message_protocol_versions: BTreeMap<String, u32>,
 }
 
 #[derive(Deserialize)]
@@ -78,17 +66,6 @@ struct CapabilityEntry {
 struct ConnectorEntry {
     id: String,
     version: u32,
-}
-
-#[derive(Deserialize)]
-struct LogEntryPatternsFile {
-    patterns: Vec<LogEntryPatternEntry>,
-}
-
-#[derive(Deserialize)]
-struct LogEntryPatternEntry {
-    #[serde(rename = "type")]
-    entry_type: String,
 }
 
 /// The values of `catalog.json` for one capability
@@ -134,20 +111,14 @@ pub struct RelayLimits {
 /// of this module has its definition, thus the getters cannot fail.
 #[derive(Clone, Debug)]
 pub struct SharedDefinitions {
-    protocol_version: u32,
-    minimum_protocol_version: u32,
     close_codes: [u16; RelayCloseReason::COUNT],
     reconnect_after_close: [bool; RelayCloseReason::COUNT],
     reconnect_after_close_without_reason: bool,
-    up_message_protocol_versions: [u32; UpMessageType::COUNT],
     capabilities: [CapabilityDefinition; CapabilityId::COUNT],
     connectors: [ConnectorDefinition; ConnectorId::COUNT],
     relay_limits: RelayLimits,
-    log_entry_types: BTreeSet<String>,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
-    game_environment_check: ValueCheck,
-    game_build_check: ValueCheck,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -194,9 +165,6 @@ impl SharedDefinitions {
     pub fn load() -> Result<Self, DefinitionsError> {
         let protocol: ProtocolFile = parse_file(PROTOCOL_FILE, PROTOCOL_JSON)?;
         let catalog: CatalogFile = parse_file(CATALOG_FILE, CATALOG_JSON)?;
-        let patterns: LogEntryPatternsFile =
-            parse_file(LOG_ENTRY_PATTERNS_FILE, LOG_ENTRY_PATTERNS_JSON)?;
-        let header_rule = LogFileHeaderRule::load()?;
 
         let close_codes = collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::COUNT }>(
             protocol
@@ -212,11 +180,6 @@ impl SharedDefinitions {
                     .iter()
                     .map(|entry| (entry.reason.clone(), entry.reconnect)),
                 "reconnect rule",
-            )?;
-        let up_message_protocol_versions =
-            collect_by_variant::<UpMessageType, _, { UpMessageType::COUNT }>(
-                protocol.up_message_protocol_versions,
-                "protocol version",
             )?;
         let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::COUNT }>(
             catalog.capabilities.into_iter().filter_map(|entry| {
@@ -250,38 +213,15 @@ impl SharedDefinitions {
         )?;
 
         Ok(Self {
-            protocol_version: protocol.protocol_version,
-            minimum_protocol_version: protocol.minimum_protocol_version,
             close_codes,
             reconnect_after_close,
             reconnect_after_close_without_reason: protocol.reconnect_after_close_without_reason,
-            up_message_protocol_versions,
             capabilities,
             connectors,
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
             desktop_companion_open_url: catalog.desktop_companion_open_url,
-            log_entry_types: patterns
-                .patterns
-                .into_iter()
-                .map(|pattern| pattern.entry_type)
-                .collect(),
-            game_environment_check: header_rule
-                .value_check(HeaderField::GameEnvironment)
-                .clone(),
-            game_build_check: header_rule.value_check(HeaderField::GameBuild).clone(),
         })
-    }
-
-    /// The newest protocol version that the relay service accepts
-    pub fn protocol_version(&self) -> u32 {
-        self.protocol_version
-    }
-
-    /// The relay service refuses a `hello` of an older version than the
-    /// minimum version with `update_necessary`
-    pub fn accepts_protocol_version(&self, protocol_version: u32) -> bool {
-        (self.minimum_protocol_version..=self.protocol_version).contains(&protocol_version)
     }
 
     /// The WebSocket close code of the reason (4000 to 4999)
@@ -307,11 +247,6 @@ impl SharedDefinitions {
         }
     }
 
-    /// The protocol version that added the message type
-    pub fn up_message_protocol_version(&self, message_type: UpMessageType) -> u32 {
-        self.up_message_protocol_versions[message_type.index()]
-    }
-
     pub fn capability(&self, id: CapabilityId) -> &CapabilityDefinition {
         &self.capabilities[id.index()]
     }
@@ -333,24 +268,5 @@ impl SharedDefinitions {
     /// only shows the window.
     pub fn desktop_companion_open_url(&self) -> &str {
         &self.desktop_companion_open_url
-    }
-
-    /// All types of the log entries, also the types of the old versions of
-    /// the patterns
-    pub fn log_entry_types(&self) -> impl Iterator<Item = &str> {
-        self.log_entry_types.iter().map(String::as_str)
-    }
-
-    /// The check of the header rule of the log files. The schema of the
-    /// log entries has the same check.
-    pub fn is_valid_header_value(&self, field: HeaderField, value: &str) -> bool {
-        match field {
-            HeaderField::GameEnvironment => self.game_environment_check.accepts(value),
-            HeaderField::GameBuild => self.game_build_check.accepts(value),
-        }
-    }
-
-    pub fn is_log_entry_type(&self, value: &str) -> bool {
-        self.log_entry_types.contains(value)
     }
 }
