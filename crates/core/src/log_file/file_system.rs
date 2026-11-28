@@ -135,7 +135,7 @@ fn read_backup(entry: &fs::DirEntry) -> io::Result<Option<FileSystemLogFile>> {
     to_log_file(path, metadata)
 }
 
-/// Adds `Game.log` and the `.log` files in `logbackups/` of a channel
+/// Adds `Game.log` and the `.log` files in `logbackups/` of an environment
 /// folder. A missing file or folder is no error, because the game makes them
 /// at its first start.
 fn add_environment_log_files(
@@ -189,8 +189,8 @@ pub fn list_environment_folders(installation_folder: &Path) -> io::Result<Vec<Pa
 }
 
 /// The installation folder for a folder that the owner selected: the
-/// selected folder or its nearest parent folder with at least one channel
-/// folder. Thus each folder in the installation folder gives the installation
+/// selected folder or its nearest parent folder with at least one
+/// environment folder. Thus each folder in the installation folder gives the installation
 /// folder, for example `StarCitizen\LIVE\logbackups`. The folder of the
 /// launcher (`Roberts Space Industries`) gives its folder `StarCitizen`.
 ///

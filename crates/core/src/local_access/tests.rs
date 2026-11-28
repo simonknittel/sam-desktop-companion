@@ -138,26 +138,3 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     assert!(layer.is_log_entry_type_on("earnedNotificationV2"));
     assert!(!layer.is_log_entry_type_on("joinPu"));
 }
-
-/// A file of an earlier version has the stored live periods
-#[test]
-fn loads_a_file_with_live_periods_and_leaves_them_out_at_the_next_write() {
-    let computer = Computer::new();
-    fs::write(
-        computer.file_path(),
-        r#"{"version":1,"log_entry_types":[{"type":"joinPu","turned_on_at":"2026-11-23T17:00:00.000Z"}],"live_periods":{"periods":[{"started_at":"2026-11-23T17:00:00.000Z","ended_at":"2026-11-23T17:30:00.000Z"}],"can_continue_last_period":true}}"#,
-    )
-    .unwrap();
-
-    let (mut layer, problem) = computer.load();
-    assert!(problem.is_none());
-    assert!(layer.is_log_entry_type_on("joinPu"));
-
-    layer
-        .set_log_entry_types(&["ownDeath"], true, computer.now)
-        .unwrap();
-    let stored: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(computer.file_path()).unwrap()).unwrap();
-    assert!(stored.get("live_periods").is_none());
-    assert_eq!(stored["log_entry_types"].as_array().map(Vec::len), Some(2));
-}

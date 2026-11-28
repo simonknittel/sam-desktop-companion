@@ -85,7 +85,6 @@ pub struct LoadedSettings {
     pub problem: Option<SettingsProblem>,
 }
 
-/// Ignores unknown fields, for example of a different version of the program
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredSettings {
     version: u32,

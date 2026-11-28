@@ -8,10 +8,7 @@ use std::path::Path;
 
 use chrono::{DateTime, SubsecRound, Utc};
 
-use super::storage::{
-    InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredFileContent, StoredState,
-    TurnedOnAtByType,
-};
+use super::storage::{InvalidCitizenIdError, LoadProblem, LocalAccessFile, TurnedOnAtByType};
 use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 
 /// What the relay told the program about the uploads
@@ -67,7 +64,7 @@ pub struct LocalAccessLayer {
     oldest_type_by_type: HashMap<String, String>,
     /// One rule for all versions of a type, under its oldest version
     rule_types: HashSet<String>,
-    state: StoredState,
+    turned_on_at_by_type: TurnedOnAtByType,
     /// None while the program does not read live
     reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
@@ -90,17 +87,17 @@ impl LocalAccessLayer {
             .collect();
         let rule_types = oldest_type_by_type.values().cloned().collect();
 
-        let (state, problem) = match file.load() {
-            Ok(Some(content)) => (to_state(content, &oldest_type_by_type), None),
-            Ok(None) => (StoredState::default(), None),
-            Err(problem) => (StoredState::default(), Some(problem)),
+        let (turned_on_at_by_type, problem) = match file.load() {
+            Ok(Some(stored_rules)) => (to_rules(stored_rules, &oldest_type_by_type), None),
+            Ok(None) => (TurnedOnAtByType::new(), None),
+            Err(problem) => (TurnedOnAtByType::new(), Some(problem)),
         };
 
         let layer = Self {
             file,
             oldest_type_by_type,
             rule_types,
-            state,
+            turned_on_at_by_type,
             reads_live_since: None,
             relay_state: RelayUploadState::Unknown,
         };
@@ -114,7 +111,7 @@ impl LocalAccessLayer {
     /// Each version of a type has the value of the rule of its oldest version
     pub fn is_log_entry_type_on(&self, entry_type: &str) -> bool {
         self.rule_type(entry_type)
-            .is_some_and(|rule_type| self.state.turned_on_at_by_type.contains_key(rule_type))
+            .is_some_and(|rule_type| self.turned_on_at_by_type.contains_key(rule_type))
     }
 
     /// Turns the types on or off. A type that turns on goes up automatically
@@ -127,7 +124,7 @@ impl LocalAccessLayer {
         is_on: bool,
         now: DateTime<Utc>,
     ) -> io::Result<()> {
-        let mut turned_on_at_by_type = self.state.turned_on_at_by_type.clone();
+        let mut turned_on_at_by_type = self.turned_on_at_by_type.clone();
         for entry_type in entry_types {
             let Some(rule_type) = self.rule_type(entry_type) else {
                 continue;
@@ -154,7 +151,7 @@ impl LocalAccessLayer {
         let on_count = self
             .rule_types
             .iter()
-            .filter(|rule_type| self.state.turned_on_at_by_type.contains_key(*rule_type))
+            .filter(|rule_type| self.turned_on_at_by_type.contains_key(*rule_type))
             .count();
 
         CapabilityRuleSummary {
@@ -221,7 +218,7 @@ impl LocalAccessLayer {
         };
         let Some(&turned_on_at) = self
             .rule_type(&entry.entry_type)
-            .and_then(|rule_type| self.state.turned_on_at_by_type.get(rule_type))
+            .and_then(|rule_type| self.turned_on_at_by_type.get(rule_type))
         else {
             return false;
         };
@@ -233,36 +230,33 @@ impl LocalAccessLayer {
         &mut self,
         turned_on_at_by_type: TurnedOnAtByType,
     ) -> io::Result<()> {
-        if turned_on_at_by_type == self.state.turned_on_at_by_type {
+        if turned_on_at_by_type == self.turned_on_at_by_type {
             return Ok(());
         }
-        self.state.turned_on_at_by_type = turned_on_at_by_type;
+        self.turned_on_at_by_type = turned_on_at_by_type;
 
         // After a failed write, all types are off and the file goes away.
         // When the removal also fails, the old file stays: the error of the
         // write tells the caller.
-        let Err(error) = self.file.save(&self.state) else {
+        let Err(error) = self.file.save(&self.turned_on_at_by_type) else {
             return Ok(());
         };
-        self.state.turned_on_at_by_type.clear();
+        self.turned_on_at_by_type.clear();
         let _ = self.file.remove();
         Err(error)
     }
 }
 
 /// A type that this version of the program does not know stays off
-fn to_state(
-    content: StoredFileContent,
+fn to_rules(
+    stored_rules: TurnedOnAtByType,
     oldest_type_by_type: &HashMap<String, String>,
-) -> StoredState {
-    let mut turned_on_at_by_type = TurnedOnAtByType::new();
-    for (entry_type, turned_on_at) in content.turned_on_at_by_type {
-        if let Some(rule_type) = oldest_type_by_type.get(&entry_type) {
-            turned_on_at_by_type.insert(rule_type.clone(), turned_on_at);
-        }
-    }
-
-    StoredState {
-        turned_on_at_by_type,
-    }
+) -> TurnedOnAtByType {
+    stored_rules
+        .into_iter()
+        .filter_map(|(entry_type, turned_on_at)| {
+            let rule_type = oldest_type_by_type.get(&entry_type)?;
+            Some((rule_type.clone(), turned_on_at))
+        })
+        .collect()
 }

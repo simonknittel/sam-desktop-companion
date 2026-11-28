@@ -31,11 +31,6 @@ const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 /// on. A type that is off has no item.
 pub(crate) type TurnedOnAtByType = BTreeMap<String, DateTime<Utc>>;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct StoredState {
-    pub turned_on_at_by_type: TurnedOnAtByType,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
     #[error("the file of the local access layer cannot be read")]
@@ -54,8 +49,6 @@ pub enum LoadProblem {
 )]
 pub struct InvalidCitizenIdError;
 
-/// Ignores unknown fields, for example `live_periods` of an earlier version
-/// of the program. The next write leaves them out.
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredFile {
     version: u32,
@@ -109,8 +102,9 @@ impl LocalAccessFile {
         })
     }
 
-    /// `None` when there is no file
-    pub fn load(&self) -> Result<Option<StoredFileContent>, LoadProblem> {
+    /// `None` when there is no file. The types are not checked against the
+    /// patterns yet.
+    pub fn load(&self) -> Result<Option<TurnedOnAtByType>, LoadProblem> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -129,8 +123,9 @@ impl LocalAccessFile {
         validate(stored).map(Some)
     }
 
-    pub fn save(&self, state: &StoredState) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&to_stored_file(state)).map_err(io::Error::other)?;
+    pub fn save(&self, turned_on_at_by_type: &TurnedOnAtByType) -> io::Result<()> {
+        let bytes =
+            serde_json::to_vec(&to_stored_file(turned_on_at_by_type)).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
     }
 
@@ -144,13 +139,7 @@ impl LocalAccessFile {
     }
 }
 
-/// The values of a valid file. The types are not checked against the
-/// patterns yet.
-pub(crate) struct StoredFileContent {
-    pub turned_on_at_by_type: Vec<(String, DateTime<Utc>)>,
-}
-
-fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
+fn validate(stored: StoredFile) -> Result<TurnedOnAtByType, LoadProblem> {
     if stored.version != STORAGE_VERSION {
         return Err(LoadProblem::InvalidValue("version"));
     }
@@ -158,7 +147,7 @@ fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
         return Err(LoadProblem::InvalidValue("log_entry_types"));
     }
 
-    let turned_on_at_by_type = stored
+    stored
         .log_entry_types
         .into_iter()
         .map(|rule| {
@@ -170,18 +159,13 @@ fn validate(stored: StoredFile) -> Result<StoredFileContent, LoadProblem> {
                 to_time(&rule.turned_on_at, "turned_on_at")?,
             ))
         })
-        .collect::<Result<_, _>>()?;
-
-    Ok(StoredFileContent {
-        turned_on_at_by_type,
-    })
+        .collect()
 }
 
-fn to_stored_file(state: &StoredState) -> StoredFile {
+fn to_stored_file(turned_on_at_by_type: &TurnedOnAtByType) -> StoredFile {
     StoredFile {
         version: STORAGE_VERSION,
-        log_entry_types: state
-            .turned_on_at_by_type
+        log_entry_types: turned_on_at_by_type
             .iter()
             .map(|(entry_type, &turned_on_at)| StoredTypeRule {
                 entry_type: entry_type.clone(),

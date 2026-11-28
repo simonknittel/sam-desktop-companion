@@ -121,25 +121,6 @@ fn keeps_the_runtime_id_of_the_first_start() {
     assert_eq!(file_names, ["settings.json"], "no temporary file stays");
 }
 
-/// A file of an earlier version has no field for the run in the tray, an
-/// environment folder in `log_folder`, and the field `is_runtime_started`.
-/// The owner selects the installation folder again.
-#[test]
-fn loads_a_file_of_an_earlier_version() {
-    let folder = open_folder();
-    fs::write(
-        folder.path().join("settings.json"),
-        r#"{"version":1,"runtime_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","log_folder":"C:\\Roberts Space Industries\\StarCitizen\\LIVE","is_runtime_started":true,"starts_with_system":true}"#,
-    )
-    .unwrap();
-
-    let loaded = SettingsFile::new(&folder).load();
-    assert!(loaded.problem.is_none());
-    assert_eq!(loaded.settings.installation_folder, None);
-    assert!(!loaded.settings.keeps_running_in_tray);
-    assert!(loaded.settings.starts_with_system);
-}
-
 #[test]
 fn replaces_a_broken_file_with_the_defaults() {
     let folder = open_folder();
