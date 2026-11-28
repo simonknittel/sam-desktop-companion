@@ -108,8 +108,8 @@ pub enum ChannelStatus {
     /// The client waits for the delay before the next attempt
     WaitingForReconnect,
     /// The client does not connect again, for example after
-    /// `update_necessary` (see `close_reason`). `connect()` starts a new
-    /// attempt.
+    /// `update_necessary` (see `close_reason`), and removed the entries of
+    /// the queue. `connect()` starts a new attempt.
     Ended,
 }
 

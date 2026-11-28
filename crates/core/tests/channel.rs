@@ -396,11 +396,18 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
 }
 
 #[tokio::test]
-async fn a_refusal_with_update_necessary_ends_the_channel_without_a_reconnect() {
+async fn a_refusal_with_update_necessary_ends_the_channel_and_removes_its_entries() {
     let mut relay = FakeRelay::start(load_definitions()).await;
     let mut channel = TestChannel::spawn(&relay, |_| {});
 
     channel.client.connect().await.expect("the channel runs");
+    // The entries wait for the `welcome`
+    let entries = create_log_entries(&channel.definitions, 3, 1);
+    channel
+        .client
+        .send_feed_entries(entries)
+        .await
+        .expect("the channel runs");
     let mut connection = relay.next_connection().await;
     connection.receive().await;
     connection
@@ -415,6 +422,12 @@ async fn a_refusal_with_update_necessary_ends_the_channel_without_a_reconnect() 
     assert_eq!(
         state.close_reason,
         Some(ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary))
+    );
+    // The entries never go up, thus the runtime can end an upload of older
+    // entries
+    assert_eq!(
+        channel.next_event().await,
+        ChannelEvent::EntriesDropped { entry_count: 3 }
     );
     relay.assert_no_connection(FIRST_RECONNECT_DELAY * 5).await;
 }

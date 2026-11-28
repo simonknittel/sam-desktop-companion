@@ -456,9 +456,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // Also the batches without an `ack`: `close_connection()` puts them
         // back into the waiting batches
         self.close_connection();
-        for batch in self.queue.take_waiting() {
-            self.report_dropped(batch.entries.len());
-        }
+        self.drop_queue();
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
         self.publish_state();
@@ -1097,6 +1095,15 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.key_request_at = None;
     }
 
+    /// After a stop or at the end of the channel: the entries never go up.
+    /// Call it after `close_connection()`, which puts the batches without an
+    /// `ack` back into the queue.
+    fn drop_queue(&mut self) {
+        for batch in self.queue.take_waiting() {
+            self.report_dropped(batch.entries.len());
+        }
+    }
+
     /// Ends the connection without a change of the status
     fn close_connection(&mut self) {
         self.connection = None;
@@ -1139,6 +1146,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.fail_key_requests(FeedEntryKeysError::TurnedOff);
             }
         } else {
+            self.drop_queue();
             self.state.status = ChannelStatus::Ended;
             self.state.close_reason = reason;
             self.fail_key_requests(FeedEntryKeysError::Ended);

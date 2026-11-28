@@ -162,7 +162,8 @@ pub enum OlderEntriesState {
     },
     /// `uploaded_count` is less than `entry_count` when entries did not go
     /// up, for example after a cancel, after a stop, after the owner turned
-    /// their type off, or after the switch of the organization
+    /// their type off, after the switch of the organization, or after the
+    /// end of the connection
     Done {
         request_id: OlderEntriesRequestId,
         entry_count: usize,
