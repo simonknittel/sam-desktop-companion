@@ -21,7 +21,6 @@ use companion_core::settings::{
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, PathPromptOptions, Task,
 };
-use tokio::task::JoinError;
 
 use crate::autostart;
 use crate::notification::{self, Notification};
@@ -368,7 +367,10 @@ impl Companion {
             }
         });
         let task = cx.spawn(async move |this, cx| {
-            let result = preparation.await;
+            // A panic of the preparation is a defect like a failed start
+            let result = preparation
+                .await
+                .unwrap_or(Err(PreparationError::NotStarted));
             let _ = this.update(cx, |companion, cx| {
                 companion.finish_runtime_preparation(result, cx);
             });
@@ -378,22 +380,22 @@ impl Companion {
 
     fn finish_runtime_preparation(
         &mut self,
-        result: Result<Result<(SignedInIdentity, RuntimeHandle), PreparationError>, JoinError>,
+        result: Result<(SignedInIdentity, RuntimeHandle), PreparationError>,
         cx: &mut Context<Self>,
     ) {
         let problem = match result {
-            Ok(Ok((identity, handle))) => {
+            Ok((identity, handle)) => {
                 self.use_runtime(identity.citizen_id, handle, cx);
                 cx.notify();
                 return;
             }
             // The state of the login tells it
-            Ok(Err(PreparationError::Identity(ConnectionTokenError::SessionEnded))) => {
+            Err(PreparationError::Identity(ConnectionTokenError::SessionEnded)) => {
                 self.runtime = RuntimeSlot::None;
                 cx.notify();
                 return;
             }
-            Ok(Err(PreparationError::NotStarted)) => {
+            Err(PreparationError::NotStarted) => {
                 self.runtime = RuntimeSlot::Failed {
                     problem: PreparationProblem::NotStarted,
                     _retry: None,
@@ -401,13 +403,12 @@ impl Companion {
                 cx.notify();
                 return;
             }
-            Ok(Err(PreparationError::Identity(ConnectionTokenError::AccessDenied))) => {
+            Err(PreparationError::Identity(ConnectionTokenError::AccessDenied)) => {
                 PreparationProblem::AccessDenied
             }
-            Ok(Err(PreparationError::Identity(
+            Err(PreparationError::Identity(
                 ConnectionTokenError::Temporary | ConnectionTokenError::NoRelay,
-            )))
-            | Err(_) => PreparationProblem::NotReachable,
+            )) => PreparationProblem::NotReachable,
         };
         tracing::info!(?problem, "the citizen of the sign-in is not known");
 
