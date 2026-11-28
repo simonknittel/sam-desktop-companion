@@ -20,7 +20,7 @@ mod window_request;
 
 use std::path::Path;
 
-use companion_core::login::LoginDefinitions;
+use companion_core::login::{Login, LoginDefinitions};
 use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
 use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
@@ -152,11 +152,17 @@ fn prepare(
         StartProblem::NotStarted
     })?;
     let tokio = TokioRuntime::start().map_err(|_| StartProblem::NotStarted)?;
+    // Before the window opens, because the window and the run in the
+    // background depend on the sign-in. A locked credential store can first
+    // ask the owner for a password.
+    let login = tokio
+        .handle()
+        .block_on(Login::open(address.clone(), login_definitions));
 
     Ok(PreparedProgram {
         start: ProgramStart {
             address,
-            login_definitions,
+            login,
             settings_folder,
             settings_file,
             settings: loaded.settings,
@@ -378,12 +384,12 @@ fn run_program(
 /// The start with the operating system opens no window, only after the
 /// onboarding. Else the window shows the missing step.
 fn run_in_background(cx: &mut App) {
-    let login_known =
-        companion::companion(cx).update(cx, |companion, _| companion.wait_for_login());
+    if !companion::companion(cx).read(cx).is_set_up() {
+        open_main_window(cx);
+        return;
+    }
     cx.spawn(async move |cx| {
-        let is_set_up = login_known.await.is_ok()
-            && cx.update(|cx| companion::companion(cx).read(cx).is_set_up());
-        if is_set_up && has_tray_host_after_start(cx).await {
+        if has_tray_host_after_start(cx).await {
             cx.update(notify_background_run);
         } else {
             cx.update(open_main_window);

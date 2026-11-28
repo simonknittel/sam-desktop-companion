@@ -256,11 +256,7 @@ impl MainWindow {
     }
 
     fn render_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let companion = self.companion.read(cx);
-        if !companion.is_login_ready() {
-            return components::secondary_text("Wird geladen …").into_any_element();
-        }
-        if !companion.is_set_up() {
+        if !self.companion.read(cx).is_set_up() {
             return self.render_onboarding(cx);
         }
 

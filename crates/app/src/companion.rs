@@ -9,7 +9,7 @@ use chrono::Utc;
 use companion_core::channel::{ChannelStatus, ConnectionTokenError};
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
-    LogOutError, Login, LoginDefinitions, LoginError, LoginState, LoginStatus, SignedInIdentity,
+    LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
 use companion_core::protocol::RuntimeVersion;
 use companion_core::runtime::{
@@ -33,7 +33,8 @@ const QUIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ProgramStart {
     pub address: SamAddress,
-    pub login_definitions: LoginDefinitions,
+    /// With the sign-in of the credential store
+    pub login: Login,
     pub settings_folder: SettingsFolder,
     pub settings_file: SettingsFile,
     pub settings: Settings,
@@ -121,7 +122,7 @@ pub struct Companion {
     settings: Settings,
     is_settings_save_failed: bool,
     runtime_version: RuntimeVersion,
-    login: Option<Login>,
+    login: Login,
     login_state: LoginState,
     login_attempt: Option<LoginAttempt>,
     login_error: Option<LoginError>,
@@ -133,8 +134,6 @@ pub struct Companion {
     is_quitting: bool,
     /// A notification of the first run in the background is on its way
     is_background_notification_pending: bool,
-    /// See `wait_for_login`
-    login_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
     /// See `remember_window_placement`
     is_window_placement_unsaved: bool,
     _login_task: Task<()>,
@@ -147,43 +146,28 @@ impl Global for GlobalCompanion {}
 
 impl Companion {
     pub fn new(start: ProgramStart, cx: &mut Context<Self>) -> Self {
-        let address = start.address.clone();
-        let opened_login = tokio_bridge::spawn(cx, Login::open(address, start.login_definitions));
+        let mut state = start.login.state();
+        let first_state = state.borrow_and_update().clone();
         let login_task = cx.spawn(async move |this, cx| {
-            let Ok(login) = opened_login.await else {
-                // The drop tells the waiting code that the sign-in stays
-                // unknown
-                let _ = this.update(cx, |companion, _| companion.login_waiters.clear());
-                return;
-            };
-            let mut state = login.state();
-            let is_stored = this
-                .update(cx, |companion, _| companion.login = Some(login))
-                .is_ok();
-            if !is_stored {
-                return;
-            }
-            loop {
+            while state.changed().await.is_ok() {
                 let current_state = state.borrow_and_update().clone();
-                let is_updated = this
-                    .update(cx, |companion, cx| {
-                        companion.handle_login_state(current_state, cx);
-                    })
-                    .is_ok();
-                if !is_updated || state.changed().await.is_err() {
+                let is_updated = this.update(cx, |companion, cx| {
+                    companion.handle_login_state(current_state, cx);
+                });
+                if is_updated.is_err() {
                     return;
                 }
             }
         });
 
-        let companion = Self {
+        let mut companion = Self {
             address: start.address,
             settings_folder: start.settings_folder,
             settings_file: start.settings_file,
             settings: start.settings,
             is_settings_save_failed: false,
             runtime_version: start.runtime_version,
-            login: None,
+            login: start.login,
             login_state: LoginState::default(),
             login_attempt: None,
             login_error: None,
@@ -194,10 +178,10 @@ impl Companion {
             folder_selection_problem: None,
             is_quitting: false,
             is_background_notification_pending: false,
-            login_waiters: Vec::new(),
             is_window_placement_unsaved: false,
             _login_task: login_task,
         };
+        companion.handle_login_state(first_state, cx);
         if companion.settings.starts_with_system {
             companion.write_autostart_entry_again(cx);
         }
@@ -212,11 +196,6 @@ impl Companion {
     /// do not write it into a log
     pub fn settings_folder_path(&self) -> &Path {
         self.settings_folder.path()
-    }
-
-    /// False while the program reads the sign-in from the credential store
-    pub fn is_login_ready(&self) -> bool {
-        self.login.is_some()
     }
 
     pub fn login_state(&self) -> &LoginState {
@@ -315,27 +294,9 @@ impl Companion {
         self.is_settings_save_failed = result.is_err();
     }
 
-    /// Ready when the program read the sign-in from the credential store,
-    /// thus `is_set_up` tells the state. An error: the sign-in stays
-    /// unknown.
-    pub fn wait_for_login(&mut self) -> tokio::sync::oneshot::Receiver<()> {
-        let (sender, receiver) = tokio::sync::oneshot::channel();
-        // The login task sets the first state right after the login, in the
-        // same turn of the executor
-        if self.is_login_ready() {
-            let _ = sender.send(());
-        } else {
-            self.login_waiters.push(sender);
-        }
-        receiver
-    }
-
     fn handle_login_state(&mut self, state: LoginState, cx: &mut Context<Self>) {
         let is_signed_in = state.status == LoginStatus::SignedIn;
         self.login_state = state;
-        for waiter in self.login_waiters.drain(..) {
-            let _ = waiter.send(());
-        }
 
         if is_signed_in {
             self.login_error = None;
@@ -359,10 +320,9 @@ impl Companion {
     }
 
     fn prepare_runtime(&mut self, cx: &mut Context<Self>) {
-        let Some(login) = &self.login else {
-            return;
-        };
-        let token_source = login.connection_token_source(self.settings.runtime_id.clone());
+        let token_source = self
+            .login
+            .connection_token_source(self.settings.runtime_id.clone());
         let settings_folder = self.settings_folder.path().to_path_buf();
         let runtime_id = self.settings.runtime_id.clone();
         let runtime_version = self.runtime_version.clone();
@@ -699,9 +659,7 @@ impl Companion {
     }
 
     pub fn log_in(&mut self, cx: &mut Context<Self>) {
-        let Some(login) = self.login.clone() else {
-            return;
-        };
+        let login = self.login.clone();
         self.login_error = None;
         self.log_out_error = None;
 
@@ -754,9 +712,7 @@ impl Companion {
     }
 
     pub fn log_out(&mut self, cx: &mut Context<Self>) {
-        let Some(login) = self.login.clone() else {
-            return;
-        };
+        let login = self.login.clone();
         self.is_logging_out = true;
         self.log_out_error = None;
         let log_out = tokio_bridge::spawn(cx, async move { login.log_out().await });
