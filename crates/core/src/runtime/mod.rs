@@ -8,7 +8,7 @@
 //! # Interface for the program
 //!
 //! - `RuntimeHandle::spawn` starts the runtime task on the current tokio
-//!   runtime. The runtime is stopped until `RuntimeCommand::Start`.
+//!   runtime.
 //! - `RuntimeHandle::snapshot` gives a `watch` receiver of
 //!   [`RuntimeSnapshot`], the state that the UI shows.
 //! - `RuntimeHandle::send` sends a [`RuntimeCommand`]. It does not block and
@@ -19,9 +19,8 @@
 //! The program keeps the installation folder in its own settings
 //! (`Settings::installation_folder`): it gives the folder in
 //! [`RuntimeConfiguration::installation_folder`], and sends
-//! `RuntimeCommand::SelectInstallationFolder` for a different folder. It
-//! sends `RuntimeCommand::Start` when it has a folder: the runtime of the
-//! program always runs after the setup.
+//! `RuntimeCommand::SelectInstallationFolder` for a different folder. The
+//! runtime reads as soon as it has a folder, until the quit.
 
 mod commands;
 mod entry_store;
@@ -111,8 +110,8 @@ pub struct RuntimeHandle {
 impl RuntimeHandle {
     /// Starts the runtime task and its channel task on the current tokio
     /// runtime. It loads the local access layer of the citizen, and checks
-    /// the installation folder of the configuration. The runtime is stopped
-    /// until `RuntimeCommand::Start`.
+    /// the installation folder of the configuration. It blocks the thread
+    /// for these reads.
     pub fn spawn<Source: ConnectionTokenSource>(
         configuration: RuntimeConfiguration,
         token_source: Source,

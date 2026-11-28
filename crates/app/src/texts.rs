@@ -109,7 +109,6 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
 
 pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
     match problem {
-        RuntimeProblem::NoInstallationFolder => "Wähle zuerst den Star-Citizen-Ordner aus.",
         RuntimeProblem::LocalAccessNotLoaded => {
             "Deine Einstellungen der Typen konnten nicht gelesen werden. Alle Typen sind aus. Die nächste Änderung speichert sie neu."
         }

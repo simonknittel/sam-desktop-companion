@@ -461,13 +461,11 @@ impl Companion {
     fn use_runtime(&mut self, citizen_id: String, handle: RuntimeHandle, cx: &mut Context<Self>) {
         let mut snapshots = handle.snapshot();
         let snapshot = snapshots.borrow_and_update().clone();
-        // The runtime always runs after the setup. The owner can select a
-        // folder while the runtime starts.
-        if let Some(folder) = &self.settings.installation_folder {
-            if snapshot.installation_folder.path() != Some(folder) {
-                let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
-            }
-            let _ = handle.send(RuntimeCommand::Start);
+        // The owner can select a folder while the runtime starts
+        if let Some(folder) = &self.settings.installation_folder
+            && snapshot.installation_folder.path() != Some(folder)
+        {
+            let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
         }
 
         let snapshot_task = cx.spawn(async move |this, cx| {
@@ -498,12 +496,11 @@ impl Companion {
         cx.notify();
     }
 
-    /// A stop, then the quit. The next sign-in starts the runtime again.
+    /// The quit. The next sign-in starts the runtime again.
     fn end_runtime(&mut self, cx: &mut Context<Self>) {
         let previous = std::mem::replace(&mut self.runtime, RuntimeSlot::None);
         if let RuntimeSlot::Ready(runtime) = previous {
             let handle = runtime.handle;
-            let _ = handle.send(RuntimeCommand::Stop);
             tokio_bridge::spawn_detached(cx, async move { handle.quit().await });
             tracing::info!("the runtime ended");
         }
@@ -566,8 +563,6 @@ impl Companion {
     /// gets the folder at its start.
     fn use_installation_folder(&mut self, folder: PathBuf) {
         self.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
-        // A start without a folder kept the runtime stopped
-        self.send(RuntimeCommand::Start);
         self.settings.installation_folder = Some(folder);
         self.save_settings();
     }

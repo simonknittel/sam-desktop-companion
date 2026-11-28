@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -343,6 +343,18 @@ fn answer(record: &watch::Sender<RelayRecord>, message: UpMessage) -> Option<Dow
     }
 }
 
+/// Also makes the folder of the file
+fn append_line(path: &Path, line: &str) {
+    fs::create_dir_all(path.parent().expect("a folder")).expect("the folder of the file");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .expect("the log file opens");
+    file.write_all(format!("{line}\r\n").as_bytes())
+        .expect("the line is written");
+}
+
 /// The settings folder and the installation folder of the game on one
 /// computer
 struct TestComputer {
@@ -367,6 +379,23 @@ impl TestComputer {
 
     fn installation_folder(&self) -> PathBuf {
         self.root.join("StarCitizen")
+    }
+
+    /// A different installation, for example on a different drive
+    fn other_installation_folder(&self) -> PathBuf {
+        self.root.join("Other").join("StarCitizen")
+    }
+
+    /// The game writes a line to `Game.log` of `LIVE` of the other
+    /// installation
+    fn write_line_of_other_installation(&self, line: &str) {
+        append_line(
+            &self
+                .other_installation_folder()
+                .join("LIVE")
+                .join("Game.log"),
+            line,
+        );
     }
 
     fn environment_folder(&self, environment: &str) -> PathBuf {
@@ -394,17 +423,8 @@ impl TestComputer {
         self.write_line_of_environment("LIVE", line);
     }
 
-    /// Also makes the environment folder
     fn write_line_of_environment(&self, environment: &str, line: &str) {
-        let environment_folder = self.environment_folder(environment);
-        fs::create_dir_all(&environment_folder).expect("an environment folder");
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(environment_folder.join("Game.log"))
-            .expect("Game.log opens");
-        file.write_all(format!("{line}\r\n").as_bytes())
-            .expect("the line is written");
+        append_line(&self.environment_folder(environment).join("Game.log"), line);
     }
 
     /// A finished session in `logbackups/`, with the time of the last change
@@ -483,9 +503,8 @@ impl TestRuntime {
             .clone()
     }
 
-    /// Turns the types on, starts, and waits for the live read with the
-    /// `welcome`
-    async fn start(&mut self, entry_types: &[&str]) {
+    /// Turns the types on, and waits for the live read with the `welcome`
+    async fn wait_for_live_read(&mut self, entry_types: &[&str]) {
         if !entry_types.is_empty() {
             self.send(RuntimeCommand::SetLogEntryTypes {
                 entry_types: entry_types
@@ -495,10 +514,12 @@ impl TestRuntime {
                 is_on: true,
             });
         }
-        self.send(RuntimeCommand::Start);
         self.wait_for(|snapshot| {
             snapshot.status == RuntimeStatus::Reading
                 && snapshot.channel.status == ChannelStatus::Connected
+                && entry_types
+                    .iter()
+                    .all(|entry_type| is_type_on(snapshot, entry_type))
         })
         .await;
     }
@@ -509,7 +530,7 @@ async fn the_live_entries_of_a_type_that_is_off_never_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
+    runtime.wait_for_live_read(&["joinPu"]).await;
 
     computer.write_line(&join_line(Utc::now(), 1001));
     computer.write_line(&fine_line(Utc::now(), 501));
@@ -541,7 +562,7 @@ async fn the_live_entries_of_all_environment_folders_go_up() {
     let computer = TestComputer::new();
     computer.start_session("PTU");
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
+    runtime.wait_for_live_read(&["joinPu"]).await;
 
     computer.write_line(&join_line(Utc::now(), 1101));
     computer.write_line_of_environment("PTU", &join_line(Utc::now(), 1102));
@@ -583,7 +604,7 @@ async fn only_the_entries_from_the_start_of_the_reading_go_up() {
     let computer = TestComputer::new();
     computer.write_line(&join_line(Utc::now() - TimeDelta::minutes(1), 2001));
     let mut first_run = computer.spawn_runtime(&relay);
-    first_run.start(&["joinPu"]).await;
+    first_run.wait_for_live_read(&["joinPu"]).await;
 
     computer.write_line(&join_line(Utc::now(), 2002));
     relay.wait_for(|record| record.has("port[2002]")).await;
@@ -592,7 +613,7 @@ async fn only_the_entries_from_the_start_of_the_reading_go_up() {
     // The game writes while the program restarts, for example for an update
     computer.write_line(&join_line(Utc::now(), 2003));
     let mut second_run = computer.spawn_runtime(&relay);
-    second_run.start(&[]).await;
+    second_run.wait_for_live_read(&[]).await;
     computer.write_line(&join_line(Utc::now(), 2004));
     relay.wait_for(|record| record.has("port[2004]")).await;
     tokio::time::sleep(SETTLE_TIME).await;
@@ -612,7 +633,7 @@ async fn an_entry_during_a_short_disconnect_goes_up_after_the_reconnect() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
+    runtime.wait_for_live_read(&["joinPu"]).await;
 
     relay.change(|record| record.is_down = true);
     runtime
@@ -630,33 +651,28 @@ async fn an_entry_during_a_short_disconnect_goes_up_after_the_reconnect() {
 }
 
 #[tokio::test]
-async fn a_different_folder_reads_live_from_its_selection() {
+async fn a_different_folder_reads_live_from_its_selection_and_drops_the_waiting_entries() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
+    runtime.wait_for_live_read(&["joinPu"]).await;
 
-    // The game writes into a different installation before its selection
-    let other_installation = computer.root.join("Other").join("StarCitizen");
-    let other_live_log = other_installation.join("LIVE").join("Game.log");
-    fs::create_dir_all(other_live_log.parent().expect("an environment folder"))
-        .expect("an environment folder");
-    let write_other_line = |line: &str| {
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&other_live_log)
-            .expect("Game.log opens");
-        file.write_all(format!("{line}\r\n").as_bytes())
-            .expect("the line is written");
-    };
-    write_other_line(&format!(
+    // The relay service gets the line, but the change comes before its `ack`
+    relay.change(|record| record.is_holding_acks = true);
+    computer.write_line(&join_line(Utc::now(), 2201));
+    relay
+        .wait_for(|record| record.received_count("port[2201]") == 1)
+        .await;
+
+    // The game writes into the other installation before its selection
+    computer.write_line_of_other_installation(&format!(
         "<{}> Log started",
         to_iso_date(Utc::now() - TimeDelta::hours(1))
     ));
-    write_other_line(&join_line(Utc::now(), 2201));
+    computer.write_line_of_other_installation(&join_line(Utc::now(), 2202));
     tokio::time::sleep(Duration::from_millis(10)).await;
 
+    let other_installation = computer.other_installation_folder();
     runtime.send(RuntimeCommand::SelectInstallationFolder(
         other_installation.clone(),
     ));
@@ -667,11 +683,15 @@ async fn a_different_folder_reads_live_from_its_selection() {
                 && snapshot.channel.status == ChannelStatus::Connected
         })
         .await;
-    write_other_line(&join_line(Utc::now(), 2202));
-    relay.wait_for(|record| record.has("port[2202]")).await;
+    relay.change(|record| record.is_holding_acks = false);
+    computer.write_line_of_other_installation(&join_line(Utc::now(), 2203));
+    relay.wait_for(|record| record.has("port[2203]")).await;
     tokio::time::sleep(SETTLE_TIME).await;
 
-    assert_eq!(relay.record().received_count("port[2201]"), 0);
+    let record = relay.record();
+    assert_eq!(record.received_count("port[2201]"), 1);
+    assert!(!record.has("port[2201]"));
+    assert_eq!(record.received_count("port[2202]"), 0);
     runtime.handle.quit().await;
 }
 
@@ -680,7 +700,7 @@ async fn the_entries_of_the_time_of_a_switch_never_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
+    runtime.wait_for_live_read(&["joinPu"]).await;
 
     // The relay service gets the line, but the switch comes before its `ack`
     relay.change(|record| record.is_holding_acks = true);
@@ -717,39 +737,6 @@ async fn the_entries_of_the_time_of_a_switch_never_go_up() {
 }
 
 #[tokio::test]
-async fn the_entries_in_the_channel_at_a_stop_never_go_up_after_a_new_start() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["joinPu"]).await;
-
-    // The relay service gets the line, but the stop comes before its `ack`
-    relay.change(|record| record.is_holding_acks = true);
-    computer.write_line(&join_line(Utc::now(), 3101));
-    relay
-        .wait_for(|record| record.received_count("port[3101]") == 1)
-        .await;
-    runtime.send(RuntimeCommand::Stop);
-    runtime
-        .wait_for(|snapshot| {
-            snapshot.status == RuntimeStatus::Stopped
-                && snapshot.channel.status == ChannelStatus::Idle
-        })
-        .await;
-
-    relay.change(|record| record.is_holding_acks = false);
-    runtime.start(&[]).await;
-    computer.write_line(&join_line(Utc::now(), 3102));
-    relay.wait_for(|record| record.has("port[3102]")).await;
-    tokio::time::sleep(SETTLE_TIME).await;
-
-    let record = relay.record();
-    assert_eq!(record.received_count("port[3101]"), 1);
-    assert!(!record.has("port[3101]"));
-    runtime.handle.quit().await;
-}
-
-#[tokio::test]
 async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_confirmation() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
@@ -774,7 +761,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     });
 
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["fineNotification"]).await;
+    runtime.wait_for_live_read(&["fineNotification"]).await;
     runtime.send(RuntimeCommand::PrepareOlderEntries(EntryWindow {
         start: Some(Utc::now() - TimeDelta::days(11)),
         end: None,
@@ -858,7 +845,7 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
     std::os::unix::fs::symlink(&unreadable_backup, &unreadable_backup).expect("the link is made");
 
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.start(&["fineNotification"]).await;
+    runtime.wait_for_live_read(&["fineNotification"]).await;
     let snapshot = runtime
         .wait_for(|snapshot| {
             matches!(

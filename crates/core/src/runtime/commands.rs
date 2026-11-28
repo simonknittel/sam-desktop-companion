@@ -19,20 +19,11 @@ pub struct OlderEntriesRequestId(pub(crate) u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeCommand {
-    /// Reads the log files and connects to SAM. Without an installation
-    /// folder, the runtime stays stopped and shows
-    /// `RuntimeProblem::NoInstallationFolder`. The runtime reads live from
-    /// the time of the start: only the entries from this time go up
-    /// automatically.
-    Start,
-    /// Stops the reading, for example at a sign-out. The entries of the
-    /// stopped time stay on the computer (decision 27), and the entries that
-    /// wait for the connection are lost.
-    Stop,
     /// The installation folder (see `find_installation_folder`), for example
     /// `…\Roberts Space Industries\StarCitizen`. A different folder removes
-    /// the own entries of the previous folder. A running runtime starts again
-    /// with the new folder and reads live from that time.
+    /// the own entries of the previous folder, and the entries that wait for
+    /// the connection. The runtime then reads the new folder live from that
+    /// time.
     SelectInstallationFolder(PathBuf),
     /// Turns the types on or off. Each version of a type changes the rule of
     /// all versions. A type that turns on goes up automatically only with the
@@ -51,7 +42,8 @@ pub enum RuntimeCommand {
     /// Ends the request for older entries. During the upload, the entries
     /// that did not go to the channel yet stay on the computer.
     CancelOlderEntries,
-    /// See `RuntimeHandle::quit`
+    /// Stops the reading (see `RuntimeHandle::quit`). The entries that wait
+    /// for the connection are lost.
     Quit,
 }
 

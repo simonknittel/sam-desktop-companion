@@ -41,7 +41,8 @@ pub struct RuntimeSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
-    /// The runtime does not read the log files and does not connect to SAM
+    /// The runtime has no installation folder, or it quit. It does not read
+    /// the log files and does not connect to SAM.
     Stopped,
     /// The runtime runs, but its first read of the log files is not complete
     /// yet. The first read takes the files that can hold lines since the
@@ -53,8 +54,6 @@ pub enum RuntimeStatus {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeProblem {
-    /// A start without an installation folder. The runtime stays stopped.
-    NoInstallationFolder,
     /// The file of the local access layer was not readable or not valid at
     /// the start of the program. All types are off. The next change of the
     /// types replaces the file.
@@ -177,7 +176,8 @@ pub enum OlderEntriesState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderEntriesError {
-    /// The runtime does not read the log files
+    /// The runtime does not read the log files: it has no installation
+    /// folder
     NotRunning,
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)
@@ -191,7 +191,7 @@ pub enum OlderEntriesError {
     /// SAM did not tell which entries it has, for example without a
     /// connection
     RelayCheckFailed,
-    /// A stop or a different installation folder ended the request before
-    /// the confirmation
+    /// A different installation folder ended the request before the
+    /// confirmation
     Expired,
 }

@@ -483,6 +483,11 @@ struct RuntimeTask {
 
 impl RuntimeTask {
     async fn run(mut self, snapshot: watch::Sender<RuntimeSnapshot>) {
+        if self.folder_state.path().is_some() {
+            self.start().await;
+            self.publish_snapshot(&snapshot);
+        }
+
         loop {
             let event = tokio::select! {
                 command = self.commands.recv() => Event::Command(command),
@@ -510,7 +515,7 @@ impl RuntimeTask {
             Event::Command(Some(command)) => return self.handle_command(command).await,
             // All handles of the runtime are dropped
             Event::Command(None) => {
-                self.quit().await;
+                self.stop().await;
                 return ControlFlow::Break(());
             }
             Event::ChannelState(true) => {
@@ -528,8 +533,6 @@ impl RuntimeTask {
 
     async fn handle_command(&mut self, command: RuntimeCommand) -> ControlFlow<()> {
         match command {
-            RuntimeCommand::Start => self.start().await,
-            RuntimeCommand::Stop => self.stop().await,
             RuntimeCommand::SelectInstallationFolder(path) => {
                 self.select_installation_folder(path).await;
             }
@@ -542,7 +545,7 @@ impl RuntimeTask {
             }
             RuntimeCommand::CancelOlderEntries => self.cancel_older_entries(),
             RuntimeCommand::Quit => {
-                self.quit().await;
+                self.stop().await;
                 return ControlFlow::Break(());
             }
         }
@@ -622,16 +625,10 @@ impl RuntimeTask {
         self.current_channel_state().status != ChannelStatus::Ended
     }
 
+    /// Only with an installation folder
     async fn start(&mut self) {
         if self.is_running {
             return;
-        }
-        if self.folder_state.path().is_none() {
-            self.problem = Some(RuntimeProblem::NoInstallationFolder);
-            return;
-        }
-        if self.problem == Some(RuntimeProblem::NoInstallationFolder) {
-            self.problem = None;
         }
 
         self.is_running = true;
@@ -653,9 +650,10 @@ impl RuntimeTask {
         self.request_read();
     }
 
-    /// A stop or a quit. The entries that wait in the outbox or in the
-    /// channel are lost: nothing of the live upload is on the disk. The
-    /// events of the dropped entries of the channel settle the ledger.
+    /// At a different installation folder or at the quit. The entries that
+    /// wait in the outbox or in the channel are lost: nothing of the live
+    /// upload is on the disk. The events of the dropped entries of the
+    /// channel settle the ledger.
     async fn stop(&mut self) {
         if !self.is_running {
             return;
@@ -686,10 +684,6 @@ impl RuntimeTask {
         self.complete_older_entries_upload();
     }
 
-    async fn quit(&mut self) {
-        self.stop().await;
-    }
-
     async fn select_installation_folder(&mut self, path: PathBuf) {
         if self.folder_state.path() == Some(&path) {
             let state = check_folder_state_in_background(path).await;
@@ -697,28 +691,18 @@ impl RuntimeTask {
             return;
         }
 
-        let was_running = self.is_running;
-        // The start with the new folder reads live from its time
+        // The start with the new folder reads live from its time. The stop
+        // also stops a read in flight and a request for older entries.
         self.stop().await;
 
         // The result of a read in flight is for the previous folder
-        if let Some(read) = &self.read {
-            read.stop.store(true, Ordering::Relaxed);
-        }
         self.folder_generation += 1;
         self.reader = Arc::new(Mutex::new(LogFileReader::new(Arc::clone(&self.rules))));
-        self.expire_older_entries_request();
         self.store.clear();
         self.newest_log_line_at = None;
         self.oldest_session_start = None;
         self.folder_state = check_folder_state_in_background(path).await;
-        if self.problem == Some(RuntimeProblem::NoInstallationFolder) {
-            self.problem = None;
-        }
-
-        if was_running {
-            self.start().await;
-        }
+        self.start().await;
     }
 
     /// The connector is in the announcement only while it can read its

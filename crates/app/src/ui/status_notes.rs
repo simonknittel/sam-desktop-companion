@@ -3,7 +3,6 @@
 //! close or a refusal of the relay, a problem of the runtime, and settings
 //! that were not saved
 
-use companion_core::runtime::RuntimeProblem;
 use gpui_kit::{AnyElement, App, IntoElement as _};
 
 use super::MainWindow;
@@ -27,11 +26,7 @@ impl MainWindow {
                 let (tone, text) = close_reason_note(reason);
                 notes.push(note(tone, text, cx).into_any_element());
             }
-            // The onboarding asks for a missing folder
-            if let Some(problem) = snapshot
-                .problem
-                .filter(|problem| *problem != RuntimeProblem::NoInstallationFolder)
-            {
+            if let Some(problem) = snapshot.problem {
                 notes.push(
                     note(NoteTone::Error, runtime_problem_text(problem), cx).into_any_element(),
                 );
