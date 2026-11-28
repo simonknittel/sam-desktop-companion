@@ -46,6 +46,9 @@ pub const WINDOW_MIN_HEIGHT: f32 = 360.;
 /// ends at the bottom of the visible part, for example after a change to a
 /// smaller display.
 pub fn restored_window_bounds(placement: WindowPlacement, cx: &App) -> Option<WindowBounds> {
+    if !is_real_placement(placement) {
+        return None;
+    }
     let origin = point(px(placement.x as f32), px(placement.y as f32));
     let title_bar_center = point(
         origin.x + px(WINDOW_WIDTH / 2.),
@@ -66,14 +69,23 @@ pub fn restored_window_bounds(placement: WindowPlacement, cx: &App) -> Option<Wi
     }))
 }
 
-/// In logical pixels, like the bounds of GPUI
-fn window_placement(window: &Window) -> WindowPlacement {
+/// In logical pixels, like the bounds of GPUI. None for bounds that the
+/// window never really has, see [`is_real_placement`].
+fn window_placement(window: &Window) -> Option<WindowPlacement> {
     let bounds = window.window_bounds().get_bounds();
-    WindowPlacement {
+    let placement = WindowPlacement {
         x: f32::from(bounds.origin.x).round() as i32,
         y: f32::from(bounds.origin.y).round() as i32,
         height: f32::from(bounds.size.height).round() as u32,
-    }
+    };
+    is_real_placement(placement).then_some(placement)
+}
+
+/// The window is never lower than its minimum height. On Windows, GPUI gives
+/// lower bounds while the window is not placed yet (the first bounds event:
+/// only the offset of the border, with the height 0) and while it closes.
+fn is_real_placement(placement: WindowPlacement) -> bool {
+    placement.height as f32 >= WINDOW_MIN_HEIGHT
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +162,9 @@ impl MainWindow {
         let mut subscriptions = vec![
             cx.observe(&companion, |_, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |view, window, cx| {
-                let placement = window_placement(window);
+                let Some(placement) = window_placement(window) else {
+                    return;
+                };
                 view.companion.update(cx, |companion, _| {
                     companion.remember_window_placement(placement);
                 });
@@ -278,5 +292,20 @@ impl Render for MainWindow {
                     .overflow_y_scrollbar()
                     .child(div().p_4().child(content)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_placement_with_the_minimum_height_is_real() {
+        let placement = |height| WindowPlacement { x: 8, y: 4, height };
+        // The first bounds event on Windows, before the window is placed
+        assert!(!is_real_placement(placement(0)));
+        assert!(!is_real_placement(placement(WINDOW_MIN_HEIGHT as u32 - 1)));
+        assert!(is_real_placement(placement(WINDOW_MIN_HEIGHT as u32)));
+        assert!(is_real_placement(placement(WINDOW_HEIGHT as u32)));
     }
 }
