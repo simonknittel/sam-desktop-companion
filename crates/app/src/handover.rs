@@ -223,11 +223,11 @@ mod platform {
         ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions,
     };
 
+    use windows::Win32::Foundation::ERROR_PIPE_BUSY;
+
     use super::endpoint_name;
 
-    /// `ERROR_PIPE_BUSY` of Win32: each instance of the pipe has a client
-    const ERROR_PIPE_BUSY: i32 = 231;
-
+    /// After `ERROR_PIPE_BUSY`: each instance of the pipe has a client
     const BUSY_RETRY_DELAY: Duration = Duration::from_millis(50);
 
     fn pipe_name(settings_folder: &Path) -> String {
@@ -267,7 +267,7 @@ mod platform {
         let name = pipe_name(settings_folder);
         loop {
             match ClientOptions::new().open(&name) {
-                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+                Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY.0 as i32) => {
                     tokio::time::sleep(BUSY_RETRY_DELAY).await;
                 }
                 result => return result,

@@ -303,6 +303,8 @@ fn register_actions(cx: &mut App) {
 fn start_handover(settings_folder: &Path, cx: &mut App) {
     let (requests, mut received) = tokio::sync::mpsc::unbounded_channel();
     let listening = {
+        // The socket and the named pipe of tokio need the runtime of tokio
+        // when they are made
         let _runtime_context = tokio_bridge::handle(cx).enter();
         handover::listen(settings_folder, requests)
     };
