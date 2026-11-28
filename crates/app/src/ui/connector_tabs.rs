@@ -46,7 +46,7 @@ fn guide_topics() -> Vec<AnyElement> {
         ),
         guide_topic(
             "Ältere Einträge",
-            "Automatisch hochgeladen werden nur neue Einträge, solange die Runtime läuft. Was du ohne laufende Runtime erlebst, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
+            "Automatisch hochgeladen werden nur neue Einträge, solange der SAM Desktop Companion läuft. Was du erlebst, während er nicht läuft, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
         ),
     ]
 }

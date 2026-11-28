@@ -16,13 +16,12 @@
 //! - `RuntimeHandle::quit` ends the reading with `ReadingEnd::Quit` and
 //!   waits until the runtime wrote its last values.
 //!
-//! The program keeps the installation folder and the running state in its
-//! own settings (`Settings::installation_folder` and
-//! `Settings::is_runtime_started`): it gives the folder in
-//! [`RuntimeConfiguration::installation_folder`], sends
-//! `RuntimeCommand::SelectInstallationFolder` for a different folder, and
-//! sends `RuntimeCommand::Start` after the spawn when the owner started the
-//! runtime and did not stop it.
+//! The program keeps the installation folder in its own settings
+//! (`Settings::installation_folder`): it gives the folder in
+//! [`RuntimeConfiguration::installation_folder`], and sends
+//! `RuntimeCommand::SelectInstallationFolder` for a different folder. It
+//! sends `RuntimeCommand::Start` when it has a folder: the runtime of the
+//! program always runs after the setup.
 
 mod commands;
 mod entry_store;

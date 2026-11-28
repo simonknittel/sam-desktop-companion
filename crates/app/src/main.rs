@@ -32,7 +32,7 @@ use gpui_kit::{
 use crate::arguments::Arguments;
 use crate::companion::{Companion, GlobalCompanion, ProgramStart};
 use crate::tokio_bridge::TokioRuntime;
-use crate::tray::{OpenMainWindow, QuitProgram, ToggleRuntime};
+use crate::tray::{OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
 use crate::url_scheme::OpenUrl;
 
@@ -247,9 +247,6 @@ fn quit_program(cx: &mut App) {
 
 fn register_actions(cx: &mut App) {
     cx.on_action(|_: &OpenMainWindow, cx| open_main_window(cx));
-    cx.on_action(|_: &ToggleRuntime, cx| {
-        companion::companion(cx).update(cx, |companion, cx| companion.toggle_runtime(cx));
-    });
     cx.on_action(|_: &QuitProgram, cx| quit_program(cx));
 }
 

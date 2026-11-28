@@ -18,7 +18,7 @@ pub enum RuntimeCommand {
     /// after a quit continues the live period of the quit (see
     /// `ReadingEnd::Quit`).
     Start,
-    /// The owner stops the reading, or signs out (`ReadingEnd::Stop`). The
+    /// Stops the reading, for example at a sign-out (`ReadingEnd::Stop`). The
     /// live period ends without a continuation: the entries of the stopped
     /// time stay on the computer (decision 27).
     Stop,

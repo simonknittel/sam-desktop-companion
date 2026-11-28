@@ -12,8 +12,7 @@ workspace = true
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
 companion-core = { path = "../core" }
 gpui-kit = "=0.10.0"
-# "menu-state" gives the disabled entries of the menu
-gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-kit", "menu-state"] }
+gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-kit"] }
 # Only for the feature: the assets of GPUI Kit get a fixed timestamp, not the
 # creation time of their files in CARGO_HOME. Thus the program file is
 # reproducible (docs/reproducible-builds.md).

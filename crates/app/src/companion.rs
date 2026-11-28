@@ -254,13 +254,6 @@ impl Companion {
         self.settings.installation_folder.as_deref()
     }
 
-    /// A start needs an installation folder, like the button of the sharing
-    /// popover
-    pub fn can_start(&self) -> bool {
-        self.snapshot()
-            .is_some_and(|snapshot| snapshot.installation_folder.path().is_some())
-    }
-
     fn save_settings(&mut self) {
         let result = self.settings_file.save(&self.settings);
         if let Err(error) = &result {
@@ -397,13 +390,12 @@ impl Companion {
     fn use_runtime(&mut self, citizen_id: String, handle: RuntimeHandle, cx: &mut Context<Self>) {
         let mut snapshots = handle.snapshot();
         let snapshot = snapshots.borrow_and_update().clone();
-        // The owner can select a folder while the runtime starts
-        if let Some(folder) = &self.settings.installation_folder
-            && snapshot.installation_folder.path() != Some(folder)
-        {
-            let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
-        }
-        if self.settings.is_runtime_started {
+        // The runtime always runs after the setup. The owner can select a
+        // folder while the runtime starts.
+        if let Some(folder) = &self.settings.installation_folder {
+            if snapshot.installation_folder.path() != Some(folder) {
+                let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
+            }
             let _ = handle.send(RuntimeCommand::Start);
         }
 
@@ -452,37 +444,6 @@ impl Companion {
         if let RuntimeSlot::Ready(runtime) = &self.runtime {
             // The task ends only after a quit
             let _ = runtime.handle.send(command);
-        }
-    }
-
-    pub fn start_runtime(&mut self, cx: &mut Context<Self>) {
-        if !self.can_start() {
-            return;
-        }
-        self.send(RuntimeCommand::Start);
-        self.settings.is_runtime_started = true;
-        self.save_settings();
-        cx.notify();
-    }
-
-    pub fn stop_runtime(&mut self, cx: &mut Context<Self>) {
-        self.send(RuntimeCommand::Stop);
-        self.settings.is_runtime_started = false;
-        self.save_settings();
-        cx.notify();
-    }
-
-    pub fn is_runtime_running(&self) -> bool {
-        self.snapshot().is_some_and(|snapshot| {
-            snapshot.status != companion_core::runtime::RuntimeStatus::Stopped
-        })
-    }
-
-    pub fn toggle_runtime(&mut self, cx: &mut Context<Self>) {
-        if self.is_runtime_running() {
-            self.stop_runtime(cx);
-        } else {
-            self.start_runtime(cx);
         }
     }
 
@@ -537,9 +498,7 @@ impl Companion {
     fn use_installation_folder(&mut self, folder: PathBuf) {
         self.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
         // A start without a folder kept the runtime stopped
-        if self.settings.is_runtime_started {
-            self.send(RuntimeCommand::Start);
-        }
+        self.send(RuntimeCommand::Start);
         self.settings.installation_folder = Some(folder);
         self.save_settings();
     }

@@ -26,9 +26,6 @@ pub struct Settings {
     /// The installation folder of Star Citizen, for example
     /// `…\Roberts Space Industries\StarCitizen`
     pub installation_folder: Option<PathBuf>,
-    /// The owner started the runtime and did not stop it. The next start of
-    /// the program starts the runtime again.
-    pub is_runtime_started: bool,
     /// The program has an entry in the autostart of the user
     pub starts_with_system: bool,
     /// Closing the window keeps the program running in the tray. Off:
@@ -37,13 +34,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// A new runtime id, no installation folder, the runtime and the
-    /// autostart off, and the run in the tray on
+    /// A new runtime id, no installation folder, the autostart off, and the
+    /// run in the tray on
     fn new() -> Self {
         Self {
             runtime_id: RuntimeId::generate(),
             installation_folder: None,
-            is_runtime_started: false,
             starts_with_system: false,
             keeps_running_in_tray: true,
         }
@@ -79,8 +75,6 @@ struct StoredSettings {
     runtime_id: String,
     #[serde(default)]
     installation_folder: Option<PathBuf>,
-    #[serde(default)]
-    is_runtime_started: bool,
     #[serde(default)]
     starts_with_system: bool,
     /// On by default, also in a file of an earlier version without the field
@@ -131,7 +125,6 @@ impl SettingsFile {
             version: SETTINGS_VERSION,
             runtime_id: settings.runtime_id.as_str().to_owned(),
             installation_folder: settings.installation_folder.clone(),
-            is_runtime_started: settings.is_runtime_started,
             starts_with_system: settings.starts_with_system,
             keeps_running_in_tray: settings.keeps_running_in_tray,
         };
@@ -165,7 +158,6 @@ impl SettingsFile {
         Ok(Some(Settings {
             runtime_id,
             installation_folder: stored.installation_folder,
-            is_runtime_started: stored.is_runtime_started,
             starts_with_system: stored.starts_with_system,
             keeps_running_in_tray: stored.keeps_running_in_tray,
         }))

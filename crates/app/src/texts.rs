@@ -31,7 +31,7 @@ pub const ACCESS_DENIED_TEXT: &str = "Das Relay hat die Verbindung abgelehnt. En
 pub const SESSION_ENDED_TEXT: &str = "Deine Anmeldung bei SAM ist abgelaufen. Melde dich neu an.";
 
 pub const NOT_RUNNING_TEXT: &str =
-    "Die Runtime läuft gerade nicht. Starte sie, um ältere Einträge hochzuladen.";
+    "Die Runtime liest gerade keine Log-Dateien. Versuche es gleich erneut.";
 
 pub const SETTINGS_NOT_SAVED_TEXT: &str =
     "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.";
