@@ -226,24 +226,23 @@ fn format_local_time(time: DateTime<Utc>) -> String {
     time.with_timezone(&Local).format("%H:%M").to_string()
 }
 
-/// The tooltip of the tray icon. Without a runtime, the login tells the
-/// state.
-pub fn tray_tooltip(snapshot: Option<&RuntimeSnapshot>, is_signed_in: bool) -> String {
-    let state = match snapshot {
-        _ if !is_signed_in => "Nicht angemeldet",
-        None => "Wird vorbereitet …",
-        Some(snapshot) => match snapshot.status {
-            RuntimeStatus::Reading if snapshot.channel.status == ChannelStatus::Connected => {
-                "Läuft und ist verbunden"
+/// The tooltip of the tray icon: the state of the runtime. Without a runtime,
+/// for example before the sign-in, only the program name.
+pub fn tray_tooltip(snapshot: Option<&RuntimeSnapshot>) -> String {
+    let Some(snapshot) = snapshot else {
+        return PROGRAM_NAME.to_owned();
+    };
+    let state = match snapshot.status {
+        RuntimeStatus::Reading if snapshot.channel.status == ChannelStatus::Connected => {
+            "Läuft und ist verbunden"
+        }
+        RuntimeStatus::Reading | RuntimeStatus::Starting => {
+            match shown_close_reason(&snapshot.channel) {
+                Some(_) => "Läuft, aber lädt nichts hoch",
+                None => "Läuft, wird verbunden …",
             }
-            RuntimeStatus::Reading | RuntimeStatus::Starting => {
-                match shown_close_reason(&snapshot.channel) {
-                    Some(_) => "Läuft, aber lädt nichts hoch",
-                    None => "Läuft, wird verbunden …",
-                }
-            }
-            RuntimeStatus::Stopped => "Gestoppt",
-        },
+        }
+        RuntimeStatus::Stopped => "Gestoppt",
     };
     format!("{PROGRAM_NAME}: {state}")
 }

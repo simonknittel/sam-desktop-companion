@@ -39,7 +39,7 @@ impl TrayState {
         let companion = companion::companion(cx).read(cx);
         let is_running = companion.is_runtime_running();
         Self {
-            tooltip: tray_tooltip(companion.snapshot(), companion.is_signed_in()),
+            tooltip: tray_tooltip(companion.snapshot()),
             is_running,
             can_toggle: is_running || companion.can_start(),
         }
