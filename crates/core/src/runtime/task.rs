@@ -253,26 +253,33 @@ async fn check_folder_state_in_background(path: PathBuf) -> InstallationFolderSt
         .unwrap_or(InstallationFolderState::NotReadable { path })
 }
 
-/// The connector can read its interface only when its folder is readable
+/// The connector can read its interface only when the installation folder is
+/// readable and has an environment folder (see "Announcement" of the concept)
+fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
+    matches!(
+        folder_state,
+        InstallationFolderState::Readable { environment_folders, .. }
+            if !environment_folders.is_empty()
+    )
+}
+
 fn create_announcement(
     source: &FeedEntriesSource,
     layer: &LocalAccessLayer,
     folder_state: &InstallationFolderState,
 ) -> AnnounceContent {
     let summary = layer.announcement_summary();
-    let connectors = match folder_state {
-        InstallationFolderState::NotReadable { .. } => Vec::new(),
-        InstallationFolderState::NotSelected | InstallationFolderState::Readable { .. } => {
-            vec![AnnouncedConnector {
-                id: source.connector_id,
-                version: source.connector_version,
-                capabilities: vec![AnnouncedCapability {
-                    id: source.capability_id,
-                    version: source.capability_version,
-                }],
-            }]
-        }
-    };
+    let mut connectors = Vec::new();
+    if can_read_interface(folder_state) {
+        connectors.push(AnnouncedConnector {
+            id: source.connector_id,
+            version: source.connector_version,
+            capabilities: vec![AnnouncedCapability {
+                id: source.capability_id,
+                version: source.capability_version,
+            }],
+        });
+    }
 
     AnnounceContent {
         connectors,
@@ -714,13 +721,10 @@ impl RuntimeTask {
         }
     }
 
-    /// The connector is in the announcement only while its folder is
-    /// readable
+    /// The connector is in the announcement only while it can read its
+    /// interface
     async fn set_folder_state(&mut self, state: InstallationFolderState) {
-        let is_not_readable = |state: &InstallationFolderState| {
-            matches!(state, InstallationFolderState::NotReadable { .. })
-        };
-        let is_change = is_not_readable(&self.folder_state) != is_not_readable(&state);
+        let is_change = can_read_interface(&self.folder_state) != can_read_interface(&state);
         self.folder_state = state;
         if is_change && self.is_running {
             self.update_announcement().await;
