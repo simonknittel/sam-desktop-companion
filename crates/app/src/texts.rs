@@ -162,7 +162,7 @@ pub fn log_entry_type_count_text(categories: &[LogEntryTypeCategory]) -> String 
 }
 
 /// A count with the thousands separator of German
-pub fn format_count(count: u64) -> String {
+pub fn format_count(count: usize) -> String {
     let digits = count.to_string();
     let mut formatted = String::new();
     for (index, digit) in digits.chars().enumerate() {
@@ -174,7 +174,7 @@ pub fn format_count(count: u64) -> String {
     formatted
 }
 
-pub fn entry_count_text(count: u64) -> String {
+pub fn entry_count_text(count: usize) -> String {
     match count {
         1 => "1 Eintrag".to_owned(),
         _ => format!("{} Einträge", format_count(count)),

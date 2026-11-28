@@ -202,7 +202,7 @@ impl MainWindow {
                     let request_id = *request_id;
                     let entity = self.companion.clone();
                     elements.push(status_row(
-                        format!("Anzahl: {}", format_count(*entry_count as u64)),
+                        format!("Anzahl: {}", format_count(*entry_count)),
                         vec![
                             cancel_button(cx),
                             button(
@@ -237,8 +237,8 @@ impl MainWindow {
             } => vec![status_row(
                 format!(
                     "{} von {} hochgeladen …",
-                    format_count(*uploaded_count as u64),
-                    format_count(*entry_count as u64)
+                    format_count(*uploaded_count),
+                    format_count(*entry_count)
                 ),
                 vec![cancel_button(cx)],
             )],
@@ -251,14 +251,14 @@ impl MainWindow {
                     0 => (NoteTone::Error, "Es wurde nichts hochgeladen.".to_owned()),
                     uploaded if uploaded == entry_count => (
                         NoteTone::Success,
-                        format!("{} hochgeladen.", entry_count_text(*uploaded as u64)),
+                        format!("{} hochgeladen.", entry_count_text(*uploaded)),
                     ),
                     uploaded => (
                         NoteTone::Info,
                         format!(
                             "{} von {} hochgeladen.",
-                            format_count(*uploaded as u64),
-                            entry_count_text(*entry_count as u64)
+                            format_count(*uploaded),
+                            entry_count_text(*entry_count)
                         ),
                     ),
                 };
