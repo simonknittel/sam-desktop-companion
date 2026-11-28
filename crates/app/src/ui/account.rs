@@ -5,8 +5,8 @@ use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IconName;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div, prelude::FluentBuilder as _,
+    AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _,
+    div, prelude::FluentBuilder as _,
 };
 
 use super::MainWindow;
@@ -34,7 +34,7 @@ fn credential_store_notes(companion: &Companion, cx: &App) -> Option<AnyElement>
 }
 
 impl MainWindow {
-    pub(super) fn render_account_section(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_account_section(&self, cx: &App) -> AnyElement {
         let companion = self.companion.read(cx);
         let handle: SharedString = companion
             .identity()

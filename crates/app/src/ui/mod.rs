@@ -193,7 +193,7 @@ impl MainWindow {
     fn toggle_listener(
         &self,
         part: Part,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
         cx.listener(move |view, _, _, cx| {
             if !view.open_parts.remove(&part) {
@@ -231,7 +231,7 @@ impl MainWindow {
             }))
     }
 
-    fn render_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, cx: &Context<Self>) -> AnyElement {
         if !self.companion.read(cx).is_set_up() {
             return self.render_onboarding(cx);
         }

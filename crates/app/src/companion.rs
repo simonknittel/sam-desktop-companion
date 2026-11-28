@@ -539,19 +539,19 @@ impl Companion {
         self.save_settings();
     }
 
-    pub fn set_log_entry_types(&mut self, entry_types: Vec<String>, is_on: bool) {
+    pub fn set_log_entry_types(&self, entry_types: Vec<String>, is_on: bool) {
         self.send(RuntimeCommand::SetLogEntryTypes { entry_types, is_on });
     }
 
-    pub fn prepare_older_entries(&mut self, window: EntryWindow) {
+    pub fn prepare_older_entries(&self, window: EntryWindow) {
         self.send(RuntimeCommand::PrepareOlderEntries(window));
     }
 
-    pub fn confirm_older_entries(&mut self, request_id: OlderEntriesRequestId) {
+    pub fn confirm_older_entries(&self, request_id: OlderEntriesRequestId) {
         self.send(RuntimeCommand::ConfirmOlderEntries(request_id));
     }
 
-    pub fn cancel_older_entries(&mut self) {
+    pub fn cancel_older_entries(&self) {
         self.send(RuntimeCommand::CancelOlderEntries);
     }
 

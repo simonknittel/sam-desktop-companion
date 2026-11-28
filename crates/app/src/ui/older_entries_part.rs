@@ -46,9 +46,9 @@ fn date_range_error_text(error: DateRangeError) -> &'static str {
 
 impl MainWindow {
     pub(super) fn render_older_entries_part(
-        &mut self,
+        &self,
         snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let is_open = self.is_open(Part::OlderEntries);
         let toggle = self.toggle_listener(Part::OlderEntries, cx);
@@ -70,9 +70,9 @@ impl MainWindow {
     }
 
     fn render_older_entries_content(
-        &mut self,
+        &self,
         snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         if snapshot.status == RuntimeStatus::Stopped {
             return vec![note(NoteTone::Info, NOT_RUNNING_TEXT, cx).into_any_element()];
@@ -140,7 +140,7 @@ impl MainWindow {
     fn render_request_state(
         &self,
         snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let entity = self.companion.clone();
         let cancel_button = move |cx: &App| {
@@ -294,8 +294,7 @@ impl MainWindow {
         match window {
             Ok(window) => {
                 self.date_range_error = None;
-                let snapshot = self.companion.read(cx).snapshot().cloned();
-                self.counted_types = snapshot.as_ref().map(types_that_are_on);
+                self.counted_types = self.companion.read(cx).snapshot().map(types_that_are_on);
                 self.companion.update(cx, |companion, _| {
                     companion.prepare_older_entries(window);
                 });

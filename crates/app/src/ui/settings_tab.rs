@@ -4,8 +4,7 @@
 
 use gpui_kit::base::{SelectableText, v_flex};
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, div,
-    prelude::FluentBuilder as _,
+    AnyElement, App, IntoElement, ParentElement as _, Styled as _, div, prelude::FluentBuilder as _,
 };
 
 use super::MainWindow;
@@ -15,14 +14,13 @@ use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_text};
 use crate::theme::SamColors;
 
 impl MainWindow {
-    pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
-        let account = self.render_account_section(cx);
+    pub(super) fn render_settings_tab(&self, cx: &App) -> AnyElement {
         let companion = self.companion.read(cx);
         v_flex()
             .gap_4()
             .child(self.render_folder_section(companion, cx))
             .child(self.render_system_section(companion, cx))
-            .child(account)
+            .child(self.render_account_section(cx))
             .child(render_storage_section(companion, cx))
             .into_any_element()
     }

@@ -48,7 +48,7 @@ fn guide_topics() -> Vec<AnyElement> {
 }
 
 impl MainWindow {
-    pub(super) fn render_connectors_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_connectors_tab(&self, cx: &Context<Self>) -> AnyElement {
         let content = match self.connector_tab {
             ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
             ConnectorTab::Grpc => self.render_grpc_tab(),
@@ -67,12 +67,12 @@ impl MainWindow {
             .into_any_element()
     }
 
-    fn render_game_logs_tab(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(snapshot) = self.companion.read(cx).snapshot().cloned() else {
+    fn render_game_logs_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(snapshot) = self.companion.read(cx).snapshot() else {
             return secondary_text("Wird vorbereitet …").into_any_element();
         };
 
-        let mut content = self.render_game_logs_content(&snapshot, cx);
+        let mut content = self.render_game_logs_content(snapshot, cx);
         if snapshot.status == RuntimeStatus::Starting {
             content.insert(
                 0,
@@ -90,9 +90,9 @@ impl MainWindow {
     }
 
     fn render_game_logs_content(
-        &mut self,
+        &self,
         snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let toggle_guide = self.toggle_listener(Part::Guide, cx);
         let mut content = vec![
@@ -138,11 +138,7 @@ impl MainWindow {
             .child(self.render_change_folder_button(cx))
     }
 
-    fn render_types_part(
-        &mut self,
-        snapshot: &RuntimeSnapshot,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_types_part(&self, snapshot: &RuntimeSnapshot, cx: &Context<Self>) -> AnyElement {
         let summary = format!(
             "{} ausgewählt",
             log_entry_type_count_text(&snapshot.log_entry_types)
