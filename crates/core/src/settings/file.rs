@@ -1,5 +1,6 @@
 //! The settings file of a settings folder
 
+use std::fmt;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -20,7 +21,9 @@ const SETTINGS_VERSION: u32 = 1;
 /// memory
 const MAXIMUM_FILE_BYTES: u64 = 64 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Its `Debug` output does not contain the path of the installation folder,
+/// because the path contains the name of the user
+#[derive(Clone, PartialEq, Eq)]
 pub struct Settings {
     /// Made once for each settings folder
     pub runtime_id: RuntimeId,
@@ -46,6 +49,26 @@ pub struct WindowPlacement {
     pub x: i32,
     pub y: i32,
     pub height: u32,
+}
+
+impl fmt::Debug for Settings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Settings")
+            .field("runtime_id", &self.runtime_id)
+            .field(
+                "has_installation_folder",
+                &self.installation_folder.is_some(),
+            )
+            .field("starts_with_system", &self.starts_with_system)
+            .field("keeps_running_in_tray", &self.keeps_running_in_tray)
+            .field(
+                "background_notification_shown_at",
+                &self.background_notification_shown_at,
+            )
+            .field("main_window", &self.main_window)
+            .finish()
+    }
 }
 
 impl Settings {
