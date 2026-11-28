@@ -18,12 +18,12 @@ use tokio::time::Instant;
 
 use super::commands::{OlderEntriesRequestId, RuntimeCommand};
 use super::entry_store::OwnEntryStore;
-use super::folder_read::{FolderReadOutput, check_log_folder, read_log_folder};
+use super::folder_read::{FolderReadOutput, read_installation_folder};
 use super::labels::load_log_entry_type_categories;
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
-    LogEntryTypeCategory, LogFolderState, OlderEntriesError, OlderEntriesState, RuntimeProblem,
-    RuntimeSnapshot, RuntimeStatus, UploadSummary,
+    InstallationFolderState, LogEntryTypeCategory, OlderEntriesError, OlderEntriesState,
+    RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
@@ -34,7 +34,7 @@ use crate::local_access::{
     EntryTimeRange, LIVE_PERIOD_RETENTION_MILLISECONDS, LocalAccessLayer, ReadingEnd,
     RelayUploadState, find_time_range,
 };
-use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch};
+use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
@@ -256,34 +256,35 @@ fn relay_upload_state(state: &ChannelState) -> Option<RelayUploadState> {
     }
 }
 
-fn check_folder_state(path: PathBuf) -> LogFolderState {
-    match check_log_folder(&path) {
-        Ok(listing) => LogFolderState::Readable {
+fn check_folder_state(path: PathBuf) -> InstallationFolderState {
+    match list_log_files(&path) {
+        Ok(listing) => InstallationFolderState::Readable {
             path,
+            channel_folders: listing.channel_folders,
             log_file_count: listing.files.len(),
         },
-        Err(_) => LogFolderState::NotReadable { path },
+        Err(_) => InstallationFolderState::NotReadable { path },
     }
 }
 
 /// A folder on a network drive can block the check for some seconds
-async fn check_folder_state_in_background(path: PathBuf) -> LogFolderState {
+async fn check_folder_state_in_background(path: PathBuf) -> InstallationFolderState {
     let checked_path = path.clone();
     tokio::task::spawn_blocking(move || check_folder_state(checked_path))
         .await
-        .unwrap_or(LogFolderState::NotReadable { path })
+        .unwrap_or(InstallationFolderState::NotReadable { path })
 }
 
 /// The connector can read its interface only when its folder is readable
 fn create_announcement(
     source: &FeedEntriesSource,
     layer: &LocalAccessLayer,
-    log_folder_state: &LogFolderState,
+    folder_state: &InstallationFolderState,
 ) -> AnnounceContent {
     let summary = layer.announcement_summary();
-    let connectors = match log_folder_state {
-        LogFolderState::NotReadable { .. } => Vec::new(),
-        LogFolderState::NotSelected | LogFolderState::Readable { .. } => {
+    let connectors = match folder_state {
+        InstallationFolderState::NotReadable { .. } => Vec::new(),
+        InstallationFolderState::NotSelected | InstallationFolderState::Readable { .. } => {
             vec![AnnouncedConnector {
                 id: source.connector_id,
                 version: source.connector_version,
@@ -381,9 +382,9 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let timings = configuration
         .timings
         .unwrap_or_else(|| RuntimeTimings::new(definitions.relay_limits()));
-    let log_folder_state = configuration
-        .log_folder
-        .map_or(LogFolderState::NotSelected, check_folder_state);
+    let folder_state = configuration
+        .installation_folder
+        .map_or(InstallationFolderState::NotSelected, check_folder_state);
 
     let log_entries = definitions.capability(CapabilityId::LogEntries);
     let source = FeedEntriesSource {
@@ -393,7 +394,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         connector_version: definitions.connector(ConnectorId::LogFile).version,
     };
     let channel_entry_limit = BATCHES_IN_CHANNEL * log_entries.maximum_entries_per_batch;
-    let announcement = create_announcement(&source, &lock(&layer), &log_folder_state);
+    let announcement = create_announcement(&source, &lock(&layer), &folder_state);
 
     let (channel, channel_events) = ChannelClient::spawn(
         ChannelConfiguration {
@@ -423,7 +424,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         channel_events,
         is_channel_running: true,
         commands: command_receiver,
-        log_folder_state,
+        folder_state,
         folder_generation: 0,
         store: OwnEntryStore::default(),
         newest_log_line_at: None,
@@ -470,8 +471,8 @@ struct RuntimeTask {
     is_channel_running: bool,
     commands: mpsc::UnboundedReceiver<RuntimeCommand>,
 
-    log_folder_state: LogFolderState,
-    /// Counts up at each change of the folder
+    folder_state: InstallationFolderState,
+    /// Counts up at each change of the installation folder
     folder_generation: u64,
     /// A new reader for each folder
     reader: Arc<Mutex<LogFileReader>>,
@@ -566,7 +567,9 @@ impl RuntimeTask {
         match command {
             RuntimeCommand::Start => self.start().await,
             RuntimeCommand::Stop => self.stop(ReadingEnd::Stop).await,
-            RuntimeCommand::SelectLogFolder(path) => self.select_log_folder(path).await,
+            RuntimeCommand::SelectInstallationFolder(path) => {
+                self.select_installation_folder(path).await;
+            }
             RuntimeCommand::SetLogEntryTypes { entry_types, is_on } => {
                 self.set_log_entry_types(&entry_types, is_on).await
             }
@@ -602,7 +605,7 @@ impl RuntimeTask {
             status,
             problem: self.problem,
             channel: self.channel_state,
-            log_folder: self.log_folder_state.clone(),
+            installation_folder: self.folder_state.clone(),
             log_entry_types,
             uploads: self.uploads,
             older_entries: self.older.to_state(&layer),
@@ -639,7 +642,7 @@ impl RuntimeTask {
 
     async fn update_announcement(&mut self) {
         let announcement =
-            create_announcement(&self.source, &lock(&self.layer), &self.log_folder_state);
+            create_announcement(&self.source, &lock(&self.layer), &self.folder_state);
         // The channel task stops only when the runtime drops its handle
         let _ = self.channel.update_announcement(announcement).await;
     }
@@ -660,11 +663,11 @@ impl RuntimeTask {
         if self.is_running {
             return;
         }
-        if self.log_folder_state.path().is_none() {
-            self.problem = Some(RuntimeProblem::NoLogFolder);
+        if self.folder_state.path().is_none() {
+            self.problem = Some(RuntimeProblem::NoInstallationFolder);
             return;
         }
-        if self.problem == Some(RuntimeProblem::NoLogFolder) {
+        if self.problem == Some(RuntimeProblem::NoInstallationFolder) {
             self.problem = None;
         }
 
@@ -735,10 +738,10 @@ impl RuntimeTask {
         }
     }
 
-    async fn select_log_folder(&mut self, path: PathBuf) {
-        if self.log_folder_state.path() == Some(&path) {
+    async fn select_installation_folder(&mut self, path: PathBuf) {
+        if self.folder_state.path() == Some(&path) {
             let state = check_folder_state_in_background(path).await;
-            self.set_log_folder_state(state).await;
+            self.set_folder_state(state).await;
             return;
         }
 
@@ -760,8 +763,8 @@ impl RuntimeTask {
         self.store.clear();
         self.newest_log_line_at = None;
         self.oldest_session_start = None;
-        self.log_folder_state = check_folder_state_in_background(path).await;
-        if self.problem == Some(RuntimeProblem::NoLogFolder) {
+        self.folder_state = check_folder_state_in_background(path).await;
+        if self.problem == Some(RuntimeProblem::NoInstallationFolder) {
             self.problem = None;
         }
 
@@ -772,11 +775,12 @@ impl RuntimeTask {
 
     /// The connector is in the announcement only while its folder is
     /// readable
-    async fn set_log_folder_state(&mut self, state: LogFolderState) {
-        let is_not_readable =
-            |state: &LogFolderState| matches!(state, LogFolderState::NotReadable { .. });
-        let is_change = is_not_readable(&self.log_folder_state) != is_not_readable(&state);
-        self.log_folder_state = state;
+    async fn set_folder_state(&mut self, state: InstallationFolderState) {
+        let is_not_readable = |state: &InstallationFolderState| {
+            matches!(state, InstallationFolderState::NotReadable { .. })
+        };
+        let is_change = is_not_readable(&self.folder_state) != is_not_readable(&state);
+        self.folder_state = state;
         if is_change && self.is_running {
             self.update_announcement().await;
         }
@@ -829,7 +833,7 @@ impl RuntimeTask {
         if !self.is_running || self.read.is_some() {
             return;
         }
-        let Some(folder) = self.log_folder_state.path().cloned() else {
+        let Some(folder) = self.folder_state.path().cloned() else {
             return;
         };
         self.is_read_requested = false;
@@ -857,7 +861,7 @@ impl RuntimeTask {
         let handle = tokio::task::spawn_blocking(move || FolderRead {
             folder_generation,
             older_request_id,
-            result: read_log_folder(&folder, &reader, &windows, &read_stop),
+            result: read_installation_folder(&folder, &reader, &windows, &read_stop),
         });
         self.read = Some(ReadJob { handle, stop });
     }
@@ -871,9 +875,9 @@ impl RuntimeTask {
             Ok(_) => {}
             // A panic of the reader
             Err(_) => {
-                tracing::error!("the read of the log folder stopped with a panic");
-                if let Some(path) = self.log_folder_state.path().cloned() {
-                    self.set_log_folder_state(LogFolderState::NotReadable { path })
+                tracing::error!("the read of the installation folder stopped with a panic");
+                if let Some(path) = self.folder_state.path().cloned() {
+                    self.set_folder_state(InstallationFolderState::NotReadable { path })
                         .await;
                 }
                 if let OlderEntriesStage::Reading { id, .. } = self.older {
@@ -896,16 +900,19 @@ impl RuntimeTask {
     }
 
     async fn apply_read(&mut self, read: FolderRead) {
-        let Some(path) = self.log_folder_state.path().cloned() else {
+        let Some(path) = self.folder_state.path().cloned() else {
             return;
         };
         let output = match read.result {
             Ok(output) => output,
             Err(error) => {
-                if !matches!(self.log_folder_state, LogFolderState::NotReadable { .. }) {
-                    tracing::warn!(kind = ?error.kind(), "the log folder cannot be read");
+                if !matches!(
+                    self.folder_state,
+                    InstallationFolderState::NotReadable { .. }
+                ) {
+                    tracing::warn!(kind = ?error.kind(), "the installation folder cannot be read");
                 }
-                self.set_log_folder_state(LogFolderState::NotReadable { path })
+                self.set_folder_state(InstallationFolderState::NotReadable { path })
                     .await;
                 if let Some(id) = read.older_request_id {
                     self.fail_older_count(id, OlderEntriesError::ReadFailed);
@@ -914,8 +921,9 @@ impl RuntimeTask {
             }
         };
 
-        self.set_log_folder_state(LogFolderState::Readable {
+        self.set_folder_state(InstallationFolderState::Readable {
             path,
+            channel_folders: output.channel_folders,
             log_file_count: output.log_file_count,
         })
         .await;

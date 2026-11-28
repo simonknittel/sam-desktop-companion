@@ -23,6 +23,8 @@ const ISO_DATE_GROUP: &str = "isoDate";
 pub trait LogFile {
     /// Identifies the file. Two folders can hold files with the same name.
     fn path(&self) -> &Path;
+    /// The channel folder of the file, for example `StarCitizen\LIVE`
+    fn channel_folder(&self) -> &Path;
     fn size(&self) -> u64;
     fn modified(&self) -> SystemTime;
     /// The bytes in the range, or fewer bytes at the end of the file
@@ -32,6 +34,10 @@ pub trait LogFile {
 impl<File: LogFile + ?Sized> LogFile for &File {
     fn path(&self) -> &Path {
         (**self).path()
+    }
+
+    fn channel_folder(&self) -> &Path {
+        (**self).channel_folder()
     }
 
     fn size(&self) -> u64 {

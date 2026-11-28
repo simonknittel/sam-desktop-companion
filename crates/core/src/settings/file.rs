@@ -23,8 +23,9 @@ const MAXIMUM_FILE_BYTES: u64 = 64 * 1024;
 pub struct Settings {
     /// Made once for each settings folder
     pub runtime_id: RuntimeId,
-    /// The folder of `Game.log` that the owner selected
-    pub log_folder: Option<PathBuf>,
+    /// The installation folder of Star Citizen, for example
+    /// `…\Roberts Space Industries\StarCitizen`
+    pub installation_folder: Option<PathBuf>,
     /// The owner started the runtime and did not stop it. The next start of
     /// the program starts the runtime again.
     pub is_runtime_started: bool,
@@ -36,12 +37,12 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// A new runtime id, no log folder, the runtime and the autostart off,
-    /// and the run in the tray on
+    /// A new runtime id, no installation folder, the runtime and the
+    /// autostart off, and the run in the tray on
     fn new() -> Self {
         Self {
             runtime_id: RuntimeId::generate(),
-            log_folder: None,
+            installation_folder: None,
             is_runtime_started: false,
             starts_with_system: false,
             keeps_running_in_tray: true,
@@ -71,13 +72,13 @@ pub struct LoadedSettings {
     pub problem: Option<SettingsProblem>,
 }
 
-/// Ignores unknown fields, for example of a later version of the program
+/// Ignores unknown fields, for example of a different version of the program
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredSettings {
     version: u32,
     runtime_id: String,
     #[serde(default)]
-    log_folder: Option<PathBuf>,
+    installation_folder: Option<PathBuf>,
     #[serde(default)]
     is_runtime_started: bool,
     #[serde(default)]
@@ -129,7 +130,7 @@ impl SettingsFile {
         let stored = StoredSettings {
             version: SETTINGS_VERSION,
             runtime_id: settings.runtime_id.as_str().to_owned(),
-            log_folder: settings.log_folder.clone(),
+            installation_folder: settings.installation_folder.clone(),
             is_runtime_started: settings.is_runtime_started,
             starts_with_system: settings.starts_with_system,
             keeps_running_in_tray: settings.keeps_running_in_tray,
@@ -163,7 +164,7 @@ impl SettingsFile {
 
         Ok(Some(Settings {
             runtime_id,
-            log_folder: stored.log_folder,
+            installation_folder: stored.installation_folder,
             is_runtime_started: stored.is_runtime_started,
             starts_with_system: stored.starts_with_system,
             keeps_running_in_tray: stored.keeps_running_in_tray,

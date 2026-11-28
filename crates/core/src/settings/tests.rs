@@ -89,7 +89,7 @@ fn keeps_the_runtime_id_of_the_first_start() {
     assert!(first_start.problem.is_none());
 
     let mut settings = first_start.settings.clone();
-    settings.log_folder = Some(PathBuf::from("Game folder"));
+    settings.installation_folder = Some(PathBuf::from("StarCitizen"));
     settings.is_runtime_started = true;
     settings.starts_with_system = true;
     settings.keeps_running_in_tray = false;
@@ -110,18 +110,21 @@ fn keeps_the_runtime_id_of_the_first_start() {
     assert_eq!(file_names, ["settings.json"], "no temporary file stays");
 }
 
-/// A file of an earlier version has no field for the run in the tray
+/// A file of an earlier version has no field for the run in the tray, and
+/// a channel folder in `log_folder`. The owner selects the installation
+/// folder again.
 #[test]
-fn keeps_the_run_in_the_tray_on_for_an_older_file() {
+fn loads_a_file_of_an_earlier_version() {
     let folder = open_folder();
     fs::write(
         folder.path().join("settings.json"),
-        r#"{"version":1,"runtime_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","log_folder":null,"is_runtime_started":false,"starts_with_system":true}"#,
+        r#"{"version":1,"runtime_id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","log_folder":"C:\\Roberts Space Industries\\StarCitizen\\LIVE","is_runtime_started":false,"starts_with_system":true}"#,
     )
     .unwrap();
 
     let loaded = SettingsFile::new(&folder).load();
     assert!(loaded.problem.is_none());
+    assert_eq!(loaded.settings.installation_folder, None);
     assert!(loaded.settings.keeps_running_in_tray);
     assert!(loaded.settings.starts_with_system);
 }
@@ -138,7 +141,7 @@ fn replaces_a_broken_file_with_the_defaults() {
         loaded.problem,
         Some(SettingsProblem::InvalidValue("runtime_id"))
     ));
-    assert_eq!(loaded.settings.log_folder, None);
+    assert_eq!(loaded.settings.installation_folder, None);
 
     let next_start = file.load();
     assert!(next_start.problem.is_none());

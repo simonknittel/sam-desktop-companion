@@ -12,20 +12,21 @@ pub struct OlderEntriesRequestId(pub(crate) u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeCommand {
-    /// Reads the log folder and connects to SAM. Without a log folder, the
-    /// runtime stays stopped and shows `RuntimeProblem::NoLogFolder`. A
-    /// start within 30 seconds after a quit continues the live period of the
-    /// quit (see `ReadingEnd::Quit`).
+    /// Reads the log files and connects to SAM. Without an installation
+    /// folder, the runtime stays stopped and shows
+    /// `RuntimeProblem::NoInstallationFolder`. A start within 30 seconds
+    /// after a quit continues the live period of the quit (see
+    /// `ReadingEnd::Quit`).
     Start,
     /// The owner stops the reading, or signs out (`ReadingEnd::Stop`). The
     /// live period ends without a continuation: the entries of the stopped
     /// time stay on the computer (decision 27).
     Stop,
-    /// The folder that the owner selected in the folder dialog, for example
-    /// `StarCitizen\LIVE`. A different folder removes the live periods and
-    /// the own entries of the previous folder. A running runtime starts again
-    /// with the new folder.
-    SelectLogFolder(PathBuf),
+    /// The installation folder (see `find_installation_folder`), for example
+    /// `…\Roberts Space Industries\StarCitizen`. A different folder removes
+    /// the live periods and the own entries of the previous folder. A running
+    /// runtime starts again with the new folder.
+    SelectInstallationFolder(PathBuf),
     /// Turns the types on or off. Each version of a type changes the rule of
     /// all versions. A type that turns on goes up automatically only with the
     /// entries from this time.

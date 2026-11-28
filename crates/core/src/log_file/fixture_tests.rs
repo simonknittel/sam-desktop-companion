@@ -91,7 +91,8 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
 
     for expected_file in expected_files {
         let path = shared_path("fixtures/log-files").join(&expected_file.path);
-        let file = FileSystemLogFile::from_path(path).unwrap();
+        let channel_folder = path.parent().unwrap().to_owned();
+        let file = FileSystemLogFile::from_path(path, channel_folder).unwrap();
         let result = LogFileReader::new(rules()).read(&[file], || false);
         assert!(result.failed_files.is_empty());
 

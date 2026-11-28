@@ -256,7 +256,7 @@ fn after_a_restart_offers_the_entries_of_the_stored_periods_that_the_relay_does_
         [&line_that_did_not_go_up]
     );
 
-    // A different log folder
+    // A different installation folder
     second_run.remove_live_periods().unwrap();
     assert!(
         second_run

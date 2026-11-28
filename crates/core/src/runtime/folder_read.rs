@@ -1,10 +1,9 @@
-//! One read of the log folder (`logFolderReader.ts` of SAM). It blocks the
-//! thread, thus the runtime runs it with `spawn_blocking`.
+//! One read of the installation folder (`logFolderReader.ts` of SAM). It
+//! blocks the thread, thus the runtime runs it with `spawn_blocking`.
 
 use std::collections::HashSet;
-use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -28,31 +27,24 @@ pub(crate) struct FolderReadOutput {
     /// tries them again.
     pub failed_file_count: usize,
     pub log_file_count: usize,
-    /// Of all log files of the folder
+    pub channel_folders: Vec<PathBuf>,
+    /// Of all log files of the installation folder
     pub oldest_session_start: Option<DateTime<Utc>>,
 }
 
-/// The log files. A missing folder is an error here: for `list_log_files`,
-/// it is a folder of the game before its first start.
-pub(crate) fn check_log_folder(folder: &Path) -> io::Result<LogFileListing> {
-    if !fs::metadata(folder)?.is_dir() {
-        return Err(io::ErrorKind::NotADirectory.into());
-    }
-    list_log_files(folder)
-}
-
-/// Reads the log files that can overlap one of the windows. The file names
-/// hold the local time of the computer.
-pub(crate) fn read_log_folder(
+/// Reads the log files of all channel folders that can overlap one of the
+/// windows. The file names hold the local time of the computer.
+pub(crate) fn read_installation_folder(
     folder: &Path,
     reader: &Mutex<LogFileReader>,
     windows: &[EntryWindow],
     stop: &AtomicBool,
 ) -> io::Result<FolderReadOutput> {
     let LogFileListing {
+        channel_folders,
         files,
         failed_file_count: failed_listing_count,
-    } = check_log_folder(folder)?;
+    } = list_log_files(folder)?;
     let selected_paths: HashSet<&Path> = windows
         .iter()
         .flat_map(|window| select_log_files(&files, window, &Local))
@@ -74,6 +66,7 @@ pub(crate) fn read_log_folder(
         is_stopped: result.is_stopped,
         failed_file_count: failed_listing_count + result.failed_files.len(),
         log_file_count: files.len(),
+        channel_folders,
         oldest_session_start: find_oldest_session_start(&files, &Local),
     })
 }

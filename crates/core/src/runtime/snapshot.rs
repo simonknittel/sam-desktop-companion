@@ -11,7 +11,8 @@ use crate::log_file::EntryWindow;
 
 /// The state that the UI shows. The runtime publishes a new snapshot only
 /// when a value changed. Do not write a snapshot into a log: it contains the
-/// path of the log folder, and the path contains the name of the user.
+/// path of the installation folder, and the path contains the name of the
+/// user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeSnapshot {
     pub status: RuntimeStatus,
@@ -24,7 +25,7 @@ pub struct RuntimeSnapshot {
     /// build). `is_program_turned_off()` tells the switch of the
     /// organization.
     pub channel: ChannelState,
-    pub log_folder: LogFolderState,
+    pub installation_folder: InstallationFolderState,
     /// The rules of the log entry types, in the categories and the order of
     /// the sharing popover
     pub log_entry_types: Vec<LogEntryTypeCategory>,
@@ -40,19 +41,19 @@ pub struct RuntimeSnapshot {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
-    /// The runtime does not read the log folder and does not connect to SAM
+    /// The runtime does not read the log files and does not connect to SAM
     Stopped,
-    /// The runtime runs, but its first read of the log folder is not complete
+    /// The runtime runs, but its first read of the log files is not complete
     /// yet. The first read takes the files of the last 7 days.
     Starting,
-    /// The runtime reads the log folder live
+    /// The runtime reads the log files live
     Reading,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeProblem {
-    /// A start without a log folder. The runtime stays stopped.
-    NoLogFolder,
+    /// A start without an installation folder. The runtime stays stopped.
+    NoInstallationFolder,
     /// The file of the local access layer was not readable or not valid at
     /// the start of the program. All types are off and no live period
     /// applies. The next change of the types replaces the file.
@@ -63,15 +64,19 @@ pub enum RuntimeProblem {
     LocalAccessNotSaved,
 }
 
+/// The installation folder of Star Citizen, for example
+/// `…\Roberts Space Industries\StarCitizen`
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LogFolderState {
+pub enum InstallationFolderState {
     NotSelected,
     /// The last check or read of the folder had no error
     Readable {
         path: PathBuf,
-        /// `Game.log` and the files in `logbackups/`. 0 can show the wrong
-        /// folder: the correct folder is the folder of the game version, for
-        /// example `StarCitizen\LIVE`.
+        /// The channel folders that the runtime reads, for example
+        /// `StarCitizen\LIVE` and `StarCitizen\PTU`, sorted by their path
+        channel_folders: Vec<PathBuf>,
+        /// `Game.log` and the files in `logbackups/` of all channel folders.
+        /// 0 before the first start of the game.
         log_file_count: usize,
     },
     /// The folder is missing or the program cannot read it. A running
@@ -81,7 +86,7 @@ pub enum LogFolderState {
     },
 }
 
-impl LogFolderState {
+impl InstallationFolderState {
     pub fn path(&self) -> Option<&PathBuf> {
         match self {
             Self::NotSelected => None,
@@ -170,7 +175,7 @@ pub enum OlderEntriesState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderEntriesError {
-    /// The runtime does not read the log folder
+    /// The runtime does not read the log files
     NotRunning,
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)
@@ -183,7 +188,7 @@ pub enum OlderEntriesError {
     /// SAM did not tell which entries it has, for example without a
     /// connection
     RelayCheckFailed,
-    /// A stop or a different log folder ended the request before the
-    /// confirmation
+    /// A stop or a different installation folder ended the request before
+    /// the confirmation
     Expired,
 }

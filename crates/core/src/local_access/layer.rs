@@ -68,7 +68,7 @@ pub enum ReadingEnd {
     /// continues the period.
     Quit,
     /// The owner stops the reading or signs out, or the program lost the
-    /// access to the log folder. The period ends, and the next start starts a
+    /// access to the log files. The period ends, and the next start starts a
     /// new period, also within 30 seconds. Thus the entries of the stopped
     /// time stay on the computer (decision 27).
     Stop,
@@ -214,8 +214,8 @@ impl LocalAccessLayer {
     }
 
     /// Removes all live periods: only the lines that the program reads live
-    /// from now on go up automatically. For a different log folder, because
-    /// the periods are the times of the previous folder.
+    /// from now on go up automatically. For a different installation folder,
+    /// because the periods are the times of the previous folder.
     pub fn remove_live_periods(&mut self) -> io::Result<()> {
         self.is_own_period_open = false;
         self.set_live_periods(LivePeriods::default())

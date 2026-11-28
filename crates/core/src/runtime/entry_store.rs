@@ -1,7 +1,7 @@
 //! The own log entries in memory (`ownEntryStore.ts` of SAM). The reader
 //! gives each line only one time, thus the store keeps the entries of the
-//! log folder for the upload after a start and for the requests for older
-//! entries.
+//! installation folder for the upload after a start and for the requests for
+//! older entries.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -38,7 +38,7 @@ pub(crate) struct AppendedEntries {
     pub removed_keys: Vec<String>,
 }
 
-/// The own entries of the log folder, by their key
+/// The own entries of the installation folder, by their key
 #[derive(Default)]
 pub(crate) struct OwnEntryStore {
     entries: HashMap<String, Arc<RawMatch>>,
@@ -65,7 +65,7 @@ impl OwnEntryStore {
         self.entries.values()
     }
 
-    /// For a different log folder
+    /// For a different installation folder
     pub fn clear(&mut self) {
         self.entries.clear();
         self.pruned_until = None;

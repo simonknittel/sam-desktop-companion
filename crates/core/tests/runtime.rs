@@ -1,6 +1,6 @@
 //! The runtime against a fake relay service and log files in a temporary
-//! folder: the rules of decision 27 from the read of `Game.log` to the
-//! upload
+//! installation folder: the rules of decision 27 from the read of
+//! `Game.log` to the upload
 
 // Always true for an integration test. Clippy then accepts `expect()` also
 // in the helper functions (see `clippy.toml`).
@@ -26,8 +26,8 @@ use companion_core::protocol::{
     WelcomeContent, parse_up_message,
 };
 use companion_core::runtime::{
-    OlderEntriesState, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
-    RuntimeStatus, RuntimeTimings,
+    InstallationFolderState, OlderEntriesState, RuntimeCommand, RuntimeConfiguration,
+    RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -326,7 +326,8 @@ fn answer(record: &watch::Sender<RelayRecord>, message: UpMessage) -> Option<Dow
     }
 }
 
-/// The settings folder and the log folder of the game on one computer
+/// The settings folder and the installation folder of the game on one
+/// computer
 struct TestComputer {
     root: PathBuf,
 }
@@ -339,22 +340,46 @@ impl TestComputer {
             FOLDER_NUMBER.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(root.join("settings")).expect("a settings folder");
-        fs::create_dir_all(root.join("LIVE").join("logbackups")).expect("a log folder");
 
         let computer = Self { root };
-        computer.write_line(&format!(
-            "<{}> Log started",
-            to_iso_date(Utc::now() - TimeDelta::hours(1))
-        ));
+        fs::create_dir_all(computer.channel_folder("LIVE").join("logbackups"))
+            .expect("a channel folder");
+        computer.start_session("LIVE");
         computer
     }
 
-    /// The game writes a line to `Game.log`
+    fn installation_folder(&self) -> PathBuf {
+        self.root.join("StarCitizen")
+    }
+
+    fn channel_folder(&self, channel: &str) -> PathBuf {
+        self.installation_folder().join(channel)
+    }
+
+    /// The first line of `Game.log` of the channel
+    fn start_session(&self, channel: &str) {
+        self.write_line_of_channel(
+            channel,
+            &format!(
+                "<{}> Log started",
+                to_iso_date(Utc::now() - TimeDelta::hours(1))
+            ),
+        );
+    }
+
+    /// The game writes a line to `Game.log` of `LIVE`
     fn write_line(&self, line: &str) {
+        self.write_line_of_channel("LIVE", line);
+    }
+
+    /// Also makes the channel folder
+    fn write_line_of_channel(&self, channel: &str, line: &str) {
+        let channel_folder = self.channel_folder(channel);
+        fs::create_dir_all(&channel_folder).expect("a channel folder");
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(self.root.join("LIVE").join("Game.log"))
+            .open(channel_folder.join("Game.log"))
             .expect("Game.log opens");
         file.write_all(format!("{line}\r\n").as_bytes())
             .expect("the line is written");
@@ -367,7 +392,10 @@ impl TestComputer {
             "Game Build(1) {}.log",
             session_start.format("%d %b %y (%H %M %S)")
         );
-        let path = self.root.join("LIVE").join("logbackups").join(file_name);
+        let path = self
+            .channel_folder("LIVE")
+            .join("logbackups")
+            .join(file_name);
         let mut file = File::create(&path).expect("the backup opens");
         for line in lines {
             file.write_all(format!("{line}\r\n").as_bytes())
@@ -392,7 +420,7 @@ impl TestComputer {
                 citizen_id: CITIZEN_ID.to_owned(),
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
-                log_folder: Some(self.root.join("LIVE")),
+                installation_folder: Some(self.installation_folder()),
                 timings: Some(timings),
             },
             FakeTokenSource {
@@ -484,6 +512,35 @@ async fn the_live_entries_of_a_type_that_is_off_never_go_up() {
     assert_eq!(record.received_count("port[1002]"), 0);
     assert_eq!(record.received_count("Fined"), 0);
     assert_eq!(runtime.snapshot.borrow().uploads.entry_count, 1);
+    runtime.handle.quit().await;
+}
+
+#[tokio::test]
+async fn the_live_entries_of_all_channel_folders_go_up() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    computer.start_session("PTU");
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["joinPu"]).await;
+
+    computer.write_line(&join_line(Utc::now(), 1101));
+    computer.write_line_of_channel("PTU", &join_line(Utc::now(), 1102));
+    relay
+        .wait_for(|record| record.has("port[1101]") && record.has("port[1102]"))
+        .await;
+
+    let installation_folder = runtime.snapshot.borrow().installation_folder.clone();
+    assert_eq!(
+        installation_folder,
+        InstallationFolderState::Readable {
+            path: computer.installation_folder(),
+            channel_folders: vec![
+                computer.channel_folder("LIVE"),
+                computer.channel_folder("PTU")
+            ],
+            log_file_count: 2,
+        }
+    );
     runtime.handle.quit().await;
 }
 
@@ -656,7 +713,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_count() {
-    use companion_core::runtime::{LogFolderState, OlderEntriesError};
+    use companion_core::runtime::OlderEntriesError;
 
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
@@ -669,8 +726,7 @@ async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_co
         )],
     );
     let unreadable_backup = computer
-        .root
-        .join("LIVE")
+        .channel_folder("LIVE")
         .join("logbackups")
         .join("Game Build(1) 01 Jan 26 (00 00 00).log");
     std::os::unix::fs::symlink(&unreadable_backup, &unreadable_backup).expect("the link is made");
@@ -678,11 +734,16 @@ async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_co
     let mut runtime = computer.spawn_runtime(&relay);
     runtime.start(&["fineNotification"]).await;
     let snapshot = runtime
-        .wait_for(|snapshot| matches!(snapshot.log_folder, LogFolderState::Readable { .. }))
+        .wait_for(|snapshot| {
+            matches!(
+                snapshot.installation_folder,
+                InstallationFolderState::Readable { .. }
+            )
+        })
         .await;
     assert!(matches!(
-        snapshot.log_folder,
-        LogFolderState::Readable {
+        snapshot.installation_folder,
+        InstallationFolderState::Readable {
             log_file_count: 2,
             ..
         }

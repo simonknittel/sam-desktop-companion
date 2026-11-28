@@ -16,12 +16,13 @@
 //! - `RuntimeHandle::quit` ends the reading with `ReadingEnd::Quit` and
 //!   waits until the runtime wrote its last values.
 //!
-//! The program keeps the log folder and the running state in its own
-//! settings (`Settings::log_folder` and `Settings::is_runtime_started`): it
-//! gives the folder in [`RuntimeConfiguration::log_folder`], and sends
-//! `RuntimeCommand::Start` after the spawn when the owner started the runtime
-//! and did not stop it. The snapshot tells a new folder after
-//! `RuntimeCommand::SelectLogFolder`.
+//! The program keeps the installation folder and the running state in its
+//! own settings (`Settings::installation_folder` and
+//! `Settings::is_runtime_started`): it gives the folder in
+//! [`RuntimeConfiguration::installation_folder`], sends
+//! `RuntimeCommand::SelectInstallationFolder` for a different folder, and
+//! sends `RuntimeCommand::Start` after the spawn when the owner started the
+//! runtime and did not stop it.
 
 mod commands;
 mod entry_store;
@@ -39,8 +40,8 @@ use tokio::sync::{mpsc, watch};
 
 pub use commands::{OlderEntriesRequestId, RuntimeCommand, window_of_local_days};
 pub use snapshot::{
-    LogEntryTypeCategory, LogEntryTypeRule, LogFolderState, OlderEntriesError, OlderEntriesState,
-    RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
+    InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule, OlderEntriesError,
+    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
@@ -66,8 +67,8 @@ pub struct RuntimeConfiguration {
     pub citizen_id: String,
     pub runtime_id: RuntimeId,
     pub runtime_version: RuntimeVersion,
-    /// The log folder from the settings of the program
-    pub log_folder: Option<PathBuf>,
+    /// The installation folder from the settings of the program
+    pub installation_folder: Option<PathBuf>,
     /// None: `RuntimeTimings::new` with the limits of the shared definitions
     pub timings: Option<RuntimeTimings>,
 }
@@ -129,8 +130,8 @@ pub struct RuntimeHandle {
 impl RuntimeHandle {
     /// Starts the runtime task and its channel task on the current tokio
     /// runtime. It loads the local access layer of the citizen, and checks
-    /// the log folder of the configuration. The runtime is stopped until
-    /// `RuntimeCommand::Start`.
+    /// the installation folder of the configuration. The runtime is stopped
+    /// until `RuntimeCommand::Start`.
     pub fn spawn<Source: ConnectionTokenSource>(
         configuration: RuntimeConfiguration,
         token_source: Source,
