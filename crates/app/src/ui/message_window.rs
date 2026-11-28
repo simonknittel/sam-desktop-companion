@@ -24,7 +24,7 @@ impl Render for MessageWindow {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(TitleBar::default())
+            .child(TitleBar)
             .child(
                 v_flex()
                     .flex_1()
