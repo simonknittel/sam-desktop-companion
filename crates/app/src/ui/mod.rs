@@ -20,13 +20,15 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, WindowBounds, div, point, px, size,
 };
 
 pub use message_window::open_message_window;
 pub use title_bar::titlebar_options;
+
+use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
@@ -38,6 +40,37 @@ use title_bar::TitleBar;
 pub const WINDOW_WIDTH: f32 = 672.;
 pub const WINDOW_HEIGHT: f32 = 760.;
 pub const WINDOW_MIN_HEIGHT: f32 = 360.;
+
+/// The stored placement of the main window. None when the title bar would
+/// not be on a connected display, for example after the removal of a
+/// monitor: then the window opens in the center.
+pub fn restored_window_bounds(placement: WindowPlacement, cx: &App) -> Option<WindowBounds> {
+    let bounds = Bounds {
+        origin: point(px(placement.x as f32), px(placement.y as f32)),
+        size: size(
+            px(WINDOW_WIDTH),
+            px((placement.height as f32).max(WINDOW_MIN_HEIGHT)),
+        ),
+    };
+    let title_bar_center = point(
+        bounds.origin.x + px(WINDOW_WIDTH / 2.),
+        bounds.origin.y + title_bar::TITLE_BAR_HEIGHT / 2.,
+    );
+    cx.displays()
+        .iter()
+        .any(|display| display.bounds().contains(&title_bar_center))
+        .then_some(WindowBounds::Windowed(bounds))
+}
+
+/// In logical pixels, like the bounds of GPUI
+fn window_placement(window: &Window) -> WindowPlacement {
+    let bounds = window.window_bounds().get_bounds();
+    WindowPlacement {
+        x: f32::from(bounds.origin.x).round() as i32,
+        y: f32::from(bounds.origin.y).round() as i32,
+        height: f32::from(bounds.size.height).round() as u32,
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MainTab {
@@ -110,7 +143,15 @@ impl MainWindow {
             cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
         let last_day_input = cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
 
-        let mut subscriptions = vec![cx.observe(&companion, |_, _, cx| cx.notify())];
+        let mut subscriptions = vec![
+            cx.observe(&companion, |_, _, cx| cx.notify()),
+            cx.observe_window_bounds(window, |view, window, cx| {
+                let placement = window_placement(window);
+                view.companion.update(cx, |companion, _| {
+                    companion.remember_window_placement(placement);
+                });
+            }),
+        ];
         for input in [&first_day_input, &last_day_input] {
             subscriptions.push(cx.subscribe_in(
                 input,

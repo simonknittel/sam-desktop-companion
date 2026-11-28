@@ -192,11 +192,13 @@ fn open_main_window(cx: &mut App) {
         }
     }
 
+    let window_bounds = companion::companion(cx)
+        .read(cx)
+        .main_window_placement()
+        .and_then(|placement| ui::restored_window_bounds(placement, cx))
+        .unwrap_or_else(|| WindowBounds::centered(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx));
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::centered(
-            size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
-            cx,
-        )),
+        window_bounds: Some(window_bounds),
         titlebar: Some(ui::titlebar_options()),
         app_id: Some(APP_ID.to_owned()),
         // The window cannot become narrower. On Windows, `fixed_width` also
@@ -229,6 +231,7 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     }
     state.handle = None;
     let has_tray = state.has_tray;
+    companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
     let companion = companion::companion(cx).read(cx);
     if !has_tray || !companion.keeps_running_in_tray() || !companion.is_set_up() {
         quit_program(cx);
@@ -320,8 +323,10 @@ fn run_program(
     // A quit that the program did not start, for example at the end of the
     // session of the operating system. GPUI waits only a short time.
     cx.on_app_quit(|cx| {
-        let handle =
-            companion::companion(cx).update(cx, |companion, _| companion.take_runtime_handle());
+        let handle = companion::companion(cx).update(cx, |companion, _| {
+            companion.save_window_placement();
+            companion.take_runtime_handle()
+        });
         async move {
             if let Some(handle) = handle {
                 handle.quit().await;

@@ -94,6 +94,11 @@ fn keeps_the_runtime_id_of_the_first_start() {
     settings.installation_folder = Some(PathBuf::from("StarCitizen"));
     settings.starts_with_system = true;
     settings.keeps_running_in_tray = true;
+    settings.main_window = Some(WindowPlacement {
+        x: -1200,
+        y: 80,
+        height: 900,
+    });
     settings.background_notification_shown_at = Some(
         DateTime::parse_from_rfc3339("2026-11-28T10:00:00.000Z")
             .unwrap()

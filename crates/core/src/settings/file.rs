@@ -35,6 +35,17 @@ pub struct Settings {
     /// The program showed the notification of its first run in the
     /// background
     pub background_notification_shown_at: Option<DateTime<Utc>>,
+    /// The main window at its last close
+    pub main_window: Option<WindowPlacement>,
+}
+
+/// The position and the height of a window in logical pixels. The width of
+/// the main window is fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct WindowPlacement {
+    pub x: i32,
+    pub y: i32,
+    pub height: u32,
 }
 
 impl Settings {
@@ -47,6 +58,7 @@ impl Settings {
             starts_with_system: false,
             keeps_running_in_tray: false,
             background_notification_shown_at: None,
+            main_window: None,
         }
     }
 }
@@ -88,6 +100,8 @@ struct StoredSettings {
     /// shows the notification again, and keeps the other settings.
     #[serde(default)]
     background_notification_shown_at: Option<String>,
+    #[serde(default)]
+    main_window: Option<WindowPlacement>,
 }
 
 #[derive(Debug)]
@@ -134,6 +148,7 @@ impl SettingsFile {
             background_notification_shown_at: settings
                 .background_notification_shown_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true)),
+            main_window: settings.main_window,
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
@@ -171,6 +186,7 @@ impl SettingsFile {
                 .background_notification_shown_at
                 .and_then(|time| DateTime::parse_from_rfc3339(&time).ok())
                 .map(|time| time.with_timezone(&Utc)),
+            main_window: stored.main_window,
         }))
     }
 }

@@ -15,7 +15,9 @@ use companion_core::protocol::RuntimeVersion;
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
 };
-use companion_core::settings::{SamAddress, Settings, SettingsFile, SettingsFolder};
+use companion_core::settings::{
+    SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
+};
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Task};
 use tokio::task::JoinError;
 
@@ -133,6 +135,8 @@ pub struct Companion {
     is_background_notification_pending: bool,
     /// See `wait_for_login`
     login_waiters: Vec<tokio::sync::oneshot::Sender<()>>,
+    /// See `remember_window_placement`
+    is_window_placement_unsaved: bool,
     _login_task: Task<()>,
 }
 
@@ -191,6 +195,7 @@ impl Companion {
             is_quitting: false,
             is_background_notification_pending: false,
             login_waiters: Vec::new(),
+            is_window_placement_unsaved: false,
             _login_task: login_task,
         };
         if companion.settings.starts_with_system {
@@ -589,6 +594,26 @@ impl Companion {
         self.settings.keeps_running_in_tray
     }
 
+    /// The main window at its last close
+    pub fn main_window_placement(&self) -> Option<WindowPlacement> {
+        self.settings.main_window
+    }
+
+    /// Only in memory: `save_window_placement` writes it when the window
+    /// closes or the program quits, not at each move
+    pub fn remember_window_placement(&mut self, placement: WindowPlacement) {
+        if self.settings.main_window != Some(placement) {
+            self.settings.main_window = Some(placement);
+            self.is_window_placement_unsaved = true;
+        }
+    }
+
+    pub fn save_window_placement(&mut self) {
+        if std::mem::take(&mut self.is_window_placement_unsaved) {
+            self.save_settings();
+        }
+    }
+
     pub fn set_keeps_running_in_tray(
         &mut self,
         keeps_running_in_tray: bool,
@@ -764,6 +789,7 @@ impl Companion {
             return;
         }
         self.is_quitting = true;
+        self.save_window_placement();
         let handle = self.take_runtime_handle();
         let quit = tokio_bridge::spawn(cx, async move {
             if let Some(handle) = handle {
