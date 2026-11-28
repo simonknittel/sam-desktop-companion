@@ -180,23 +180,6 @@ fn after_a_switch_only_the_lines_read_live_from_its_end_go_up() {
         layer.select_automatic_uploads([&live_line, &stopped_line, &line_after_switch]),
         [&line_after_switch]
     );
-
-    // Like the switch: a connection that ended
-    layer.set_relay_state(RelayUploadState::Ended, computer.now);
-    computer.advance(5);
-    let line_without_connection = computer.entry("joinPu");
-    assert!(
-        layer
-            .select_automatic_uploads([&line_after_switch])
-            .is_empty()
-    );
-    computer.advance(5);
-    layer.set_relay_state(RelayUploadState::Accepting, computer.now);
-    assert!(
-        layer
-            .select_automatic_uploads([&line_after_switch, &line_without_connection])
-            .is_empty()
-    );
 }
 
 #[test]

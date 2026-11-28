@@ -27,15 +27,15 @@ use super::snapshot::{
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
-    ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
-    ChannelState, ChannelStatus, ConnectionTokenSource, FeedEntryKeysQuery, PermittedEntries,
+    ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
+    ConnectionTokenSource, FeedEntryKeysQuery, PermittedEntries,
 };
 use crate::local_access::{EntryTimeRange, LocalAccessLayer, RelayUploadState, find_time_range};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, RelayCloseReason, SharedDefinitions,
+    LogEntry, SharedDefinitions,
 };
 
 /// `MAXIMUM_KEY_PAGES` of the browser runtime: 2 times the entries of the
@@ -212,7 +212,8 @@ impl PermittedEntries for LayerPermittedEntries {
 }
 
 /// The state of the relay service for the local access layer. None: the
-/// channel state does not tell it, for example during a reconnect.
+/// channel state does not tell it, for example during a reconnect. After the
+/// end of the channel, `can_upload()` stops the uploads.
 ///
 /// The switch of the organization stops the uploads. An automatic upload
 /// after the program is on again does not send the entries of the time in
@@ -221,17 +222,7 @@ fn relay_upload_state(state: &ChannelState) -> Option<RelayUploadState> {
     if state.is_program_turned_off() {
         return Some(RelayUploadState::Stopped);
     }
-
-    match state.status {
-        ChannelStatus::Connected => Some(RelayUploadState::Accepting),
-        // The newer connection of the same runtime continues
-        ChannelStatus::Ended => (state.close_reason
-            != Some(ChannelCloseReason::Relay(RelayCloseReason::Replaced)))
-        .then_some(RelayUploadState::Ended),
-        ChannelStatus::Idle | ChannelStatus::Connecting | ChannelStatus::WaitingForReconnect => {
-            None
-        }
-    }
+    (state.status == ChannelStatus::Connected).then_some(RelayUploadState::Accepting)
 }
 
 fn check_folder_state(path: PathBuf) -> InstallationFolderState {
@@ -417,7 +408,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         is_read_requested: false,
         read_at: None,
         channel_state: ChannelState::default(),
-        relay_state: RelayUploadState::Unknown,
         is_relay_welcomed: false,
         outbox: Outbox::default(),
         ledger: ChannelLedger::default(),
@@ -465,8 +455,6 @@ struct RuntimeTask {
 
     /// The last state that the runtime handled
     channel_state: ChannelState,
-    /// The value that the layer got last
-    relay_state: RelayUploadState,
     /// The relay service sent the `welcome` in this run
     is_relay_welcomed: bool,
     /// The entries that wait for the connection, only in memory
@@ -627,7 +615,6 @@ impl RuntimeTask {
 
         self.is_running = true;
         self.has_completed_read = false;
-        self.relay_state = RelayUploadState::Unknown;
         self.is_relay_welcomed = false;
 
         // Each start waits for a new `welcome`, and reads live from now on
@@ -911,10 +898,7 @@ impl RuntimeTask {
             if state.status == ChannelStatus::Connected {
                 self.is_relay_welcomed = true;
             }
-            if let Some(relay_state) = relay_upload_state(&state)
-                && relay_state != self.relay_state
-            {
-                self.relay_state = relay_state;
+            if let Some(relay_state) = relay_upload_state(&state) {
                 lock(&self.layer).set_relay_state(relay_state, Utc::now());
             }
         }
@@ -965,7 +949,6 @@ impl RuntimeTask {
             return;
         }
 
-        self.relay_state = RelayUploadState::Stopped;
         lock(&self.layer).set_relay_state(RelayUploadState::Stopped, Utc::now());
 
         let state = self.current_channel_state();

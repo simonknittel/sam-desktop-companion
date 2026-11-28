@@ -49,9 +49,6 @@ pub enum RelayUploadState {
     /// A switch turned off the capability (`program_turned_off`). No entry
     /// goes up automatically.
     Stopped,
-    /// The connection ended without a new attempt (for example a refused
-    /// token or no relay). No entry goes up automatically.
-    Ended,
 }
 
 /// The summary of the rule of `log_entries` for the `announce` message
@@ -101,14 +98,13 @@ pub fn find_time_range<Entry: LocalAccessEntry>(entries: &[Entry]) -> Option<Ent
 ///   time since which it reads live (`reads_live_since`),
 /// - its type is on, and its time is not before the time when the owner
 ///   turned the type on,
-/// - no switch turned off the capability, and the connection did not end.
+/// - no switch turned off the capability.
 ///
 /// The time since which the program reads live is only in memory: the
-/// start of the reading sets it, and the end of a switch or of an ended
-/// connection sets it again. Thus the entries of a time without a reading,
-/// with a switch or with an ended connection never go up automatically, also
-/// not after a restart. A different installation folder restarts the
-/// reading.
+/// start of the reading sets it, and the end of a switch sets it again. Thus
+/// the entries of a time without a reading or with a switch never go up
+/// automatically, also not after a restart. A different installation folder
+/// restarts the reading.
 ///
 /// One copy of the program runs for each settings folder, thus the layer
 /// keeps the rules of the types in memory and writes each change to its
@@ -229,16 +225,12 @@ impl LocalAccessLayer {
         self.reads_live_since = None;
     }
 
-    /// What the relay told: the `welcome` of each connection, the switch, and
-    /// the end of the connection. When the uploads start again after a switch
-    /// or after an ended connection, the program reads live from this time:
-    /// the entries of the time before never go up automatically.
+    /// What the relay told: the `welcome` of each connection and the switch.
+    /// When the uploads start again after a switch, the program reads live
+    /// from this time: the entries of the time before never go up
+    /// automatically.
     pub fn set_relay_state(&mut self, relay_state: RelayUploadState, now: DateTime<Utc>) {
-        let was_upload_stopped = matches!(
-            self.relay_state,
-            RelayUploadState::Stopped | RelayUploadState::Ended
-        );
-        if was_upload_stopped
+        if self.relay_state == RelayUploadState::Stopped
             && relay_state == RelayUploadState::Accepting
             && self.reads_live_since.is_some()
         {
@@ -256,10 +248,7 @@ impl LocalAccessLayer {
         &self,
         entries: impl IntoIterator<Item = Entry>,
     ) -> Vec<Entry> {
-        if matches!(
-            self.relay_state,
-            RelayUploadState::Stopped | RelayUploadState::Ended
-        ) {
+        if self.relay_state == RelayUploadState::Stopped {
             return Vec::new();
         }
 
