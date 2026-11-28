@@ -1,7 +1,8 @@
 //! The tab "Einstellungen": the installation folder of Star Citizen, the
-//! start with the operating system, the run in the tray, and the account
+//! start with the operating system, the run in the tray, the account, and
+//! the folder of the settings
 
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{SelectableText, v_flex};
 use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, div,
     prelude::FluentBuilder as _,
@@ -22,6 +23,7 @@ impl MainWindow {
             .child(self.render_folder_section(companion, cx))
             .child(self.render_system_section(companion, cx))
             .child(account)
+            .child(render_storage_section(companion, cx))
             .into_any_element()
     }
 
@@ -100,4 +102,22 @@ impl MainWindow {
             })
             .child(secondary_text(tray_hint))
     }
+}
+
+/// The folder of the settings of the SAM address. The owner can select and
+/// copy the path.
+fn render_storage_section(companion: &Companion, cx: &App) -> impl IntoElement {
+    section("Speicherort", None, false, cx)
+        .child(secondary_text(
+            "Deine Einstellungen liegen in diesem Ordner:",
+        ))
+        .child(
+            div()
+                .text_sm()
+                .text_color(SamColors::secondary_text())
+                .child(SelectableText::new(
+                    "settings-folder-path",
+                    companion.settings_folder_path().display().to_string(),
+                )),
+        )
 }

@@ -197,6 +197,12 @@ impl Companion {
         &self.address
     }
 
+    /// It contains the name of the user: show it only in the window, and
+    /// do not write it into a log
+    pub fn settings_folder_path(&self) -> &Path {
+        self.settings_folder.path()
+    }
+
     /// False while the program reads the sign-in from the credential store
     pub fn is_login_ready(&self) -> bool {
         self.login.is_some()
