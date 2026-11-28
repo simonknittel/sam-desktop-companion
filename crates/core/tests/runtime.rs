@@ -841,9 +841,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
 /// a privilege for a symbolic link.
 #[cfg(unix)]
 #[tokio::test]
-async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_count() {
-    use companion_core::runtime::OlderEntriesError;
-
+async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_entries() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let session_start = Local::now() - TimeDelta::days(10);
@@ -882,14 +880,13 @@ async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_co
         start: Some(Utc::now() - TimeDelta::days(11)),
         end: None,
     }));
+    // The count takes the readable files, also when the unreadable file can
+    // be outside of the window
     runtime
         .wait_for(|snapshot| {
             matches!(
                 snapshot.older_entries,
-                OlderEntriesState::Failed {
-                    error: OlderEntriesError::ReadFailed,
-                    ..
-                }
+                OlderEntriesState::WaitingForConfirmation { entry_count: 1, .. }
             )
         })
         .await;

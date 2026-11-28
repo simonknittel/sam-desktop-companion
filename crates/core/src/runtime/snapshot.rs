@@ -179,7 +179,8 @@ pub enum OlderEntriesError {
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)
     RelayNotAvailable,
-    /// A log file of the window could not be read
+    /// The read of the installation folder failed. A log file that cannot be
+    /// read does not stop the count: the count takes the other files.
     ReadFailed,
     /// The entries of the window are above the limit of the memory, thus the
     /// count would miss the oldest ones. A shorter window can work.

@@ -1075,12 +1075,14 @@ impl RuntimeTask {
             self.is_read_requested = true;
             return;
         }
+        // The count takes the entries of the readable files. The paths of the
+        // other files contain the name of the user, thus only their number
+        // goes into the log.
         if failed_file_count > 0 {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::ReadFailed,
-            };
-            return;
+            tracing::warn!(
+                failed_file_count,
+                "the count of the older entries skips the log files that cannot be read"
+            );
         }
 
         let is_above_memory_limit = self.store.pruned_until().is_some_and(|pruned_until| {
