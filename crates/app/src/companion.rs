@@ -726,8 +726,9 @@ impl Companion {
                         tracing::warn!(%error, "the sign-in failed");
                         companion.login_error = Some(error);
                     }
-                    // Only a cancel of the login stops the task
-                    Err(_) => {}
+                    // A cancel drops this task, thus only a defect of the
+                    // program comes here. The owner can log in again.
+                    Err(_) => tracing::error!("the task of the sign-in stopped with a panic"),
                 }
                 cx.notify();
             });
