@@ -224,3 +224,34 @@ fn skips_a_line_with_the_marker_above_the_length_limit_of_the_relay() {
     assert_eq!(raw_lines(&result.matches), [with_marker(&line_at_limit)]);
     assert_eq!(result.skipped_overlong_line_count, 1);
 }
+
+#[test]
+fn keeps_the_header_for_the_later_reads_and_forgets_it_for_a_replaced_file() {
+    // A byte order mark, and a line of the version that the game still writes
+    const HEADER: &str = "\u{feff}<2026-11-25T19:42:06.738Z> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE\\Bin64\\StarCitizen.exe\r\n<2026-11-25T19:42:06.738Z> FileVersion: 4.10.201.48085";
+    let header_values = |found: &RawMatch| (found.game_channel.clone(), found.game_version.clone());
+    let live_values = (Some("LIVE".to_owned()), Some("4.10.201.48085".to_owned()));
+    let mut reader = LogFileReader::new(rules());
+    reader.read(&[MemoryLogFile::live(HEADER, 1)], || false);
+
+    let content = format!("{HEADER}\r\n{JOIN_PU_LINE}\r\n");
+    let result = reader.read(&[MemoryLogFile::live(content.as_str(), 2)], || false);
+    assert_eq!(result.matches.len(), 1);
+    assert_eq!(header_values(&result.matches[0]), live_values);
+
+    // A later read gives the values of the header lines of the earlier reads
+    let new_line = JOIN_PU_LINE.replace("2026-11-23", "2026-11-24");
+    let grown = format!("{content}{new_line}\r\n");
+    let result = reader.read(&[MemoryLogFile::live(grown.as_str(), 3)], || false);
+    assert!(raw_lines(&result.matches).contains(&with_marker(&new_line).as_str()));
+    for found in &result.matches {
+        assert_eq!(header_values(found), live_values);
+    }
+
+    // The next session of the game replaces `Game.log` with a header
+    // without these lines
+    let replaced = format!("<2026-11-26T10:00:00.000Z> Log started\r\n{new_line}\r\n");
+    let result = reader.read(&[MemoryLogFile::live(replaced.as_str(), 4)], || false);
+    assert_eq!(result.matches.len(), 1);
+    assert_eq!(header_values(&result.matches[0]), (None, None));
+}

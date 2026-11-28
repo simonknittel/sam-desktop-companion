@@ -1,10 +1,13 @@
 //! The log file connector: it reads `Game.log` and the backups of each
 //! channel folder of the game, and finds the log entries of the shared
-//! patterns. It gives the same matches, lines, times, line numbers and hashes
-//! as the TypeScript connector of SAM (principle 11 of the concept).
+//! patterns. Each entry gets the game channel and the game version of the
+//! header of its file. It gives the same matches, lines, times, line numbers,
+//! hashes and header values as the TypeScript connector of SAM (principle 11
+//! of the concept).
 
 mod definitions;
 mod file_system;
+mod header;
 mod ip_address_marker;
 mod iso_date;
 mod javascript_expression;
@@ -25,6 +28,8 @@ pub use file_system::{
     FileSystemLogFile, LOG_FOLDER_READ_INTERVAL, LogFileListing, find_installation_folder,
     list_channel_folders, list_log_files,
 };
+pub use header::{HeaderField, HeaderRuleError, LogFileHeader};
+pub(crate) use header::LogFileHeaderRule;
 pub use javascript_expression::TranslationError;
 pub use log_entry_hash::create_log_entry_hash;
 pub use reader::{FailedFile, LogFile, LogFileReader, RawMatch, ReadResult};

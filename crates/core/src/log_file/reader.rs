@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::definitions::LogFileRules;
+use super::header::LogFileHeader;
 use super::iso_date::{find_last_iso_date, find_preceding_iso_date};
 use super::log_entry_hash::create_log_entry_hash;
 use super::patterns::LogEntryPattern;
@@ -67,6 +68,9 @@ pub struct RawMatch {
     /// The number of the first line of the match in its file. The first line
     /// has the number 1.
     pub line_number: u64,
+    /// The values of the header of the file of the match
+    pub game_channel: Option<String>,
+    pub game_version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -108,6 +112,9 @@ struct ReadPosition {
     iso_date_before_offset: Option<String>,
     /// The first line has the number 1
     line_number_at_offset: u64,
+    /// The values of the header lines that the reader read. A replaced
+    /// file, for example `Game.log` of a new session, starts without them.
+    header: LogFileHeader,
 }
 
 const FILE_START: ReadPosition = ReadPosition {
@@ -115,6 +122,7 @@ const FILE_START: ReadPosition = ReadPosition {
     anchor: Vec::new(),
     iso_date_before_offset: None,
     line_number_at_offset: 1,
+    header: LogFileHeader::EMPTY,
 };
 
 #[derive(Debug)]
@@ -289,6 +297,9 @@ fn collect_match(
         hash: create_log_entry_hash(&pattern.oldest_type, &raw_line),
         raw_line,
         line_number: line_numbering.line_number(line_start),
+        // `read_file` sets the values of the header
+        game_channel: None,
+        game_version: None,
     });
 }
 
@@ -361,12 +372,21 @@ fn read_file(
     } else {
         &text[..last_line_in_text.end]
     };
-    let collected = collect_matches(
+    let mut header = position.header.clone();
+    rules
+        .header_rule
+        .read_lines(scanned_text, position.line_number_at_offset, &mut header);
+    let mut collected = collect_matches(
         rules,
         scanned_text,
         position.iso_date_before_offset.as_deref(),
         &line_numbering,
     );
+    // Each entry gets the values of the header of its file
+    for found in &mut collected.matches {
+        found.game_channel.clone_from(&header.game_channel);
+        found.game_version.clone_from(&header.game_version);
+    }
 
     let iso_date_before_last_line = find_preceding_iso_date(&text, last_line_in_text.start);
     let newest_iso_date = find_last_iso_date(&text);
@@ -384,6 +404,7 @@ fn read_file(
                 .map(str::to_owned)
                 .or(position.iso_date_before_offset),
             line_number_at_offset: line_numbering.line_number(last_line_in_text.start),
+            header,
         },
     };
 

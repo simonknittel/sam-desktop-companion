@@ -1,0 +1,279 @@
+//! The header of a log file (decision 17, `logFileHeader.ts` of SAM): the
+//! game channel and the game version that each entry of the file gets. The
+//! rule is in `shared/definitions/README.md`.
+
+use std::fmt;
+
+use fancy_regex::Regex;
+use serde::Deserialize;
+
+use super::javascript_expression::{LineAnchors, TranslationError, translate};
+
+const LOG_FILE_HEADER_FILE: &str = "shared/definitions/log-file-header.json";
+const LOG_FILE_HEADER_JSON: &str =
+    include_str!("../../../../shared/definitions/log-file-header.json");
+
+/// The group of a line expression with the value
+const VALUE_GROUP: &str = "value";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HeaderField {
+    GameChannel,
+    GameVersion,
+}
+
+impl HeaderField {
+    /// The key of the field in the definitions and in a log entry of the
+    /// protocol
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::GameChannel => "game_channel",
+            Self::GameVersion => "game_version",
+        }
+    }
+}
+
+impl fmt::Display for HeaderField {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum HeaderRuleError {
+    #[error("{LOG_FILE_HEADER_FILE} does not agree with the expected structure")]
+    InvalidJson(#[source] serde_json::Error),
+    #[error("the header field {field} has the flags {flags:?}, but the rule supports no flags")]
+    UnsupportedFlags { field: HeaderField, flags: String },
+    #[error("an expression of the header field {field} cannot be translated")]
+    UntranslatableExpression {
+        field: HeaderField,
+        #[source]
+        source: TranslationError,
+    },
+    #[error("an expression of the header field {field} does not compile")]
+    InvalidExpression {
+        field: HeaderField,
+        #[source]
+        source: Box<fancy_regex::Error>,
+    },
+    #[error("the expression of the header field {field} has no group \"{VALUE_GROUP}\"")]
+    MissingValueGroup { field: HeaderField },
+    #[error("the header field {field} needs exactly one rule")]
+    WrongRuleCount { field: HeaderField },
+}
+
+#[derive(Deserialize)]
+struct HeaderRuleDefinition {
+    line_count: u64,
+    fields: Vec<HeaderFieldDefinition>,
+}
+
+#[derive(Deserialize)]
+struct HeaderFieldDefinition {
+    field: HeaderField,
+    source: String,
+    flags: String,
+    value_source: String,
+    maximum_value_length: usize,
+}
+
+/// The values of the header of one log file. None: no header line gave a
+/// valid value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LogFileHeader {
+    /// The name of the channel folder, for example `LIVE`. Never a path.
+    pub game_channel: Option<String>,
+    /// For example `4.4.159.10512345`
+    pub game_version: Option<String>,
+}
+
+impl LogFileHeader {
+    pub(crate) const EMPTY: Self = Self {
+        game_channel: None,
+        game_version: None,
+    };
+
+    fn is_complete(&self) -> bool {
+        self.game_channel.is_some() && self.game_version.is_some()
+    }
+}
+
+/// The check of a value. The protocol checks the values of the log entries
+/// with the same check.
+#[derive(Clone, Debug)]
+pub(crate) struct ValueCheck {
+    expression: Regex,
+    /// In UTF-16 code units, like `length` of a string in JavaScript
+    maximum_length: usize,
+}
+
+impl ValueCheck {
+    pub fn accepts(&self, value: &str) -> bool {
+        value.encode_utf16().count() <= self.maximum_length
+            && self.expression.is_match(value).unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct HeaderFieldRule {
+    line_expression: Regex,
+    value_check: ValueCheck,
+}
+
+impl HeaderFieldRule {
+    fn new(definition: &HeaderFieldDefinition) -> Result<Self, HeaderRuleError> {
+        let field = definition.field;
+        if !definition.flags.is_empty() {
+            return Err(HeaderRuleError::UnsupportedFlags {
+                field,
+                flags: definition.flags.clone(),
+            });
+        }
+        let line_expression = compile(field, &definition.source)?;
+        if !line_expression
+            .capture_names()
+            .any(|name| name == Some(VALUE_GROUP))
+        {
+            return Err(HeaderRuleError::MissingValueGroup { field });
+        }
+
+        Ok(Self {
+            line_expression,
+            value_check: ValueCheck {
+                expression: compile(field, &definition.value_source)?,
+                maximum_length: definition.maximum_value_length,
+            },
+        })
+    }
+
+    /// A stopped try of the engine (for example at its backtrack limit)
+    /// gives no value
+    fn find_value(&self, line: &str) -> Option<String> {
+        let captures = self.line_expression.captures(line).ok()??;
+        let value = captures.name(VALUE_GROUP)?.as_str();
+        self.value_check.accepts(value).then(|| value.to_owned())
+    }
+}
+
+/// Without flags, `^` and `$` match only at the start and at the end of the
+/// line
+fn compile(field: HeaderField, source: &str) -> Result<Regex, HeaderRuleError> {
+    let translation = translate(source, LineAnchors::WholeText)
+        .map_err(|source| HeaderRuleError::UntranslatableExpression { field, source })?;
+    Regex::new(&translation).map_err(|source| HeaderRuleError::InvalidExpression {
+        field,
+        source: Box::new(source),
+    })
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LogFileHeaderRule {
+    /// The first lines of a file are the header
+    line_count: u64,
+    game_channel: HeaderFieldRule,
+    game_version: HeaderFieldRule,
+}
+
+impl LogFileHeaderRule {
+    /// Loads the rule from the shared definitions in the program
+    pub fn load() -> Result<Self, HeaderRuleError> {
+        let definition: HeaderRuleDefinition =
+            serde_json::from_str(LOG_FILE_HEADER_JSON).map_err(HeaderRuleError::InvalidJson)?;
+        let find_rule = |field: HeaderField| {
+            let mut definitions = definition
+                .fields
+                .iter()
+                .filter(|definition| definition.field == field);
+            match (definitions.next(), definitions.next()) {
+                (Some(definition), None) => HeaderFieldRule::new(definition),
+                _ => Err(HeaderRuleError::WrongRuleCount { field }),
+            }
+        };
+
+        Ok(Self {
+            line_count: definition.line_count,
+            game_channel: find_rule(HeaderField::GameChannel)?,
+            game_version: find_rule(HeaderField::GameVersion)?,
+        })
+    }
+
+    /// Adds the values of the header lines in `text` to `header`. The first
+    /// line of `text` has the number `first_line_number`. Each line of
+    /// `text` must be complete: give a file that the game still writes only
+    /// up to its last line end. A value that `header` has stays, thus a read
+    /// in parts gives the values of a full read.
+    pub fn read_lines(&self, text: &str, first_line_number: u64, header: &mut LogFileHeader) {
+        // The range ends the loop after the last header line
+        let header_lines = (first_line_number..=self.line_count).zip(text.split_inclusive('\n'));
+        for (_, line) in header_lines {
+            if header.is_complete() {
+                return;
+            }
+            let line = line.strip_suffix('\n').unwrap_or(line);
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            for (rule, value) in [
+                (&self.game_channel, &mut header.game_channel),
+                (&self.game_version, &mut header.game_version),
+            ] {
+                if value.is_none() {
+                    *value = rule.find_value(line);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::{LogFileHeader, LogFileHeaderRule};
+    use crate::log_file::test_support::shared_path;
+
+    #[derive(Deserialize)]
+    struct HeaderCasesFile {
+        cases: Vec<HeaderCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct HeaderCase {
+        description: String,
+        lines: Vec<String>,
+        game_channel: Option<String>,
+        game_version: Option<String>,
+    }
+
+    fn read_cases() -> Vec<HeaderCase> {
+        let path = shared_path("fixtures/log-file-header/cases.json");
+        let file: HeaderCasesFile =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert!(!file.cases.is_empty());
+        file.cases
+    }
+
+    #[test]
+    fn gives_the_values_of_the_shared_cases() {
+        let rule = LogFileHeaderRule::load().unwrap();
+
+        for case in read_cases() {
+            let expected = LogFileHeader {
+                game_channel: case.game_channel.clone(),
+                game_version: case.game_version.clone(),
+            };
+
+            // A complete file: its last line has no line end
+            let mut full_read = LogFileHeader::default();
+            rule.read_lines(&case.lines.join("\n"), 1, &mut full_read);
+            assert_eq!(full_read, expected, "{}", case.description);
+
+            // A file that the game writes: one read for each new line
+            let mut read_in_parts = LogFileHeader::default();
+            for (line_number, line) in (1..).zip(&case.lines) {
+                rule.read_lines(&format!("{line}\n"), line_number, &mut read_in_parts);
+            }
+            assert_eq!(read_in_parts, expected, "{}", case.description);
+        }
+    }
+}

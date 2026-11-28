@@ -151,6 +151,8 @@ mod tests {
             hash: format!("{second:064x}"),
             iso_date,
             line_number: second as u64 + 1,
+            game_channel: None,
+            game_version: None,
         }
     }
 

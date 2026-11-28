@@ -21,6 +21,8 @@ struct ExpectedMatchesFile {
 struct ExpectedFile {
     path: String,
     session_start_from_file_name: Option<String>,
+    game_channel: Option<String>,
+    game_version: Option<String>,
     matches: Vec<ExpectedMatch>,
 }
 
@@ -72,8 +74,17 @@ fn expected_files() -> Vec<ExpectedFile> {
     read_json::<ExpectedMatchesFile>("fixtures/log-files/expected-matches.json").files
 }
 
-/// The fields of a match, in the order of the sort of `expected-matches.json`
-type MatchFields = (u64, String, String, String, String);
+/// The fields of a match, in the order of the sort of `expected-matches.json`,
+/// and the values of the header
+type MatchFields = (
+    u64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
 #[test]
 fn loads_and_compiles_all_shared_patterns() {
@@ -106,6 +117,8 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
                     found.iso_date,
                     found.raw_line,
                     found.hash,
+                    found.game_channel,
+                    found.game_version,
                 )
             })
             .collect();
@@ -120,6 +133,8 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
                     expected.iso_date,
                     expected.raw_line_with_marker,
                     expected.hash,
+                    expected_file.game_channel.clone(),
+                    expected_file.game_version.clone(),
                 )
             })
             .collect();

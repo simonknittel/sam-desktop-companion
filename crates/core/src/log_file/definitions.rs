@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 
+use super::header::{HeaderRuleError, LogFileHeaderRule};
 use super::ip_address_marker::IpAddressRule;
 use super::javascript_expression::TranslationError;
 use super::patterns::LogEntryPatterns;
@@ -59,6 +60,8 @@ pub enum DefinitionError {
         "the catalog has no maximum raw line length for the capability {LOG_ENTRIES_CAPABILITY_ID}"
     )]
     MissingMaximumRawLineLength,
+    #[error(transparent)]
+    Header(#[from] HeaderRuleError),
 }
 
 #[derive(Debug, Deserialize)]
@@ -120,6 +123,7 @@ fn parse<'json, Value: Deserialize<'json>>(
 pub struct LogFileRules {
     pub(crate) patterns: LogEntryPatterns,
     pub(crate) ip_address_rule: IpAddressRule,
+    pub(crate) header_rule: LogFileHeaderRule,
     /// In UTF-16 code units, like `length` of a string in JavaScript. The
     /// relay checks the line with the IP marker.
     pub(crate) maximum_raw_line_length: usize,
@@ -144,6 +148,7 @@ impl LogFileRules {
         Ok(Self {
             patterns: LogEntryPatterns::new(patterns_file.patterns)?,
             ip_address_rule: IpAddressRule::new(ip_address_rule)?,
+            header_rule: LogFileHeaderRule::load()?,
             maximum_raw_line_length,
         })
     }
