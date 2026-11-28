@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use companion_core::channel::ConnectionTokenError;
+use companion_core::channel::{ChannelStatus, ConnectionTokenError};
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginDefinitions, LoginError, LoginState, LoginStatus, SignedInIdentity,
@@ -45,6 +45,18 @@ pub enum PreparationProblem {
     AccessDenied,
     /// A defect of the program
     NotStarted,
+}
+
+/// The connection of the runtime to SAM, in the title bar and in the
+/// tooltip of the tray icon
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Connected,
+    /// Also while the program prepares the runtime, and while the channel
+    /// waits for a reconnect
+    Connecting,
+    /// The notes above the tabs tell why
+    NotConnected,
 }
 
 /// Why the selected folder did not change the installation folder
@@ -196,6 +208,24 @@ impl Companion {
     /// instead of the onboarding
     pub fn is_set_up(&self) -> bool {
         self.is_signed_in() && self.settings.installation_folder.is_some()
+    }
+
+    /// None before the setup is done
+    pub fn connection_state(&self) -> Option<ConnectionState> {
+        if !self.is_set_up() {
+            return None;
+        }
+        Some(match &self.runtime {
+            RuntimeSlot::Ready(runtime) => match runtime.snapshot.channel.status {
+                ChannelStatus::Connected => ConnectionState::Connected,
+                ChannelStatus::Ended => ConnectionState::NotConnected,
+                ChannelStatus::Idle
+                | ChannelStatus::Connecting
+                | ChannelStatus::WaitingForReconnect => ConnectionState::Connecting,
+            },
+            RuntimeSlot::Failed { .. } => ConnectionState::NotConnected,
+            RuntimeSlot::None | RuntimeSlot::Preparing { .. } => ConnectionState::Connecting,
+        })
     }
 
     pub fn identity(&self) -> Option<&SignedInIdentity> {

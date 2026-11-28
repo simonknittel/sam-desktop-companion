@@ -309,11 +309,12 @@ impl TabStyle for Tab {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_content(cx);
+        let connection_state = self.companion.read(cx).connection_state();
 
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(TitleBar)
+            .child(TitleBar::default().connection_state(connection_state))
             .child(
                 div()
                     .id("main-content")

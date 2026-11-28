@@ -1,4 +1,5 @@
-//! The title bar of the windows: the program name and the window buttons.
+//! The title bar of the windows: the program name, the state of the
+//! connection to SAM in the main window, and the window buttons.
 //!
 //! - Windows: the bar replaces the title bar of the system
 //!   (`appears_transparent`). The hit test of GPUI gives the areas of the bar
@@ -19,11 +20,13 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
     App, BoxShadow, Decorations, Div, InteractiveElement as _, IntoElement, MouseButton,
     MouseMoveEvent, ParentElement as _, Pixels, RenderOnce, Stateful,
-    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowControlArea,
+    StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window, WindowControlArea, div,
     prelude::FluentBuilder as _, px,
 };
 
 use super::components::heading;
+use crate::companion::ConnectionState;
+use crate::texts::connection_state_text;
 use crate::theme::SamColors;
 
 /// On Windows, the top 8 pixels are the resize border (the hit test of GPUI).
@@ -44,8 +47,18 @@ pub fn titlebar_options() -> TitlebarOptions {
     }
 }
 
-#[derive(IntoElement)]
-pub struct TitleBar;
+#[derive(Default, IntoElement)]
+pub struct TitleBar {
+    connection_state: Option<ConnectionState>,
+}
+
+impl TitleBar {
+    /// None: no state, for example before the setup
+    pub fn connection_state(mut self, connection_state: Option<ConnectionState>) -> Self {
+        self.connection_state = connection_state;
+        self
+    }
+}
 
 impl RenderOnce for TitleBar {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -60,19 +73,30 @@ impl RenderOnce for TitleBar {
             .h(TITLE_BAR_HEIGHT)
             .border_b_1()
             .border_color(SamColors::subtle_border())
-            .child(drag_area(is_client_decorated, window, cx))
+            .child(drag_area(
+                self.connection_state,
+                is_client_decorated,
+                window,
+                cx,
+            ))
             .when(has_window_buttons, |bar| {
                 bar.child(window_buttons(window, cx))
             })
     }
 }
 
-fn drag_area(is_client_decorated: bool, window: &mut Window, cx: &mut App) -> impl IntoElement {
+fn drag_area(
+    connection_state: Option<ConnectionState>,
+    is_client_decorated: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let area = h_flex()
         .id("title-bar-drag-area")
         .flex_1()
         .min_w_0()
         .h_full()
+        .gap_4()
         .px_4()
         .window_control_area(WindowControlArea::Drag)
         // On Windows, the move loop of the system takes the release of the
@@ -87,6 +111,27 @@ fn drag_area(is_client_decorated: bool, window: &mut Window, cx: &mut App) -> im
     };
 
     area.child(heading(crate::PROGRAM_NAME, cx).flex_none())
+        .when_some(connection_state, |area, state| {
+            area.child(connection_indicator(state, cx))
+        })
+}
+
+/// A colored dot and the short state
+fn connection_indicator(state: ConnectionState, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let color = match state {
+        ConnectionState::Connected => theme.success,
+        ConnectionState::Connecting => theme.warning,
+        ConnectionState::NotConnected => theme.danger,
+    };
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .text_color(SamColors::secondary_text())
+        .child(div().flex_none().size_2().rounded_full().bg(color))
+        .child(connection_state_text(state))
 }
 
 /// The pressed state of the left mouse button on the drag area

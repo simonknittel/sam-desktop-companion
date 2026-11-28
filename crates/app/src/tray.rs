@@ -24,7 +24,7 @@ const ICON_SVG: &[u8] = include_bytes!("../assets/icon.svg");
 pub const TRAY_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn current_tooltip(cx: &App) -> String {
-    tray_tooltip(companion::companion(cx).read(cx).snapshot())
+    tray_tooltip(companion::companion(cx).read(cx).connection_state())
 }
 
 struct GlobalTray {

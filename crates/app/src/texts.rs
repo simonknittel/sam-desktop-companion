@@ -10,12 +10,10 @@ use companion_core::login::{
     TokenRequestError,
 };
 use companion_core::protocol::RelayCloseReason;
-use companion_core::runtime::{
-    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-};
+use companion_core::runtime::{LogEntryTypeCategory, OlderEntriesError, RuntimeProblem};
 
 use crate::PROGRAM_NAME;
-use crate::companion::{FolderSelectionProblem, PreparationProblem};
+use crate::companion::{ConnectionState, FolderSelectionProblem, PreparationProblem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteTone {
@@ -197,25 +195,21 @@ pub fn entry_count_text(count: u64) -> String {
     }
 }
 
-/// The tooltip of the tray icon: the state of the runtime. Without a runtime,
-/// for example before the sign-in, only the program name.
-pub fn tray_tooltip(snapshot: Option<&RuntimeSnapshot>) -> String {
-    let Some(snapshot) = snapshot else {
-        return PROGRAM_NAME.to_owned();
-    };
-    let state = match snapshot.status {
-        RuntimeStatus::Reading if snapshot.channel.status == ChannelStatus::Connected => {
-            "Läuft und ist verbunden"
-        }
-        RuntimeStatus::Reading | RuntimeStatus::Starting => {
-            match shown_close_reason(&snapshot.channel) {
-                Some(_) => "Läuft, aber lädt nichts hoch",
-                None => "Läuft, wird verbunden …",
-            }
-        }
-        RuntimeStatus::Stopped => "Gestoppt",
-    };
-    format!("{PROGRAM_NAME}: {state}")
+pub fn connection_state_text(state: ConnectionState) -> &'static str {
+    match state {
+        ConnectionState::Connected => "Verbunden",
+        ConnectionState::Connecting => "Verbindet …",
+        ConnectionState::NotConnected => "Nicht verbunden",
+    }
+}
+
+/// The tooltip of the tray icon: the state of the connection, with the
+/// words of the title bar. Before the setup, only the program name.
+pub fn tray_tooltip(connection_state: Option<ConnectionState>) -> String {
+    match connection_state {
+        Some(state) => format!("{PROGRAM_NAME}: {}", connection_state_text(state)),
+        None => PROGRAM_NAME.to_owned(),
+    }
 }
 
 pub fn login_error_text(error: &LoginError) -> &'static str {
