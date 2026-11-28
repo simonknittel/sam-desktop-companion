@@ -684,6 +684,9 @@ impl RuntimeTask {
             self.channel_state = *self.channel_state_receiver.borrow_and_update();
         }
         self.expire_older_entries_request();
+        // An upload of older entries ends here when the channel had none of
+        // its entries, else at the events of the dropped entries
+        self.complete_older_entries_upload();
     }
 
     async fn quit(&mut self) {
