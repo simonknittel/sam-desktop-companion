@@ -239,6 +239,10 @@ pub enum FeedEntryKeysError {
     /// The switch of the organization turned off the Remote Control Program
     #[error("the Remote Control Program is turned off")]
     TurnedOff,
+    /// The relay service did not answer a page in time
+    /// ([`ChannelTimings::key_page_timeout`])
+    #[error("the relay service did not answer in time")]
+    TimedOut,
 }
 
 pub enum ChannelCommand {
@@ -257,7 +261,8 @@ pub enum ChannelCommand {
     /// capability, and keeps each batch until its `ack`.
     SendFeedEntries(FeedEntriesContent),
     /// The channel requests the pages one after the other at the rate of
-    /// the relay service, also across a reconnect
+    /// the relay service, also across a reconnect. Each page has its own
+    /// time limit ([`ChannelTimings::key_page_timeout`]).
     RequestFeedEntryKeys {
         query: FeedEntryKeysQuery,
         answer: oneshot::Sender<Result<FeedEntryKeys, FeedEntryKeysError>>,

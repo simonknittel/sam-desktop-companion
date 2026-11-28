@@ -22,6 +22,11 @@ mod browser_runtime {
 
     /// After 5 failed attempts in sequence (31 seconds)
     pub const MAXIMUM_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+
+    /// `ownEntryKeysTimeoutMilliseconds`: the interval of the requests, one
+    /// query of the database, and a reconnect after a short loss of the
+    /// connection (the first delay, the token request and the handshake)
+    pub const KEY_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 }
 
 /// The times of the channel client. `new()` gives the times of the protocol.
@@ -49,6 +54,10 @@ pub struct ChannelTimings {
     /// For each write of a message to the socket. A write that takes longer
     /// is from a dead connection: two heartbeat intervals.
     pub write_timeout: Duration,
+    /// For each page of a request for the keys, from the request (or the
+    /// answer of the page before) to the answer, also while the channel
+    /// waits for the rate or for a reconnect
+    pub key_page_timeout: Duration,
 }
 
 impl ChannelTimings {
@@ -72,6 +81,7 @@ impl ChannelTimings {
             first_reconnect_delay: browser_runtime::FIRST_RECONNECT_DELAY,
             maximum_reconnect_delay: browser_runtime::MAXIMUM_RECONNECT_DELAY,
             write_timeout: heartbeat_interval.saturating_mul(2),
+            key_page_timeout: browser_runtime::KEY_PAGE_TIMEOUT,
         }
     }
 

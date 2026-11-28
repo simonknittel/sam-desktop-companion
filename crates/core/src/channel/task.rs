@@ -135,6 +135,8 @@ struct KeyRequest {
     next_page_cursor: Option<crate::protocol::FeedEntryKey>,
     /// The `feed_entry_keys_request` of this connection without an answer
     pending_message_id: Option<MessageId>,
+    /// The end of the time limit of the current page
+    page_deadline: Instant,
     answer: oneshot::Sender<Result<FeedEntryKeys, FeedEntryKeysError>>,
 }
 
@@ -362,9 +364,15 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn next_deadline(&mut self) -> Option<Instant> {
+        let key_page_deadline = self
+            .key_requests
+            .iter()
+            .map(|request| request.page_deadline)
+            .min();
         self.timer_deadlines()
             .into_iter()
             .filter_map(|(_, deadline)| *deadline)
+            .chain(key_page_deadline)
             .min()
     }
 
@@ -395,6 +403,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 Timer::AnnounceRetry => self.send_announcement(),
             }
         }
+        self.fail_late_key_requests(now);
     }
 
     fn handle_command(&mut self, command: ChannelCommand) {
@@ -1052,6 +1061,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             page_count: 0,
             next_page_cursor: None,
             pending_message_id: None,
+            page_deadline: Instant::now() + self.timings.key_page_timeout,
             answer,
         });
         self.send_key_request_page();
@@ -1124,6 +1134,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         } else {
             request.next_page_cursor = content.next_page_cursor;
+            request.page_deadline = Instant::now() + self.timings.key_page_timeout;
         }
 
         self.send_key_request_page();
@@ -1162,6 +1173,25 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         }
 
+        self.send_key_request_page();
+    }
+
+    /// Fails each request whose page got no answer in time. Like in the
+    /// browser runtime, the limit also runs while a request waits behind the
+    /// first one. A late answer has the message id of a failed request, thus
+    /// the channel ignores it.
+    fn fail_late_key_requests(&mut self, now: Instant) {
+        let (late_requests, waiting_requests) =
+            std::mem::take(&mut self.key_requests)
+                .into_iter()
+                .partition::<Vec<_>, _>(|request| request.page_deadline <= now);
+        self.key_requests = waiting_requests.into();
+        if late_requests.is_empty() {
+            return;
+        }
+        for request in late_requests {
+            let _ = request.answer.send(Err(FeedEntryKeysError::TimedOut));
+        }
         self.send_key_request_page();
     }
 

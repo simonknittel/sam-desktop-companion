@@ -12,7 +12,8 @@ use std::time::Duration;
 use companion_core::channel::{
     ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelDropReason, ChannelEvent,
     ChannelEvents, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
-    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeys, FeedEntryKeysQuery, RelayUrl,
+    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeys, FeedEntryKeysError,
+    FeedEntryKeysQuery, RelayUrl,
 };
 use companion_core::protocol::{
     AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId,
@@ -39,6 +40,10 @@ const FIRST_RECONNECT_DELAY: Duration = Duration::from_millis(100);
 
 /// A message that the client sends at once arrives within this time
 const SETTLE_TIME: Duration = Duration::from_millis(300);
+
+/// Shorter than the limit of the protocol, but long enough for a page
+/// without a wait for the rate
+const KEY_PAGE_TIMEOUT: Duration = Duration::from_millis(600);
 
 const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
 const RUNTIME_VERSION: &str = "1.0.0";
@@ -617,6 +622,47 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
             is_complete: true,
         })
     );
+}
+
+/// Like the browser runtime: the time limit is for each page, not for all
+/// pages together
+#[tokio::test]
+async fn each_page_of_the_own_entry_keys_has_its_own_time_limit() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.key_page_timeout = KEY_PAGE_TIMEOUT;
+    });
+    let mut connection = channel.connect(&mut relay).await;
+
+    let client = channel.client.clone();
+    let query = FeedEntryKeysQuery {
+        start: None,
+        end: None,
+        maximum_page_count: 50,
+    };
+    let keys_request = tokio::spawn(async move { client.request_feed_entry_keys(query).await });
+
+    // Two late answers: together longer than the time limit of one page
+    for key in ['a', 'b'] {
+        let request = connection.receive().await;
+        tokio::time::sleep(KEY_PAGE_TIMEOUT * 3 / 4).await;
+        connection
+            .send(DownMessageBody::FeedEntryKeys(FeedEntryKeysContent {
+                message_id: request.id.clone(),
+                keys: vec![create_key(key)],
+                next_page_cursor: Some(create_key(key)),
+            }))
+            .await;
+    }
+
+    // A limit for all pages would end the request before the third page.
+    // The relay service does not answer it.
+    connection.receive().await;
+    let keys = timeout(WAIT_TIMEOUT, keys_request)
+        .await
+        .expect("the answer in time")
+        .expect("the request task runs");
+    assert_eq!(keys, Err(FeedEntryKeysError::TimedOut));
 }
 
 #[tokio::test]

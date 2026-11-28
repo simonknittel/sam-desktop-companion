@@ -50,12 +50,6 @@ use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
 
-/// The browser runtime waits 30 seconds for each page of the keys. This
-/// limit is for all pages of one request: it covers a reconnect after a short
-/// loss of the connection (approximately 16 seconds) and the pages at the
-/// rate of the relay service.
-const KEY_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
     /// its file for the citizen in it.
@@ -75,8 +69,6 @@ pub struct RuntimeConfiguration {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeTimings {
     pub read_interval: Duration,
-    /// For all pages of one request of the keys of the relay service
-    pub key_request_timeout: Duration,
     pub channel: ChannelTimings,
 }
 
@@ -84,7 +76,6 @@ impl RuntimeTimings {
     pub fn new(relay_limits: &RelayLimits) -> Self {
         Self {
             read_interval: LOG_FOLDER_READ_INTERVAL,
-            key_request_timeout: KEY_REQUEST_TIMEOUT,
             channel: ChannelTimings::new(relay_limits),
         }
     }

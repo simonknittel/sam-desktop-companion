@@ -430,7 +430,7 @@ impl TestComputer {
     fn spawn_runtime(&self, relay: &FakeRelay) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
-        timings.key_request_timeout = Duration::from_secs(5);
+        timings.channel.key_page_timeout = Duration::from_secs(5);
         timings.channel.first_reconnect_delay = Duration::from_millis(100);
         timings.channel.maximum_reconnect_delay = Duration::from_millis(200);
 

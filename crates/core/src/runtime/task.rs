@@ -55,7 +55,7 @@ type RelayKeys = Option<HashSet<String>>;
 struct KeyCheck(JoinHandle<RelayKeys>);
 
 impl KeyCheck {
-    fn spawn(channel: &ChannelClient, range: EntryTimeRange, timeout: Duration) -> Self {
+    fn spawn(channel: &ChannelClient, range: EntryTimeRange) -> Self {
         let channel = channel.clone();
         Self(tokio::spawn(async move {
             let query = FeedEntryKeysQuery {
@@ -63,10 +63,7 @@ impl KeyCheck {
                 end: Some(to_iso_date_time(range.end)?),
                 maximum_page_count: MAXIMUM_KEY_PAGES,
             };
-            let keys = tokio::time::timeout(timeout, channel.request_feed_entry_keys(query))
-                .await
-                .ok()?
-                .ok()?;
+            let keys = channel.request_feed_entry_keys(query).await.ok()?;
             Some(
                 keys.keys
                     .into_iter()
@@ -1105,11 +1102,7 @@ impl RuntimeTask {
             Some(range) => OlderEntriesStage::CheckingRelay {
                 id,
                 window,
-                relay_check: KeyCheck::spawn(
-                    &self.channel,
-                    range,
-                    self.timings.key_request_timeout,
-                ),
+                relay_check: KeyCheck::spawn(&self.channel, range),
                 entries,
             },
             None => OlderEntriesStage::WaitingForConfirmation {
