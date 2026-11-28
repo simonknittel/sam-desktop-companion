@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use companion_core::channel::ConnectionTokenError;
-use companion_core::log_file::EntryWindow;
+use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginDefinitions, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
@@ -45,6 +45,15 @@ pub enum PreparationProblem {
     AccessDenied,
     /// A defect of the program
     NotStarted,
+}
+
+/// Why the selected folder did not change the installation folder
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderSelectionProblem {
+    DialogNotOpened,
+    /// The selected folder is not in an installation folder of Star
+    /// Citizen. The previous folder stays.
+    NoInstallationFolder,
 }
 
 enum PreparationError {
@@ -103,7 +112,7 @@ pub struct Companion {
     is_logging_out: bool,
     runtime: RuntimeSlot,
     is_autostart_failed: bool,
-    is_folder_dialog_failed: bool,
+    folder_selection_problem: Option<FolderSelectionProblem>,
     is_quitting: bool,
     _login_task: Task<()>,
 }
@@ -156,7 +165,7 @@ impl Companion {
             is_logging_out: false,
             runtime: RuntimeSlot::None,
             is_autostart_failed: false,
-            is_folder_dialog_failed: false,
+            folder_selection_problem: None,
             is_quitting: false,
             _login_task: login_task,
         };
@@ -229,14 +238,15 @@ impl Companion {
         self.is_settings_save_failed
     }
 
-    pub fn is_folder_dialog_failed(&self) -> bool {
-        self.is_folder_dialog_failed
+    pub fn folder_selection_problem(&self) -> Option<FolderSelectionProblem> {
+        self.folder_selection_problem
     }
 
-    /// A start needs a log folder, like the button of the sharing popover
+    /// A start needs an installation folder, like the button of the sharing
+    /// popover
     pub fn can_start(&self) -> bool {
         self.snapshot()
-            .is_some_and(|snapshot| snapshot.log_folder.path().is_some())
+            .is_some_and(|snapshot| snapshot.installation_folder.path().is_some())
     }
 
     fn save_settings(&mut self) {
@@ -280,7 +290,7 @@ impl Companion {
         let settings_folder = self.settings_folder.path().to_path_buf();
         let runtime_id = self.settings.runtime_id.clone();
         let runtime_version = self.runtime_version.clone();
-        let log_folder = self.settings.log_folder.clone();
+        let installation_folder = self.settings.installation_folder.clone();
         let preparation = tokio_bridge::spawn(cx, async move {
             let identity = token_source
                 .request_identity()
@@ -291,11 +301,12 @@ impl Companion {
                 citizen_id: identity.citizen_id.clone(),
                 runtime_id,
                 runtime_version,
-                log_folder,
+                installation_folder,
                 timings: None,
             };
-            // The load of the patterns and the check of the log folder block
-            // the thread, for example for some seconds with a network drive
+            // The load of the patterns and the check of the installation
+            // folder block the thread, for example for some seconds with a
+            // network drive
             let spawned = tokio::task::spawn_blocking(move || {
                 RuntimeHandle::spawn(configuration, token_source)
             })
@@ -372,12 +383,18 @@ impl Companion {
     }
 
     fn use_runtime(&mut self, citizen_id: String, handle: RuntimeHandle, cx: &mut Context<Self>) {
+        let mut snapshots = handle.snapshot();
+        let snapshot = snapshots.borrow_and_update().clone();
+        // The owner can select a folder while the runtime starts
+        if let Some(folder) = &self.settings.installation_folder
+            && snapshot.installation_folder.path() != Some(folder)
+        {
+            let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
+        }
         if self.settings.is_runtime_started {
             let _ = handle.send(RuntimeCommand::Start);
         }
 
-        let mut snapshots = handle.snapshot();
-        let snapshot = snapshots.borrow_and_update().clone();
         let snapshot_task = cx.spawn(async move |this, cx| {
             while snapshots.changed().await.is_ok() {
                 let snapshot = snapshots.borrow_and_update().clone();
@@ -402,12 +419,7 @@ impl Companion {
         let RuntimeSlot::Ready(runtime) = &mut self.runtime else {
             return;
         };
-        let log_folder = snapshot.log_folder.path().cloned();
         runtime.snapshot = snapshot;
-        if log_folder.is_some() && log_folder != self.settings.log_folder {
-            self.settings.log_folder = log_folder;
-            self.save_settings();
-        }
         cx.notify();
     }
 
@@ -462,32 +474,58 @@ impl Companion {
         }
     }
 
-    pub fn select_log_folder(&mut self, cx: &mut Context<Self>) {
+    /// The owner can select the installation folder or a folder in it
+    /// (see `find_installation_folder`)
+    pub fn select_installation_folder(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
             prompt: Some("Ordner wählen".into()),
         });
-        self.is_folder_dialog_failed = false;
+        self.folder_selection_problem = None;
+        cx.notify();
         cx.spawn(async move |this, cx| {
-            let selected: Result<Option<PathBuf>, ()> = match paths.await {
-                Ok(Ok(paths)) => Ok(paths.and_then(|paths| paths.into_iter().next())),
-                Ok(Err(_)) | Err(_) => Err(()),
+            let selected = match paths.await {
+                Ok(Ok(paths)) => paths.and_then(|paths| paths.into_iter().next()),
+                Ok(Err(_)) | Err(_) => {
+                    tracing::warn!("the folder dialog did not open");
+                    let _ = this.update(cx, |companion, cx| {
+                        companion.folder_selection_problem =
+                            Some(FolderSelectionProblem::DialogNotOpened);
+                        cx.notify();
+                    });
+                    return;
+                }
             };
+            let Some(selected) = selected else {
+                return;
+            };
+            let installation_folder = cx
+                .background_executor()
+                .spawn(async move { find_installation_folder(&selected) })
+                .await;
             let _ = this.update(cx, |companion, cx| {
-                match selected {
-                    Ok(Some(path)) => companion.send(RuntimeCommand::SelectLogFolder(path)),
-                    Ok(None) => {}
-                    Err(()) => {
-                        tracing::warn!("the folder dialog did not open");
-                        companion.is_folder_dialog_failed = true;
+                match installation_folder {
+                    Some(folder) => companion.use_installation_folder(folder),
+                    None => {
+                        tracing::info!("the selected folder is not in an installation folder");
+                        companion.folder_selection_problem =
+                            Some(FolderSelectionProblem::NoInstallationFolder);
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Also without a runtime, for example before the sign-in. The runtime
+    /// gets the folder at its start.
+    fn use_installation_folder(&mut self, folder: PathBuf) {
+        self.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
+        self.settings.installation_folder = Some(folder);
+        self.save_settings();
     }
 
     pub fn set_log_entry_types(&mut self, entry_types: Vec<String>, is_on: bool) {

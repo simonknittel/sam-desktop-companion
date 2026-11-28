@@ -2,8 +2,10 @@
 //! "Browser" of the sharing popover (`LogFileConnectorControl`,
 //! `LogFileConnectorGuide`, `LogEntryTypeSettings`)
 
+use std::path::PathBuf;
+
 use companion_core::runtime::{
-    LogEntryTypeCategory, LogFolderState, RuntimeSnapshot, RuntimeStatus,
+    InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot, RuntimeStatus,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, IconName};
@@ -18,7 +20,10 @@ use super::components::{
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
-use crate::texts::{NoteTone, folder_text, log_entry_type_count_text};
+use crate::texts::{
+    NoteTone, channel_folders_text, folder_selection_problem_text, folder_text,
+    log_entry_type_count_text,
+};
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
     v_flex()
@@ -33,7 +38,7 @@ fn guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Ordner",
-            "Wähle den Ordner der Spielversion, zum Beispiel …\\Roberts Space Industries\\StarCitizen\\LIVE. Darin liegen die Datei Game.log und der Ordner logbackups.",
+            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Kanälen darin, zum Beispiel LIVE und PTU. In jedem Kanal liegen die Datei Game.log und der Ordner logbackups.",
         ),
         guide_topic(
             "Auswertung",
@@ -90,7 +95,7 @@ impl MainWindow {
         snapshot: &RuntimeSnapshot,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let is_folder_dialog_failed = self.companion.read(cx).is_folder_dialog_failed();
+        let folder_selection_problem = self.companion.read(cx).folder_selection_problem();
         let toggle_guide = self.toggle_listener(Part::Guide, cx);
         let mut content = vec![
             secondary_text(
@@ -109,11 +114,14 @@ impl MainWindow {
             .into_any_element(),
             self.render_folder_row(snapshot, cx).into_any_element(),
         ];
-        content.extend(folder_notes(snapshot, is_folder_dialog_failed, cx));
+        content.extend(folder_notes(snapshot, cx));
+        content.extend(folder_selection_problem.map(|problem| {
+            note(NoteTone::Error, folder_selection_problem_text(problem), cx).into_any_element()
+        }));
         content.push(self.render_types_part(snapshot, cx).into_any_element());
 
         // Only the log files of the selected folder have entries to upload
-        if snapshot.log_folder.path().is_some() {
+        if snapshot.installation_folder.path().is_some() {
             content.push(self.render_older_entries_part(snapshot, cx));
         }
         content
@@ -121,25 +129,49 @@ impl MainWindow {
 
     fn render_folder_row(&self, snapshot: &RuntimeSnapshot, cx: &App) -> impl IntoElement {
         let entity = self.companion.clone();
-        let (label, kind) = match snapshot.log_folder {
-            LogFolderState::NotSelected => ("Ordner wählen", ButtonKind::Primary),
-            LogFolderState::Readable { .. } | LogFolderState::NotReadable { .. } => {
-                ("Ordner ändern", ButtonKind::Muted)
+        let folder = &snapshot.installation_folder;
+        let (label, kind) = match folder {
+            InstallationFolderState::NotSelected => ("Ordner wählen", ButtonKind::Primary),
+            InstallationFolderState::Readable { .. }
+            | InstallationFolderState::NotReadable { .. } => ("Ordner ändern", ButtonKind::Muted),
+        };
+        let channel_folders = match folder {
+            InstallationFolderState::Readable {
+                channel_folders, ..
+            } => channel_folders_text(channel_folders),
+            InstallationFolderState::NotSelected | InstallationFolderState::NotReadable { .. } => {
+                channel_folders_text(&[])
             }
         };
         h_flex()
             .gap_2()
             .items_center()
             .justify_between()
-            .child(div().flex_1().min_w_0().child(definition_row(
-                "Ordner",
-                truncated_text("folder-path", folder_text(&snapshot.log_folder).into()),
-                cx,
-            )))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(definition_row(
+                        "Ordner",
+                        truncated_text(
+                            "folder-path",
+                            folder_text(folder.path().map(PathBuf::as_path)).into(),
+                        ),
+                        cx,
+                    ))
+                    .child(definition_row(
+                        "Kanäle",
+                        truncated_text("channel-folders", channel_folders.into()),
+                        cx,
+                    )),
+            )
             .child(
                 button("select-folder", Some(IconName::FolderOpen), label, kind, cx).on_click(
                     move |_, _, cx| {
-                        entity.update(cx, |companion, cx| companion.select_log_folder(cx));
+                        entity.update(cx, |companion, cx| {
+                            companion.select_installation_folder(cx);
+                        });
                     },
                 ),
             )
@@ -174,44 +206,29 @@ impl MainWindow {
     }
 }
 
-fn folder_notes(
-    snapshot: &RuntimeSnapshot,
-    is_folder_dialog_failed: bool,
-    cx: &App,
-) -> Vec<AnyElement> {
-    let mut notes = Vec::new();
-    match &snapshot.log_folder {
-        LogFolderState::NotReadable { .. } => notes.push(
-            note(
-                NoteTone::Warning,
-                "Der Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle einen anderen Ordner.",
-                cx,
-            )
-            .into_any_element(),
+fn folder_notes(snapshot: &RuntimeSnapshot, cx: &App) -> Option<AnyElement> {
+    let (tone, text) = match &snapshot.installation_folder {
+        InstallationFolderState::NotReadable { .. } => (
+            NoteTone::Warning,
+            "Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle einen anderen Ordner.",
         ),
-        LogFolderState::Readable {
+        InstallationFolderState::Readable {
+            channel_folders, ..
+        } if channel_folders.is_empty() => (
+            NoteTone::Warning,
+            "Im Star-Citizen-Ordner gibt es keinen Kanal mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
+        ),
+        InstallationFolderState::Readable {
             log_file_count: 0, ..
-        } => notes.push(
-            note(
-                NoteTone::Info,
-                "In diesem Ordner gibt es keine Log-Dateien. Wähle den Ordner der Spielversion, zum Beispiel …\\StarCitizen\\LIVE.",
-                cx,
-            )
-            .into_any_element(),
+        } => (
+            NoteTone::Info,
+            "Es gibt noch keine Log-Dateien. Star Citizen schreibt sie, sobald du das Spiel startest.",
         ),
-        LogFolderState::Readable { .. } | LogFolderState::NotSelected => {}
-    }
-    if is_folder_dialog_failed {
-        notes.push(
-            note(
-                NoteTone::Error,
-                "Der Dialog zur Auswahl des Ordners konnte nicht geöffnet werden.",
-                cx,
-            )
-            .into_any_element(),
-        );
-    }
-    notes
+        InstallationFolderState::Readable { .. } | InstallationFolderState::NotSelected => {
+            return None;
+        }
+    };
+    Some(note(tone, text, cx).into_any_element())
 }
 
 /// Two columns, like `sm:columns-2` of the sharing popover. A category does

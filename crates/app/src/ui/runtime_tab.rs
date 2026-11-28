@@ -134,7 +134,7 @@ impl MainWindow {
         // The connector shows the next step for a missing folder
         if let Some(problem) = snapshot
             .problem
-            .filter(|problem| *problem != RuntimeProblem::NoLogFolder)
+            .filter(|problem| *problem != RuntimeProblem::NoInstallationFolder)
         {
             notes.push(note(NoteTone::Error, runtime_problem_text(problem), cx).into_any_element());
         }
@@ -142,7 +142,7 @@ impl MainWindow {
             notes.push(
                 note(
                     NoteTone::Info,
-                    "Wähle unter „Connectors“ › „Game Logs“ den Log-Ordner aus, um die Runtime zu starten.",
+                    "Wähle unter „Connectors“ › „Game Logs“ den Star-Citizen-Ordner aus, um die Runtime zu starten.",
                     cx,
                 )
                 .into_any_element(),

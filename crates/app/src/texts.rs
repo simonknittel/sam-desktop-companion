@@ -2,6 +2,8 @@
 //! sharing popover of SAM. A text that talks about the browser in the popover
 //! has its own text here.
 
+use std::path::{Path, PathBuf};
+
 use chrono::{DateTime, Local, Utc};
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
 use companion_core::login::{
@@ -10,11 +12,12 @@ use companion_core::login::{
 };
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{
-    LogEntryTypeCategory, LogFolderState, OlderEntriesError, RuntimeProblem, RuntimeSnapshot,
-    RuntimeStatus, UploadSummary,
+    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
+    UploadSummary,
 };
 
 use crate::PROGRAM_NAME;
+use crate::companion::FolderSelectionProblem;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteTone {
@@ -116,7 +119,7 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
 
 pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
     match problem {
-        RuntimeProblem::NoLogFolder => "Wähle zuerst den Log-Ordner aus.",
+        RuntimeProblem::NoInstallationFolder => "Wähle zuerst den Star-Citizen-Ordner aus.",
         RuntimeProblem::LocalAccessNotLoaded => {
             "Deine Einstellungen der Typen konnten nicht gelesen werden. Alle Typen sind aus. Die nächste Änderung speichert sie neu."
         }
@@ -130,7 +133,7 @@ pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
     match error {
         OlderEntriesError::NotRunning => NOT_RUNNING_TEXT,
         OlderEntriesError::RelayNotAvailable => RELAY_NOT_AVAILABLE_TEXT,
-        OlderEntriesError::ReadFailed => "Der Log-Ordner konnte nicht gelesen werden.",
+        OlderEntriesError::ReadFailed => "Die Log-Dateien konnten nicht gelesen werden.",
         OlderEntriesError::TooManyEntries => {
             "Der Zeitraum enthält zu viele Einträge. Wähle einen kürzeren Zeitraum."
         }
@@ -144,10 +147,34 @@ pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
 }
 
 /// The full path, also for a folder that cannot be read
-pub fn folder_text(state: &LogFolderState) -> String {
-    match state.path() {
+pub fn folder_text(path: Option<&Path>) -> String {
+    match path {
         None => "Nicht ausgewählt".to_owned(),
         Some(path) => path.display().to_string(),
+    }
+}
+
+/// The names of the channel folders, for example `LIVE, PTU`
+pub fn channel_folders_text(channel_folders: &[PathBuf]) -> String {
+    if channel_folders.is_empty() {
+        return "Keine".to_owned();
+    }
+    channel_folders
+        .iter()
+        .filter_map(|folder| folder.file_name())
+        .map(|name| name.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn folder_selection_problem_text(problem: FolderSelectionProblem) -> &'static str {
+    match problem {
+        FolderSelectionProblem::DialogNotOpened => {
+            "Der Dialog zur Auswahl des Ordners konnte nicht geöffnet werden."
+        }
+        FolderSelectionProblem::NoInstallationFolder => {
+            "In diesem Ordner ist Star Citizen nicht installiert. Wähle den Ordner StarCitizen, zum Beispiel …\\Roberts Space Industries\\StarCitizen, oder einen Ordner darin."
+        }
     }
 }
 
