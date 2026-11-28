@@ -21,8 +21,8 @@ struct ExpectedMatchesFile {
 struct ExpectedFile {
     path: String,
     session_start_from_file_name: Option<String>,
-    game_channel: Option<String>,
-    game_version: Option<String>,
+    game_environment: Option<String>,
+    game_build: Option<String>,
     matches: Vec<ExpectedMatch>,
 }
 
@@ -117,8 +117,8 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
                     found.iso_date,
                     found.raw_line,
                     found.hash,
-                    found.game_channel,
-                    found.game_version,
+                    found.game_environment,
+                    found.game_build,
                 )
             })
             .collect();
@@ -133,8 +133,8 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
                     expected.iso_date,
                     expected.raw_line_with_marker,
                     expected.hash,
-                    expected_file.game_channel.clone(),
-                    expected_file.game_version.clone(),
+                    expected_file.game_environment.clone(),
+                    expected_file.game_build.clone(),
                 )
             })
             .collect();

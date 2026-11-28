@@ -1,6 +1,6 @@
 //! The header of a log file (decision 17, `logFileHeader.ts` of SAM): the
-//! game channel and the game version that each entry of the file gets. The
-//! rule is in `shared/definitions/README.md`.
+//! game environment and the build number that each entry of the file gets.
+//! The rule is in `shared/definitions/README.md`.
 
 use std::fmt;
 
@@ -19,8 +19,8 @@ const VALUE_GROUP: &str = "value";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HeaderField {
-    GameChannel,
-    GameVersion,
+    GameEnvironment,
+    GameBuild,
 }
 
 impl HeaderField {
@@ -28,8 +28,8 @@ impl HeaderField {
     /// protocol
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::GameChannel => "game_channel",
-            Self::GameVersion => "game_version",
+            Self::GameEnvironment => "game_environment",
+            Self::GameBuild => "game_build",
         }
     }
 }
@@ -84,19 +84,19 @@ struct HeaderFieldDefinition {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogFileHeader {
     /// The name of the environment folder, for example `LIVE`. Never a path.
-    pub game_channel: Option<String>,
-    /// For example `4.4.159.10512345`
-    pub game_version: Option<String>,
+    pub game_environment: Option<String>,
+    /// The build number, for example `13220821`
+    pub game_build: Option<String>,
 }
 
 impl LogFileHeader {
     pub(crate) const EMPTY: Self = Self {
-        game_channel: None,
-        game_version: None,
+        game_environment: None,
+        game_build: None,
     };
 
     fn is_complete(&self) -> bool {
-        self.game_channel.is_some() && self.game_version.is_some()
+        self.game_environment.is_some() && self.game_build.is_some()
     }
 }
 
@@ -172,8 +172,8 @@ fn compile(field: HeaderField, source: &str) -> Result<Regex, HeaderRuleError> {
 pub(crate) struct LogFileHeaderRule {
     /// The first lines of a file are the header
     line_count: u64,
-    game_channel: HeaderFieldRule,
-    game_version: HeaderFieldRule,
+    game_environment: HeaderFieldRule,
+    game_build: HeaderFieldRule,
 }
 
 impl LogFileHeaderRule {
@@ -194,15 +194,15 @@ impl LogFileHeaderRule {
 
         Ok(Self {
             line_count: definition.line_count,
-            game_channel: find_rule(HeaderField::GameChannel)?,
-            game_version: find_rule(HeaderField::GameVersion)?,
+            game_environment: find_rule(HeaderField::GameEnvironment)?,
+            game_build: find_rule(HeaderField::GameBuild)?,
         })
     }
 
     pub fn value_check(&self, field: HeaderField) -> &ValueCheck {
         match field {
-            HeaderField::GameChannel => &self.game_channel.value_check,
-            HeaderField::GameVersion => &self.game_version.value_check,
+            HeaderField::GameEnvironment => &self.game_environment.value_check,
+            HeaderField::GameBuild => &self.game_build.value_check,
         }
     }
 
@@ -221,8 +221,8 @@ impl LogFileHeaderRule {
             let line = line.strip_suffix('\n').unwrap_or(line);
             let line = line.strip_suffix('\r').unwrap_or(line);
             for (rule, value) in [
-                (&self.game_channel, &mut header.game_channel),
-                (&self.game_version, &mut header.game_version),
+                (&self.game_environment, &mut header.game_environment),
+                (&self.game_build, &mut header.game_build),
             ] {
                 if value.is_none() {
                     *value = rule.find_value(line);
@@ -248,8 +248,8 @@ mod tests {
     struct HeaderCase {
         description: String,
         lines: Vec<String>,
-        game_channel: Option<String>,
-        game_version: Option<String>,
+        game_environment: Option<String>,
+        game_build: Option<String>,
     }
 
     fn read_cases() -> Vec<HeaderCase> {
@@ -266,8 +266,8 @@ mod tests {
 
         for case in read_cases() {
             let expected = LogFileHeader {
-                game_channel: case.game_channel.clone(),
-                game_version: case.game_version.clone(),
+                game_environment: case.game_environment.clone(),
+                game_build: case.game_build.clone(),
             };
 
             // A complete file: its last line has no line end

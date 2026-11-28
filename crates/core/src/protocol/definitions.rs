@@ -146,8 +146,8 @@ pub struct SharedDefinitions {
     log_entry_types: BTreeSet<String>,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
-    game_channel_check: ValueCheck,
-    game_version_check: ValueCheck,
+    game_environment_check: ValueCheck,
+    game_build_check: ValueCheck,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -266,8 +266,10 @@ impl SharedDefinitions {
                 .into_iter()
                 .map(|pattern| pattern.entry_type)
                 .collect(),
-            game_channel_check: header_rule.value_check(HeaderField::GameChannel).clone(),
-            game_version_check: header_rule.value_check(HeaderField::GameVersion).clone(),
+            game_environment_check: header_rule
+                .value_check(HeaderField::GameEnvironment)
+                .clone(),
+            game_build_check: header_rule.value_check(HeaderField::GameBuild).clone(),
         })
     }
 
@@ -343,8 +345,8 @@ impl SharedDefinitions {
     /// log entries has the same check.
     pub fn is_valid_header_value(&self, field: HeaderField, value: &str) -> bool {
         match field {
-            HeaderField::GameChannel => self.game_channel_check.accepts(value),
-            HeaderField::GameVersion => self.game_version_check.accepts(value),
+            HeaderField::GameEnvironment => self.game_environment_check.accepts(value),
+            HeaderField::GameBuild => self.game_build_check.accepts(value),
         }
     }
 

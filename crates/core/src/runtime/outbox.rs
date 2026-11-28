@@ -40,8 +40,8 @@ fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
         raw_line: entry.raw_line.clone(),
         event_at: IsoDateTime::parse(&event_at).ok()?,
         line_number: u32::try_from(line_number).ok()?,
-        game_channel: entry.game_channel.clone(),
-        game_version: entry.game_version.clone(),
+        game_environment: entry.game_environment.clone(),
+        game_build: entry.game_build.clone(),
     })
 }
 

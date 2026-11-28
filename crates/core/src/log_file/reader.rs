@@ -69,8 +69,8 @@ pub struct RawMatch {
     /// has the number 1.
     pub line_number: u64,
     /// The values of the header of the file of the match
-    pub game_channel: Option<String>,
-    pub game_version: Option<String>,
+    pub game_environment: Option<String>,
+    pub game_build: Option<String>,
 }
 
 #[derive(Debug)]
@@ -298,8 +298,8 @@ fn collect_match(
         raw_line,
         line_number: line_numbering.line_number(line_start),
         // `read_file` sets the values of the header
-        game_channel: None,
-        game_version: None,
+        game_environment: None,
+        game_build: None,
     });
 }
 
@@ -384,8 +384,8 @@ fn read_file(
     );
     // Each entry gets the values of the header of its file
     for found in &mut collected.matches {
-        found.game_channel.clone_from(&header.game_channel);
-        found.game_version.clone_from(&header.game_version);
+        found.game_environment.clone_from(&header.game_environment);
+        found.game_build.clone_from(&header.game_build);
     }
 
     let iso_date_before_last_line = find_preceding_iso_date(&text, last_line_in_text.start);

@@ -85,8 +85,8 @@ fn create_log_entries(
                 raw_line: format!("line {line_number}"),
                 event_at: IsoDateTime::parse("2026-11-23T20:00:00.000Z").expect("a valid time"),
                 line_number,
-                game_channel: Some("LIVE".to_owned()),
-                game_version: Some("4.4.160.10523456".to_owned()),
+                game_environment: Some("LIVE".to_owned()),
+                game_build: Some("10523456".to_owned()),
             })
             .collect(),
     }

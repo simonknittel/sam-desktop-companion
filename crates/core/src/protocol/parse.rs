@@ -299,8 +299,8 @@ fn parse_log_entry(value: &Value, definitions: &SharedDefinitions) -> FieldResul
         )?,
         event_at: checked_text(field(entry, "event_at")?, IsoDateTime::parse)?,
         line_number: int32(field(entry, "line_number")?, 1)?,
-        game_channel: header_value(entry, HeaderField::GameChannel, definitions)?,
-        game_version: header_value(entry, HeaderField::GameVersion, definitions)?,
+        game_environment: header_value(entry, HeaderField::GameEnvironment, definitions)?,
+        game_build: header_value(entry, HeaderField::GameBuild, definitions)?,
     })
 }
 

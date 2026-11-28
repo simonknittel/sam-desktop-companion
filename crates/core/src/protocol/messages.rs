@@ -110,10 +110,10 @@ pub struct LogEntry {
     pub line_number: u32,
     /// From the header of the log file, for example `LIVE`: only the name
     /// of the environment folder, never a path. Null without a valid value.
-    pub game_channel: Option<String>,
-    /// From the header of the log file, for example `4.4.159.10512345`.
-    /// Null without a valid value.
-    pub game_version: Option<String>,
+    pub game_environment: Option<String>,
+    /// The build number from the header of the log file, for example
+    /// `13220821`. Null without a valid value.
+    pub game_build: Option<String>,
 }
 
 /// The keys of the own entries that the relay service has, for a time window

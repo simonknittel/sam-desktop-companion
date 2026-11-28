@@ -227,10 +227,12 @@ fn skips_a_line_with_the_marker_above_the_length_limit_of_the_relay() {
 
 #[test]
 fn keeps_the_header_for_the_later_reads_and_forgets_it_for_a_replaced_file() {
-    // A byte order mark, and a line of the version that the game still writes
-    const HEADER: &str = "\u{feff}<2026-11-25T19:42:06.738Z> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE\\Bin64\\StarCitizen.exe\r\n<2026-11-25T19:42:06.738Z> FileVersion: 4.10.201.48085";
-    let header_values = |found: &RawMatch| (found.game_channel.clone(), found.game_version.clone());
-    let live_values = (Some("LIVE".to_owned()), Some("4.10.201.48085".to_owned()));
+    // A byte order mark, and a line of the environment that the game still
+    // writes
+    const HEADER: &str = "\u{feff}<2026-11-25T19:42:06.738Z> BackupNameAttachment=\" Build(13220821) 25 Nov 26 (20 41 58)\"  -- used by backup system\r\n<2026-11-25T19:42:06.738Z> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\LIVE\\Bin64\\StarCitizen.exe";
+    let header_values =
+        |found: &RawMatch| (found.game_environment.clone(), found.game_build.clone());
+    let live_values = (Some("LIVE".to_owned()), Some("13220821".to_owned()));
     let mut reader = LogFileReader::new(rules());
     reader.read(&[MemoryLogFile::live(HEADER, 1)], || false);
 

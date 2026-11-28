@@ -1,9 +1,9 @@
 //! The log file connector: it reads `Game.log` and the backups of each
 //! environment folder of the game, and finds the log entries of the shared
-//! patterns. Each entry gets the game channel and the game version of the
-//! header of its file. It gives the same matches, lines, times, line numbers,
-//! hashes and header values as the TypeScript connector of SAM (principle 11
-//! of the concept).
+//! patterns. Each entry gets the game environment and the build number of
+//! the header of its file. It gives the same matches, lines, times, line
+//! numbers, hashes and header values as the TypeScript connector of SAM
+//! (principle 11 of the concept).
 
 mod definitions;
 mod file_system;
