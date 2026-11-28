@@ -32,9 +32,10 @@ use crate::theme::SamColors;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
-/// same layout
+/// same layout. The owner changes only the height of the main window.
 pub const WINDOW_WIDTH: f32 = 672.;
 pub const WINDOW_HEIGHT: f32 = 760.;
+pub const WINDOW_MIN_HEIGHT: f32 = 360.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MainTab {

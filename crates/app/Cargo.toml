@@ -24,8 +24,12 @@ tracing = "=0.1.44"
 url = "=2.5.8"
 
 [target.'cfg(windows)'.dependencies]
+# The subclass of the main window (src/fixed_width.rs), with the versions of
+# GPUI
+raw-window-handle = "=0.6.2"
 # The name of the named pipe of the hand-over
 sha2 = "=0.10.9"
+windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "=0.6.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]

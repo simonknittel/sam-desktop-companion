@@ -5,6 +5,8 @@ mod arguments;
 mod autostart;
 mod command_line;
 mod companion;
+#[cfg(windows)]
+mod fixed_width;
 mod handover;
 mod older_entries;
 mod texts;
@@ -31,7 +33,7 @@ use crate::arguments::Arguments;
 use crate::companion::{Companion, GlobalCompanion, ProgramStart};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{OpenMainWindow, QuitProgram, ToggleRuntime};
-use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_WIDTH};
+use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
 use crate::url_scheme::OpenUrl;
 
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
@@ -196,7 +198,10 @@ fn open_main_window(cx: &mut App) {
         )),
         titlebar: Some(ui::titlebar_options()),
         app_id: Some(APP_ID.to_owned()),
-        window_min_size: Some(size(px(480.), px(360.))),
+        // The window cannot become narrower. On Windows, `fixed_width` also
+        // keeps it from becoming wider. On Linux, GPUI gives the compositor
+        // no maximum size, thus there the window can become wider.
+        window_min_size: Some(size(px(WINDOW_WIDTH), px(WINDOW_MIN_HEIGHT))),
         ..Default::default()
     };
     let companion = companion::companion(cx);
@@ -204,6 +209,8 @@ fn open_main_window(cx: &mut App) {
         cx.new(|cx| MainWindow::new(companion, has_tray, window, cx))
     }) {
         Ok((handle, _)) => {
+            #[cfg(windows)]
+            fixed_width::keep_width(handle, cx);
             cx.global_mut::<MainWindowState>().handle = Some(handle);
             cx.activate(true);
         }

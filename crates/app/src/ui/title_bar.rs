@@ -2,14 +2,17 @@
 //!
 //! - Windows: the bar replaces the title bar of the system
 //!   (`appears_transparent`). The hit test of GPUI gives the areas of the bar
-//!   (`WindowControlArea`) to Windows. Thus Windows itself moves the window,
-//!   maximizes it at a double click, snaps it to the edges of the screen, and
-//!   shows the snap layouts at the maximize button.
+//!   (`WindowControlArea`) to Windows. Thus Windows itself moves the window
+//!   and snaps it to the edges of the screen.
 //! - Linux: the desktop draws the frame (server-side decorations, the default
 //!   of GPUI), and the bar has no window buttons. A desktop without
 //!   server-side decorations (for example GNOME on Wayland) gives client-side
 //!   decorations. Then the bar also has the window buttons and moves the
 //!   window, and the root of GPUI Kit draws the resize borders.
+//!
+//! The bar has no maximize button and does not maximize at a double click:
+//! a maximize changes the width, and the owner changes only the height of
+//! the main window (see `crate::fixed_width`).
 
 use gpui_kit::base::{Button, GlobalState, h_flex};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
@@ -93,11 +96,9 @@ struct DragPress {
 }
 
 /// For client-side decorations on Linux. The move starts at the first motion
-/// after the press, thus a double click stays a double click.
+/// after the press.
 fn move_window_on_drag(area: Stateful<Div>, window: &mut Window, cx: &mut App) -> Stateful<Div> {
     let press = window.use_keyed_state("title-bar-drag-press", cx, |_, _| DragPress::default());
-    let controls = window.window_controls();
-    let can_maximize = window.is_resizable() && controls.maximize;
 
     area.on_mouse_down(
         MouseButton::Left,
@@ -116,14 +117,7 @@ fn move_window_on_drag(area: Stateful<Div>, window: &mut Window, cx: &mut App) -
             press.is_pressed = false;
         }),
     )
-    .when(can_maximize, |area| {
-        area.on_click(|event, window, _| {
-            if event.click_count() == 2 {
-                window.zoom_window();
-            }
-        })
-    })
-    .when(controls.window_menu, |area| {
+    .when(window.window_controls().window_menu, |area| {
         area.on_mouse_down(MouseButton::Right, |event, window, _| {
             window.show_window_menu(event.position);
         })
@@ -133,18 +127,13 @@ fn move_window_on_drag(area: Stateful<Div>, window: &mut Window, cx: &mut App) -
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowButton {
     Minimize,
-    Maximize,
-    Restore,
     Close,
 }
 
 impl WindowButton {
-    /// Maximize and Restore have the same id, thus the button keeps its state
-    /// when the window changes between the two
     fn id(self) -> &'static str {
         match self {
             Self::Minimize => "window-minimize",
-            Self::Maximize | Self::Restore => "window-maximize",
             Self::Close => "window-close",
         }
     }
@@ -152,8 +141,6 @@ impl WindowButton {
     fn label(self) -> &'static str {
         match self {
             Self::Minimize => "Minimieren",
-            Self::Maximize => "Maximieren",
-            Self::Restore => "Wiederherstellen",
             Self::Close => "Schließen",
         }
     }
@@ -161,8 +148,6 @@ impl WindowButton {
     fn icon(self) -> IconName {
         match self {
             Self::Minimize => IconName::WindowMinimize,
-            Self::Maximize => IconName::WindowMaximize,
-            Self::Restore => IconName::WindowRestore,
             Self::Close => IconName::WindowClose,
         }
     }
@@ -170,25 +155,13 @@ impl WindowButton {
     fn area(self) -> WindowControlArea {
         match self {
             Self::Minimize => WindowControlArea::Min,
-            Self::Maximize | Self::Restore => WindowControlArea::Max,
             Self::Close => WindowControlArea::Close,
-        }
-    }
-
-    /// GPUI on Windows can maximize a window, but cannot restore it (`zoom`
-    /// only maximizes). Thus on Windows, only the pointer uses the maximize
-    /// button. The keyboard uses Windows + Up arrow and Windows + Down arrow.
-    fn is_focusable(self) -> bool {
-        match self {
-            Self::Minimize | Self::Close => true,
-            Self::Maximize | Self::Restore => !cfg!(target_os = "windows"),
         }
     }
 
     fn run(self, window: &mut Window) {
         match self {
             Self::Minimize => window.minimize_window(),
-            Self::Maximize | Self::Restore => window.zoom_window(),
             // Like the close button of the system: the observer of the
             // closed windows keeps the program in the tray
             Self::Close => window.remove_window(),
@@ -197,21 +170,13 @@ impl WindowButton {
 }
 
 fn window_buttons(window: &Window, cx: &App) -> impl IntoElement {
-    let controls = window.window_controls();
-    let maximize = if window.is_maximized() {
-        WindowButton::Restore
-    } else {
-        WindowButton::Maximize
-    };
+    let can_minimize = window.is_minimizable() && window.window_controls().minimize;
 
     h_flex()
         .flex_none()
         .h_full()
-        .when(window.is_minimizable() && controls.minimize, |buttons| {
+        .when(can_minimize, |buttons| {
             buttons.child(window_button(WindowButton::Minimize, cx))
-        })
-        .when(window.is_resizable() && controls.maximize, |buttons| {
-            buttons.child(window_button(maximize, cx))
         })
         .child(window_button(WindowButton::Close, cx))
 }
@@ -224,7 +189,7 @@ fn window_button(button: WindowButton, cx: &App) -> Button {
             theme.primary_foreground,
             theme.primary_active,
         ),
-        WindowButton::Minimize | WindowButton::Maximize | WindowButton::Restore => (
+        WindowButton::Minimize => (
             SamColors::hover_background(),
             theme.foreground,
             SamColors::active_background(),
@@ -234,7 +199,6 @@ fn window_button(button: WindowButton, cx: &App) -> Button {
 
     Button::new(button.id())
         .accessibility_label(button.label())
-        .focusable(button.is_focusable())
         .flex_none()
         .w(WINDOW_BUTTON_WIDTH)
         .h_full()
