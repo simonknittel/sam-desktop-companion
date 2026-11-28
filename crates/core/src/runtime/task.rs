@@ -38,11 +38,6 @@ use crate::protocol::{
     LogEntry, SharedDefinitions,
 };
 
-/// `MAXIMUM_KEY_PAGES` of the browser runtime: 2 times the entries of the
-/// store with the maximum keys of a page. Above it, the runtime sends the
-/// entries without a check, and the relay service removes the duplicates.
-const MAXIMUM_KEY_PAGES: u32 = 50;
-
 /// The runtime gives the channel this number of batches at one time (see
 /// `Outbox`)
 const BATCHES_IN_CHANNEL: usize = 2;
@@ -78,9 +73,8 @@ fn create_key_query(entries: &[Arc<RawMatch>]) -> Option<FeedEntryKeysQuery> {
     // The end of the window is exclusive
     let end = newest.checked_add_signed(TimeDelta::milliseconds(1))?;
     Some(FeedEntryKeysQuery {
-        start: Some(IsoDateTime::from_date_time(oldest)?),
-        end: Some(IsoDateTime::from_date_time(end)?),
-        maximum_page_count: MAXIMUM_KEY_PAGES,
+        start: IsoDateTime::from_date_time(oldest)?,
+        end: IsoDateTime::from_date_time(end)?,
     })
 }
 

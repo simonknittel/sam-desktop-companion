@@ -102,6 +102,7 @@ pub struct RelayLimits {
     pub presence_lease_milliseconds: u64,
     pub upload_burst_batches: u32,
     pub maximum_feed_entry_keys_per_page: usize,
+    pub maximum_feed_entry_key_pages_per_check: u32,
     pub feed_entry_key_request_interval_milliseconds: u64,
     pub feed_entry_key_request_burst_size: u32,
     pub maximum_errors_per_minute: u32,

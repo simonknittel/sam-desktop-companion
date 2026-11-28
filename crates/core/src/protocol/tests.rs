@@ -117,12 +117,19 @@ fn json_texts(value: &Value) -> BTreeSet<String> {
         .collect()
 }
 
-fn json_keys(value: &Value) -> BTreeSet<String> {
-    value
-        .as_object()
-        .expect("an object")
-        .keys()
-        .cloned()
+/// The `const` of the property `type` of each message of the schema
+fn message_types(schema: &str) -> BTreeSet<String> {
+    let schema: Value = serde_json::from_str(schema).expect("the schema is JSON");
+    schema["oneOf"]
+        .as_array()
+        .expect("a list of the messages")
+        .iter()
+        .map(|message| {
+            message["properties"]["type"]["const"]
+                .as_str()
+                .expect("a message type")
+                .to_owned()
+        })
         .collect()
 }
 
@@ -134,12 +141,13 @@ fn the_enums_agree_with_the_shared_definitions() {
 
     assert_eq!(
         texts(UpMessageType::ALL.iter().map(|value| value.as_str())),
-        json_keys(&protocol["up_message_protocol_versions"]),
+        message_types(UP_MESSAGE_SCHEMA),
     );
     assert_eq!(
         texts(DownMessageType::ALL.iter().map(|value| value.as_str())),
-        json_keys(&protocol["down_message_protocol_versions"]),
+        message_types(DOWN_MESSAGE_SCHEMA),
     );
+
     assert_eq!(
         texts(RelayCloseReason::ALL.iter().map(|value| value.as_str())),
         protocol["close_reasons"]
@@ -229,12 +237,6 @@ fn the_relay_service_accepts_the_protocol_version_of_the_channel() {
         .expect("a minimum version")
         ..=protocol["protocol_version"].as_u64().expect("a version");
     assert!(accepted_versions.contains(&u64::from(CHANNEL_PROTOCOL_VERSION)));
-    for message_type in UpMessageType::ALL {
-        let added_in_version = protocol["up_message_protocol_versions"][message_type.as_str()]
-            .as_u64()
-            .expect("a version");
-        assert!(added_in_version <= u64::from(CHANNEL_PROTOCOL_VERSION));
-    }
 }
 
 /// The properties of the content of the message type

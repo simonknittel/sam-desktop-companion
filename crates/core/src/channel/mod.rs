@@ -169,16 +169,15 @@ pub enum ChannelEvent {
 pub type ChannelEvents = mpsc::UnboundedReceiver<ChannelEvent>;
 
 /// A request for the keys of the own `log_entries` that the relay service
-/// has, in a time window on the time of the observation
+/// has, in a time window on the time of the observation. The channel stops
+/// after `maximum_feed_entry_key_pages_per_check` pages of the relay limits:
+/// the relay service removes the duplicates of the entries above them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedEntryKeysQuery {
-    /// Inclusive. None: no limit.
-    pub start: Option<IsoDateTime>,
-    /// Exclusive. None: no limit.
-    pub end: Option<IsoDateTime>,
-    /// The channel stops after this number of pages (at least 1). The relay
-    /// service removes the duplicates of the entries above it.
-    pub maximum_page_count: u32,
+    /// Inclusive
+    pub start: IsoDateTime,
+    /// Exclusive
+    pub end: IsoDateTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

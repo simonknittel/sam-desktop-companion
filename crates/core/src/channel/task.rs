@@ -1021,7 +1021,11 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         request.page_count = request.page_count.saturating_add(1);
 
         let is_last_page = content.next_page_cursor.is_none();
-        if is_last_page || request.page_count >= request.query.maximum_page_count.max(1) {
+        let maximum_page_count = self
+            .definitions
+            .relay_limits()
+            .maximum_feed_entry_key_pages_per_check;
+        if is_last_page || request.page_count >= maximum_page_count {
             if let Some(request) = self.key_requests.pop_front() {
                 let _ = request.answer.send(Ok(request.keys));
             }

@@ -116,16 +116,17 @@ impl ReceivedEntry {
 /// A `feed_entry_keys_request` message
 #[derive(Clone, Debug)]
 struct KeyRequest {
-    start: Option<DateTime<Utc>>,
-    end: Option<DateTime<Utc>>,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
     page_cursor: Option<String>,
 }
 
 impl KeyRequest {
     fn parse(content: &Value) -> Self {
+        let time = |name: &str| parse_time(content[name].as_str().expect("a time"));
         Self {
-            start: content["start"].as_str().map(parse_time),
-            end: content["end"].as_str().map(parse_time),
+            start: time("start"),
+            end: time("end"),
             page_cursor: content["page_cursor"].as_str().map(str::to_owned),
         }
     }
@@ -186,8 +187,8 @@ impl RelayRecord {
             .stored
             .iter()
             .filter(|(key, (event_at, _))| {
-                request.start.is_none_or(|start| *event_at >= start)
-                    && request.end.is_none_or(|end| *event_at < end)
+                *event_at >= request.start
+                    && *event_at < request.end
                     && request
                         .page_cursor
                         .as_ref()
@@ -771,7 +772,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     );
     let key_request = relay.record().key_requests.first().cloned();
     assert_eq!(
-        key_request.and_then(|request| request.end),
+        key_request.map(|request| request.end),
         Some(parse_time(&to_iso_date(
             line_at(3) + TimeDelta::milliseconds(1)
         )))

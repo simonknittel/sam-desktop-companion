@@ -195,12 +195,8 @@ fn parse_feed_entry_keys_request(
 
     Ok(FeedEntryKeysRequestContent {
         capability_id,
-        start: optional(content, "start", |value| {
-            checked_text(value, IsoDateTime::parse)
-        })?,
-        end: optional(content, "end", |value| {
-            checked_text(value, IsoDateTime::parse)
-        })?,
+        start: checked_text(field(content, "start")?, IsoDateTime::parse)?,
+        end: checked_text(field(content, "end")?, IsoDateTime::parse)?,
         page_cursor: optional(content, "page_cursor", |value| {
             checked_text(value, FeedEntryKey::parse)
         })?,

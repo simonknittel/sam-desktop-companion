@@ -123,12 +123,10 @@ pub struct LogEntry {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FeedEntryKeysRequestContent {
     pub capability_id: CapabilityId,
-    /// Inclusive. None: no limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub start: Option<IsoDateTime>,
-    /// Exclusive. None: no limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub end: Option<IsoDateTime>,
+    /// Inclusive
+    pub start: IsoDateTime,
+    /// Exclusive
+    pub end: IsoDateTime,
     /// The `next_page_cursor` of the previous page. None for the first page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_cursor: Option<FeedEntryKey>,

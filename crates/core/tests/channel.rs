@@ -105,6 +105,15 @@ fn get_line_numbers(message: &ReceivedMessage) -> Vec<u64> {
         .collect()
 }
 
+/// A window of one day
+fn create_key_query(day: &str) -> FeedEntryKeysQuery {
+    let time = |text: String| IsoDateTime::parse(&text).expect("a valid time");
+    FeedEntryKeysQuery {
+        start: time(format!("{day}T00:00:00.000Z")),
+        end: time(format!("{day}T23:59:59.999Z")),
+    }
+}
+
 fn create_key(character: char) -> FeedEntryKey {
     FeedEntryKey::parse(&character.to_string().repeat(64)).expect("a valid key")
 }
@@ -473,32 +482,25 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
     let mut channel = TestChannel::spawn(&relay, |_| {});
     let mut connection = channel.connect(&mut relay).await;
 
-    let start = IsoDateTime::parse("2026-11-23T00:00:00.000Z").expect("a valid time");
-    let end = IsoDateTime::parse("2026-11-24T00:00:00.000Z").expect("a valid time");
+    let query = create_key_query("2026-11-23");
     let client = channel.client.clone();
-    let query = FeedEntryKeysQuery {
-        start: Some(start.clone()),
-        end: Some(end.clone()),
-        maximum_page_count: 50,
-    };
-    let keys_request = tokio::spawn(async move { client.request_feed_entry_keys(query).await });
+    let request_query = query.clone();
+    let keys_request =
+        tokio::spawn(async move { client.request_feed_entry_keys(request_query).await });
 
     let first_request = connection.receive().await;
     let client = channel.client.clone();
-    let other_query = FeedEntryKeysQuery {
-        start: None,
-        end: None,
-        maximum_page_count: 50,
-    };
+    let other_query = create_key_query("2026-11-24");
+    let request_query = other_query.clone();
     let other_keys_request =
-        tokio::spawn(async move { client.request_feed_entry_keys(other_query).await });
+        tokio::spawn(async move { client.request_feed_entry_keys(request_query).await });
     connection.assert_no_message(SETTLE_TIME).await;
     first_request.assert_content(
         "feed_entry_keys_request",
         FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
-            start: Some(start.clone()),
-            end: Some(end.clone()),
+            start: query.start.clone(),
+            end: query.end.clone(),
             page_cursor: None,
         },
     );
@@ -515,8 +517,8 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
         "feed_entry_keys_request",
         FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
-            start: Some(start),
-            end: Some(end),
+            start: query.start,
+            end: query.end,
             page_cursor: Some(create_key('b')),
         },
     );
@@ -542,8 +544,8 @@ async fn requests_the_own_entry_keys_page_by_page_and_one_request_at_a_time() {
         "feed_entry_keys_request",
         FeedEntryKeysRequestContent {
             capability_id: CapabilityId::LogEntries,
-            start: None,
-            end: None,
+            start: other_query.start,
+            end: other_query.end,
             page_cursor: None,
         },
     );
@@ -572,11 +574,7 @@ async fn each_page_of_the_own_entry_keys_has_its_own_time_limit() {
     let mut connection = channel.connect(&mut relay).await;
 
     let client = channel.client.clone();
-    let query = FeedEntryKeysQuery {
-        start: None,
-        end: None,
-        maximum_page_count: 50,
-    };
+    let query = create_key_query("2026-11-23");
     let keys_request = tokio::spawn(async move { client.request_feed_entry_keys(query).await });
 
     // Two late answers: together longer than the time limit of one page
