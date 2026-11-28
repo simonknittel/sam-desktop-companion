@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
@@ -31,8 +31,7 @@ use crate::channel::{
     ChannelState, ChannelStatus, ConnectionTokenSource, FeedEntryKeysQuery, PermittedEntries,
 };
 use crate::local_access::{
-    EntryTimeRange, LIVE_PERIOD_RETENTION_MILLISECONDS, LocalAccessLayer, ReadingEnd,
-    RelayUploadState, find_time_range,
+    EntryTimeRange, LocalAccessLayer, ReadingEnd, RelayUploadState, find_time_range,
 };
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
@@ -839,10 +838,15 @@ impl RuntimeTask {
         self.is_read_requested = false;
 
         // The entries that can go up automatically are not older than the
-        // stored live periods
+        // oldest stored live period. Its entries that did not go up yet go
+        // up after the check of the relay (see `run_first_upload`).
+        let now = Utc::now();
         let live_window = EntryWindow {
-            start: Utc::now()
-                .checked_sub_signed(TimeDelta::milliseconds(LIVE_PERIOD_RETENTION_MILLISECONDS)),
+            start: Some(
+                lock(&self.layer)
+                    .oldest_live_period_start(now)
+                    .unwrap_or(now),
+            ),
             end: None,
         };
         let mut windows = vec![live_window];

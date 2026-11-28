@@ -213,6 +213,13 @@ impl LocalAccessLayer {
         self.set_turned_on_at_by_type(turned_on_at_by_type)
     }
 
+    /// The start of the oldest stored live period. Only the entries from
+    /// this time on can go up automatically. None without a live period.
+    pub fn oldest_live_period_start(&self, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let live_periods = prune_live_periods(&self.state.live_periods, now.timestamp_millis());
+        DateTime::from_timestamp_millis(live_periods.periods.first()?.started_at)
+    }
+
     /// Removes all live periods: only the lines that the program reads live
     /// from now on go up automatically. For a different installation folder,
     /// because the periods are the times of the previous folder.

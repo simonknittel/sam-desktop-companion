@@ -13,5 +13,4 @@ pub use layer::{
     RelayUploadState, find_time_range,
 };
 pub use live_periods::LIVE_PERIOD_HEARTBEAT_INTERVAL;
-pub(crate) use live_periods::LIVE_PERIOD_RETENTION_MILLISECONDS;
 pub use storage::{InvalidCitizenIdError, LoadProblem};

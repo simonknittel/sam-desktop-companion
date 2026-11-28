@@ -227,6 +227,7 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
 #[test]
 fn after_a_restart_offers_the_entries_of_the_stored_periods_that_the_relay_does_not_have() {
     let mut computer = Computer::new();
+    let first_run_start = computer.now;
     let mut first_run = computer.start_program();
     first_run
         .set_log_entry_types(&["joinPu"], true, computer.now)
@@ -255,6 +256,11 @@ fn after_a_restart_offers_the_entries_of_the_stored_periods_that_the_relay_does_
         second_run.select_first_uploads(stored_lines, &relay_keys, computer.now),
         [&line_that_did_not_go_up]
     );
+    // The read of the runtime starts at the first stored period
+    assert_eq!(
+        second_run.oldest_live_period_start(computer.now),
+        Some(first_run_start)
+    );
 
     // A different installation folder
     second_run.remove_live_periods().unwrap();
@@ -263,6 +269,17 @@ fn after_a_restart_offers_the_entries_of_the_stored_periods_that_the_relay_does_
             .select_first_uploads(stored_lines, &relay_keys, computer.now)
             .is_empty()
     );
+    assert_eq!(second_run.oldest_live_period_start(computer.now), None);
+
+    drop(second_run);
+
+    // A period older than the retention time is not stored any more
+    let mut third_run = computer.start_program();
+    third_run
+        .stop_reading(ReadingEnd::Stop, computer.now)
+        .unwrap();
+    computer.advance(8 * 24 * 60 * 60);
+    assert_eq!(third_run.oldest_live_period_start(computer.now), None);
 }
 
 #[test]
