@@ -717,6 +717,40 @@ async fn the_entries_of_the_time_of_a_switch_never_go_up() {
 }
 
 #[tokio::test]
+async fn the_entries_in_the_channel_at_a_stop_never_go_up_after_a_new_start() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.start(&["joinPu"]).await;
+
+    // The relay service gets the line, but the stop comes before its `ack`
+    relay.change(|record| record.is_holding_acks = true);
+    computer.write_line(&join_line(Utc::now(), 3101));
+    relay
+        .wait_for(|record| record.received_count("port[3101]") == 1)
+        .await;
+    runtime.send(RuntimeCommand::Stop);
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.status == RuntimeStatus::Stopped
+                && snapshot.channel.status == ChannelStatus::Idle
+        })
+        .await;
+    assert_eq!(runtime.snapshot.borrow().channel.queued_entry_count, 0);
+
+    relay.change(|record| record.is_holding_acks = false);
+    runtime.start(&[]).await;
+    computer.write_line(&join_line(Utc::now(), 3102));
+    relay.wait_for(|record| record.has("port[3102]")).await;
+    tokio::time::sleep(SETTLE_TIME).await;
+
+    let record = relay.record();
+    assert_eq!(record.received_count("port[3101]"), 1);
+    assert!(!record.has("port[3101]"));
+    runtime.handle.quit().await;
+}
+
+#[tokio::test]
 async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_confirmation() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();

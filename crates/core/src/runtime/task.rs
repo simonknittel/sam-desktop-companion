@@ -659,8 +659,9 @@ impl RuntimeTask {
         self.request_read();
     }
 
-    /// A stop or a quit. The entries that wait for the connection are lost:
-    /// nothing of the live upload is on the disk.
+    /// A stop or a quit. The entries that wait in the outbox or in the
+    /// channel are lost: nothing of the live upload is on the disk. The
+    /// events of the dropped entries of the channel settle the ledger.
     async fn stop(&mut self) {
         if !self.is_running {
             return;

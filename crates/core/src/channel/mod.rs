@@ -175,6 +175,8 @@ pub enum ChannelDropReason {
     /// The relay service refused the entries, and the protocol says: do not
     /// send again
     RefusedByRelay,
+    /// `disconnect()` stopped the channel
+    Stopped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -241,8 +243,10 @@ pub enum FeedEntryKeysError {
 
 pub enum ChannelCommand {
     Connect,
-    /// Closes the connection. The queue keeps the entries for a later
-    /// `Connect`.
+    /// Closes the connection and removes all entries of the queue
+    /// ([`ChannelDropReason::Stopped`]): the entries of a stopped runtime do
+    /// not go up after its next start. A reconnect after a lost connection
+    /// keeps the queue.
     Disconnect,
     /// After a change of the local access layer or of the connectors: the
     /// channel removes the waiting entries that the local access layer does

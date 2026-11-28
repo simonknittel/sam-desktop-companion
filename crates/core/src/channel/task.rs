@@ -468,7 +468,18 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn disconnect(&mut self) {
         self.reconnect_at = None;
+        // Also the batches without an `ack`: `close_connection()` puts them
+        // back into the waiting batches
         self.close_connection();
+        for batch in self.queue.take_waiting() {
+            self.queue.remove_entries(batch.entries.len());
+            self.report_dropped(
+                batch.source.capability_id,
+                batch.entries.len(),
+                ChannelDropReason::Stopped,
+            );
+        }
+        self.state.queued_entry_count = self.queue.entry_count();
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
         self.publish_state();
