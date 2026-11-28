@@ -334,8 +334,8 @@ fn register_url_scheme(url_scheme: UrlScheme, address: SamAddress, cx: &mut App)
     .detach();
 }
 
-/// `window_request`: None for a start with the operating system without a
-/// URL of the scheme
+/// `window_request`: None for a start with the operating system without the
+/// settings URL
 fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,

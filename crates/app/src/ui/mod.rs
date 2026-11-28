@@ -185,7 +185,7 @@ impl MainWindow {
         }
     }
 
-    /// For a URL of the scheme or a click on a notification
+    /// For the settings URL, for example from a click on a notification
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = MainTab::Settings;
         cx.notify();
