@@ -122,54 +122,48 @@ fn render_waiting_login(
         },
     );
 
-    let link = attempt
-        .authorize_url
-        .clone()
-        .filter(|_| !attempt.is_browser_started)
-        .map(|url| {
-            let open_url = url.clone();
-            let copied_url = url.clone();
-            v_flex()
-                .gap_2()
-                .child(note(
-                    NoteTone::Warning,
-                    "Der Browser konnte nicht geöffnet werden. Öffne diesen Link in deinem Browser:",
-                    cx,
-                ))
-                .child(
-                    div()
-                        .text_sm()
-                        .child(truncated_text("authorize-url", url.into())),
-                )
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(
-                            button(
-                                "open-authorize-url",
-                                Some(IconName::ExternalLink),
-                                "Link öffnen",
-                                ButtonKind::Secondary,
-                                cx,
-                            )
-                            .on_click(move |_, _, cx| cx.open_url(&open_url)),
+    let link = attempt.manual_url.clone().map(|url| {
+        let open_url = url.clone();
+        let copied_url = url.clone();
+        v_flex()
+            .gap_2()
+            .child(note(
+                NoteTone::Warning,
+                "Der Browser konnte nicht geöffnet werden. Öffne diesen Link in deinem Browser:",
+                cx,
+            ))
+            .child(
+                div()
+                    .text_sm()
+                    .child(truncated_text("authorize-url", url.into())),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        button(
+                            "open-authorize-url",
+                            Some(IconName::ExternalLink),
+                            "Link öffnen",
+                            ButtonKind::Secondary,
+                            cx,
                         )
-                        .child(
-                            button(
-                                "copy-authorize-url",
-                                Some(IconName::Copy),
-                                "Link kopieren",
-                                ButtonKind::Secondary,
-                                cx,
-                            )
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(
-                                    copied_url.clone(),
-                                ));
-                            }),
-                        ),
-                )
-        });
+                        .on_click(move |_, _, cx| cx.open_url(&open_url)),
+                    )
+                    .child(
+                        button(
+                            "copy-authorize-url",
+                            Some(IconName::Copy),
+                            "Link kopieren",
+                            ButtonKind::Secondary,
+                            cx,
+                        )
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied_url.clone()));
+                        }),
+                    ),
+            )
+    });
 
     v_flex()
         .gap_3()

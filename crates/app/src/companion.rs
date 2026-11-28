@@ -109,15 +109,10 @@ struct ActiveRuntime {
 /// A login that waits for the browser. Its task ends by itself, also after
 /// the state `SignedIn`: the login saves the refresh token after that state.
 pub struct LoginAttempt {
-    /// None until the program opened the browser
-    pub authorize_url: Option<String>,
-    pub is_browser_started: bool,
+    /// The authorize URL when the program could not open the browser: then
+    /// the owner opens it by hand
+    pub manual_url: Option<String>,
     _task: Task<()>,
-}
-
-struct LoginStarted {
-    authorize_url: String,
-    is_browser_started: bool,
 }
 
 pub struct Companion {
@@ -705,21 +700,19 @@ impl Companion {
         self.login_error = None;
         self.log_out_error = None;
 
-        let (started_sender, started_receiver) = tokio::sync::oneshot::channel();
+        let (manual_url_sender, manual_url_receiver) = tokio::sync::oneshot::channel();
         let login_run: TokioTask<Result<(), LoginError>> = tokio_bridge::spawn(cx, async move {
             let pending = login.start_log_in().await?;
-            let _ = started_sender.send(LoginStarted {
-                authorize_url: pending.authorize_url().to_owned(),
-                is_browser_started: pending.is_browser_started(),
-            });
+            let manual_url =
+                (!pending.is_browser_started()).then(|| pending.authorize_url().to_owned());
+            let _ = manual_url_sender.send(manual_url);
             pending.finish().await
         });
         let task = cx.spawn(async move |this, cx| {
-            if let Ok(started) = started_receiver.await {
+            if let Ok(manual_url) = manual_url_receiver.await {
                 let _ = this.update(cx, |companion, cx| {
                     if let Some(attempt) = &mut companion.login_attempt {
-                        attempt.authorize_url = Some(started.authorize_url);
-                        attempt.is_browser_started = started.is_browser_started;
+                        attempt.manual_url = manual_url;
                     }
                     cx.notify();
                 });
@@ -740,8 +733,7 @@ impl Companion {
             });
         });
         self.login_attempt = Some(LoginAttempt {
-            authorize_url: None,
-            is_browser_started: true,
+            manual_url: None,
             _task: task,
         });
         cx.notify();
