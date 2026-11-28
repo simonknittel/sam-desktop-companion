@@ -1,7 +1,8 @@
 //! The date range of the upload of older entries, like the date range of
 //! the Log Analyzer of SAM (`dateRangePresets.ts`). The presets work on
 //! calendar days, because the days around a change of the daylight saving
-//! time are 23 and 25 hours long.
+//! time are 23 and 25 hours long. The days are the days of
+//! `ORGANIZATION_TIME_ZONE` of the runtime.
 
 use chrono::{Datelike, Months, NaiveDate};
 

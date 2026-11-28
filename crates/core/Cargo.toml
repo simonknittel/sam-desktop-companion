@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 base64 = "=0.23.1"
 chrono = { version = "=0.4.45", default-features = false, features = ["clock", "std"] }
+# Only the zones of `CHRONO_TZ_TIMEZONE_FILTER` in `.cargo/config.toml`
+chrono-tz = { version = "=0.10.4", default-features = false, features = ["filter-by-regex"] }
 directories = "=6.0.0"
 fancy-regex = "=0.20.2"
 fastrand = "=2.5.0"

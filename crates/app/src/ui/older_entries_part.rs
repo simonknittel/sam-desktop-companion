@@ -4,10 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{Local, NaiveDate};
+use chrono::{NaiveDate, Utc};
 use companion_core::channel::ChannelStatus;
 use companion_core::runtime::{
-    OlderEntriesState, RuntimeSnapshot, RuntimeStatus, window_of_local_days,
+    OlderEntriesState, RuntimeSnapshot, RuntimeStatus, organization_day, window_of_days,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IconName;
@@ -83,10 +83,8 @@ impl MainWindow {
             return vec![note(NoteTone::Error, RELAY_NOT_AVAILABLE_TEXT, cx).into_any_element()];
         }
 
-        let today = Local::now().date_naive();
-        let oldest_log_day = snapshot
-            .oldest_session_start
-            .map(|start| start.with_timezone(&Local).date_naive());
+        let today = organization_day(Utc::now());
+        let oldest_log_day = snapshot.oldest_session_start.map(organization_day);
         let presets = date_presets(today, oldest_log_day);
 
         let mut content = vec![
@@ -291,9 +289,8 @@ impl MainWindow {
     pub(super) fn count_older_entries(&mut self, cx: &mut Context<Self>) {
         let first_day = self.first_day_input.read(cx).value();
         let last_day = self.last_day_input.read(cx).value();
-        let window = parse_date_range(&first_day, &last_day).and_then(|(first, last)| {
-            window_of_local_days(first, last, &Local).ok_or(DateRangeError::NotValid)
-        });
+        let window = parse_date_range(&first_day, &last_day)
+            .and_then(|(first, last)| window_of_days(first, last).ok_or(DateRangeError::NotValid));
         match window {
             Ok(window) => {
                 self.date_range_error = None;

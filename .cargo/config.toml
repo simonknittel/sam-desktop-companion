@@ -1,0 +1,7 @@
+[env]
+# chrono-tz contains only the time zones that match this expression. The
+# program needs only `ORGANIZATION_TIME_ZONE`
+# (`crates/core/src/runtime/commands.rs`). `force` keeps the value also
+# when the environment has a different one, thus the program file stays
+# the same.
+CHRONO_TZ_TIMEZONE_FILTER = { value = "^Europe/Berlin$", force = true }

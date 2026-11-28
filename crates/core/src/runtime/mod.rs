@@ -37,7 +37,9 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-pub use commands::{OlderEntriesRequestId, RuntimeCommand, window_of_local_days};
+pub use commands::{
+    ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days,
+};
 pub use snapshot::{
     InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule, OlderEntriesError,
     OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
