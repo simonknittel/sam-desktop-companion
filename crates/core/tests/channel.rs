@@ -696,7 +696,7 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
     relay.next_connection().await.receive().await;
 }
 
-/// The runtime removes its live periods at this event, also when it reads
+/// The runtime stops the automatic upload at this event, also when it reads
 /// the state only after the reconnect
 #[tokio::test]
 async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {

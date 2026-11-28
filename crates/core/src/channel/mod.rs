@@ -151,8 +151,9 @@ pub struct ChannelState {
 
 impl ChannelState {
     /// The switch of the organization turned off the Remote Control Program.
-    /// The channel removes all entries while the program is off, and the
-    /// runtime removes its live periods.
+    /// The channel removes all entries while the program is off. When the
+    /// program is on again, the runtime reads live from that time (see
+    /// `LocalAccessLayer::set_relay_state`).
     pub fn is_program_turned_off(&self) -> bool {
         self.close_reason
             == Some(ChannelCloseReason::Relay(

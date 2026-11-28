@@ -44,7 +44,8 @@ pub enum RuntimeStatus {
     /// The runtime does not read the log files and does not connect to SAM
     Stopped,
     /// The runtime runs, but its first read of the log files is not complete
-    /// yet. The first read takes the files of the last 7 days.
+    /// yet. The first read takes the files that can hold lines since the
+    /// start, with the margin of one day of the file selection.
     Starting,
     /// The runtime reads the log files live
     Reading,
@@ -152,15 +153,16 @@ pub enum OlderEntriesState {
         counts_by_type: BTreeMap<String, usize>,
     },
     /// The channel uploads the entries in batches at the rate of the relay
-    /// service. A stop pauses the upload until the next start.
+    /// service. A stop drops the entries that did not go up yet: then the
+    /// upload is `Done`.
     Uploading {
         request_id: OlderEntriesRequestId,
         entry_count: usize,
         uploaded_count: usize,
     },
     /// `uploaded_count` is less than `entry_count` when entries did not go
-    /// up, for example after a cancel, after the owner turned their type off,
-    /// or after the switch of the organization
+    /// up, for example after a cancel, after a stop, after the owner turned
+    /// their type off, or after the switch of the organization
     Done {
         request_id: OlderEntriesRequestId,
         entry_count: usize,
