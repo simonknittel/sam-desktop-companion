@@ -43,7 +43,7 @@ The local stack of SAM runs in WSL2. The Windows program reaches it on `localhos
 
 Without both variables, the program does not start. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
 
-Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy, the endpoint of the hand-over (Linux) and the diagnostics log of the last 7 days.
+Each SAM address has its own settings folder and its own entry in the credential store of the operating system, thus the local stack and production never share data. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the lock of the single copy, the endpoint of the hand-over (Linux), the icon of the notifications (Windows) and the diagnostics log of the last 7 days.
 
 ## Command line of the program
 
@@ -65,15 +65,19 @@ Each website can open a link of the scheme, thus the open URL only shows the win
 
 ## Run in the background
 
-- Closing the window keeps the program in the tray. The menu of the tray icon opens the window, starts or stops the runtime, and quits the program. A click on the icon opens the window.
+- After the setup (the sign-in and the Star Citizen folder), the runtime always runs, until a sign-out or the quit of the program. The title bar of the window and the tooltip of the tray icon show the state of the connection to SAM.
+- While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default), closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
+- The first run in the background (the window closes while the option is on, or a start with the operating system) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again.
+  - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
+  - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus.
 - The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
 
 ## Fonts
 
 The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
 
-The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`). The build script embeds it.
+The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`). The build script embeds it. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.
 
 ## Commands
 
