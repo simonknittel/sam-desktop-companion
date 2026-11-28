@@ -1,7 +1,6 @@
 //! The protocol against the shared test data and the shared definitions of SAM
 
 use std::collections::BTreeSet;
-use std::sync::LazyLock;
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -15,7 +14,7 @@ use super::{
     RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
-use crate::log_file::LogFileRules;
+use crate::log_file::test_support::rules;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
@@ -26,9 +25,6 @@ const DOWN_MESSAGE_SCHEMA: &str =
 const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.json");
 const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
 const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
-
-static RULES: LazyLock<LogFileRules> =
-    LazyLock::new(|| LogFileRules::load().expect("the rules load"));
 
 #[derive(Deserialize)]
 struct Cases {
@@ -51,7 +47,7 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     for case in cases.cases {
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
-            "up" => parse_up_message(&text, &definitions, &RULES)
+            "up" => parse_up_message(&text, &definitions, &rules())
                 .map(|message| serde_json::to_value(message).expect("the message serializes")),
             "down" => parse_down_message(&text, &definitions)
                 .map(|message| serde_json::to_value(message).expect("the message serializes")),
@@ -179,7 +175,7 @@ fn the_enums_agree_with_the_shared_definitions() {
     );
 
     // The parser of the tests takes the log entry types from the patterns
-    let pattern_types: BTreeSet<String> = RULES
+    let pattern_types: BTreeSet<String> = rules()
         .entry_types()
         .map(|(entry_type, _)| entry_type.to_owned())
         .collect();

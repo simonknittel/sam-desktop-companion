@@ -7,17 +7,14 @@ use super::header::{HeaderRuleError, LogFileHeaderRule};
 use super::ip_address_marker::IpAddressRule;
 use super::javascript_expression::TranslationError;
 use super::patterns::LogEntryPatterns;
+use crate::protocol::{CapabilityId, SharedDefinitions};
 
 const LOG_ENTRY_PATTERNS_FILE: &str = "shared/definitions/log-entry-patterns.json";
 const LOG_ENTRY_PATTERNS_JSON: &str =
     include_str!("../../../../shared/definitions/log-entry-patterns.json");
-const CATALOG_FILE: &str = "shared/definitions/catalog.json";
-const CATALOG_JSON: &str = include_str!("../../../../shared/definitions/catalog.json");
 const IP_ADDRESS_RULE_FILE: &str = "shared/definitions/ip-address-rule.json";
 const IP_ADDRESS_RULE_JSON: &str =
     include_str!("../../../../shared/definitions/ip-address-rule.json");
-
-const LOG_ENTRIES_CAPABILITY_ID: &str = "log_entries";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DefinitionError {
@@ -56,10 +53,6 @@ pub enum DefinitionError {
     },
     #[error("the replacement of the IP rule refers to an unknown group or has an unknown syntax")]
     InvalidIpAddressReplacement,
-    #[error(
-        "the catalog has no maximum raw line length for the capability {LOG_ENTRIES_CAPABILITY_ID}"
-    )]
-    MissingMaximumRawLineLength,
     #[error(transparent)]
     Header(#[from] HeaderRuleError),
 }
@@ -79,17 +72,6 @@ pub(crate) struct LogEntryPatternDefinition {
     pub source: String,
     pub flags: String,
     pub takes_time_of_preceding_line: bool,
-}
-
-#[derive(Debug, Deserialize)]
-struct CatalogFile {
-    capabilities: Vec<CapabilityDefinition>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CapabilityDefinition {
-    id: String,
-    maximum_raw_line_length: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -130,26 +112,21 @@ pub struct LogFileRules {
 }
 
 impl LogFileRules {
-    /// Loads the rules from the shared definitions in the program
-    pub fn load() -> Result<Self, DefinitionError> {
+    /// Loads the rules from the shared definitions in the program. The
+    /// limit of the raw lines is in the catalog.
+    pub fn load(definitions: &SharedDefinitions) -> Result<Self, DefinitionError> {
         let patterns_file: LogEntryPatternsFile =
             parse(LOG_ENTRY_PATTERNS_FILE, LOG_ENTRY_PATTERNS_JSON)?;
-        let catalog: CatalogFile = parse(CATALOG_FILE, CATALOG_JSON)?;
         let ip_address_rule: IpAddressRuleDefinition =
             parse(IP_ADDRESS_RULE_FILE, IP_ADDRESS_RULE_JSON)?;
-
-        let maximum_raw_line_length = catalog
-            .capabilities
-            .iter()
-            .find(|capability| capability.id == LOG_ENTRIES_CAPABILITY_ID)
-            .and_then(|capability| capability.maximum_raw_line_length)
-            .ok_or(DefinitionError::MissingMaximumRawLineLength)?;
 
         Ok(Self {
             patterns: LogEntryPatterns::new(patterns_file.patterns)?,
             ip_address_rule: IpAddressRule::new(ip_address_rule)?,
             header_rule: LogFileHeaderRule::load()?,
-            maximum_raw_line_length,
+            maximum_raw_line_length: definitions
+                .capability(CapabilityId::LogEntries)
+                .maximum_raw_line_length,
         })
     }
 

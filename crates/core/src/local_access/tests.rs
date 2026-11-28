@@ -2,18 +2,17 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
 use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
-use crate::log_file::{LogFileRules, RawMatch};
+use crate::log_file::RawMatch;
+use crate::log_file::test_support::rules;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 
-static RULES: LazyLock<LogFileRules> = LazyLock::new(|| LogFileRules::load().unwrap());
 static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
 
 /// One settings folder and one clock for all runs of the program
@@ -48,7 +47,7 @@ impl Computer {
     }
 
     fn load(&self) -> (LocalAccessLayer, Option<LoadProblem>) {
-        LocalAccessLayer::load(&self.settings_folder, CITIZEN_ID, &RULES).unwrap()
+        LocalAccessLayer::load(&self.settings_folder, CITIZEN_ID, &rules()).unwrap()
     }
 
     /// A run of the program after the `welcome` of the relay
@@ -113,7 +112,7 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
 #[test]
 fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     let computer = Computer::new();
-    assert!(LocalAccessLayer::load(&computer.settings_folder, "../other", &RULES).is_err());
+    assert!(LocalAccessLayer::load(&computer.settings_folder, "../other", &rules()).is_err());
 
     fs::write(
         computer.file_path(),

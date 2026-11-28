@@ -21,7 +21,7 @@ mod fixture_tests;
 #[cfg(test)]
 mod reader_tests;
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
 
 pub use definitions::{DefinitionError, LogFileRules};
 pub use file_system::find_installation_folder;

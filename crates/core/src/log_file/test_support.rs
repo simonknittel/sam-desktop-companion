@@ -6,9 +6,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::definitions::LogFileRules;
 use super::reader::LogFile;
+use crate::protocol::SharedDefinitions;
 
-static RULES: LazyLock<Arc<LogFileRules>> =
-    LazyLock::new(|| Arc::new(LogFileRules::load().unwrap()));
+static RULES: LazyLock<Arc<LogFileRules>> = LazyLock::new(|| {
+    let definitions = SharedDefinitions::load().unwrap();
+    Arc::new(LogFileRules::load(&definitions).unwrap())
+});
 
 pub(crate) fn rules() -> Arc<LogFileRules> {
     Arc::clone(&RULES)

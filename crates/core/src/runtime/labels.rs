@@ -57,12 +57,12 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::load_log_entry_type_categories;
-    use crate::log_file::LogFileRules;
+    use crate::log_file::test_support::rules;
 
     /// The owner can turn a type on only through its label
     #[test]
     fn each_type_of_the_patterns_has_a_label() {
-        let rules = LogFileRules::load().unwrap();
+        let rules = rules();
         let rule_types: BTreeSet<&str> = rules
             .entry_types()
             .map(|(_, oldest_type)| oldest_type)

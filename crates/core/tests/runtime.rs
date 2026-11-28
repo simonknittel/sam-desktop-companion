@@ -54,7 +54,7 @@ const GAME_BUILD: &str = "13220821";
 static DEFINITIONS: LazyLock<Arc<SharedDefinitions>> =
     LazyLock::new(|| Arc::new(SharedDefinitions::load().expect("the definitions load")));
 static RULES: LazyLock<LogFileRules> =
-    LazyLock::new(|| LogFileRules::load().expect("the rules load"));
+    LazyLock::new(|| LogFileRules::load(&DEFINITIONS).expect("the rules load"));
 static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
 
 fn to_iso_date(time: DateTime<Utc>) -> String {

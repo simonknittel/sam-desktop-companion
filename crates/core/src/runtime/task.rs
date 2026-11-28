@@ -348,7 +348,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let runtime =
         tokio::runtime::Handle::try_current().map_err(|_| RuntimeSpawnError::NoRuntime)?;
     let definitions = Arc::new(SharedDefinitions::load()?);
-    let rules = Arc::new(LogFileRules::load()?);
+    let rules = Arc::new(LogFileRules::load(&definitions)?);
     let type_categories = load_log_entry_type_categories().map_err(RuntimeSpawnError::Labels)?;
     let (layer, load_problem) = LocalAccessLayer::load(
         &configuration.settings_folder,
