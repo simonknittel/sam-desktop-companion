@@ -3,7 +3,7 @@
 //! unstyled controls of GPUI Base. Each control has a hover, a focus and an
 //! active state.
 
-use gpui_kit::base::{Button, Switch, box_shadow, h_flex, v_flex};
+use gpui_kit::base::{Button, Switch, Tab, box_shadow, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
@@ -84,6 +84,54 @@ pub fn button(
         .styles(|styles| styles.disabled(|style| style.opacity(0.5).cursor_default()))
         .when_some(icon, |button, icon| button.child(Icon::new(icon).size_3()))
         .child(label)
+}
+
+/// One tab in the look of the tabs of SAM: the tabs of a row share their
+/// borders, and the row has rounded ends. `index` is the position of the tab
+/// in a row of `count` tabs.
+pub fn tab(
+    id: impl Into<ElementId>,
+    label: &str,
+    is_selected: bool,
+    index: usize,
+    count: usize,
+    cx: &App,
+) -> Tab {
+    Tab::new(id)
+        .selected(is_selected)
+        .set_position(index + 1, count)
+        .flex()
+        .items_center()
+        .h_8()
+        .px_3()
+        .border_1()
+        .border_color(SamColors::tab_border())
+        .font_family(cx.theme().mono_font_family.clone())
+        .text_sm()
+        .cursor_pointer()
+        .map(|tab| {
+            if index == 0 {
+                tab.rounded_l(px(4.))
+            } else {
+                tab.border_l_0()
+            }
+        })
+        .when(index + 1 == count, |tab| tab.rounded_r(px(4.)))
+        .focus_visible(|style| focus_ring(style, cx))
+        .map(|tab| {
+            if is_selected {
+                tab.bg(SamColors::tab()).text_color(gpui_kit::white())
+            } else {
+                tab.text_color(SamColors::tab())
+                    .hover(|style| {
+                        style
+                            .border_color(SamColors::tab_hover())
+                            .text_color(SamColors::tab_hover())
+                    })
+                    .active(|style| style.text_color(SamColors::tab_border()))
+            }
+        })
+        .child(label.to_uppercase())
 }
 
 /// A row with a label and the check box of `YesNoCheckbox` of SAM: the

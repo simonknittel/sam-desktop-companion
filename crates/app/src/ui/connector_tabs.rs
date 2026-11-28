@@ -55,7 +55,14 @@ impl MainWindow {
         };
         v_flex()
             .gap_4()
-            .child(self.render_connector_tabs(cx))
+            .child(self.render_tab_bar(
+                "connector-tabs",
+                &ConnectorTab::ALL,
+                self.connector_tab,
+                ConnectorTab::label,
+                |view, tab| view.connector_tab = tab,
+                cx,
+            ))
             .child(content)
             .into_any_element()
     }

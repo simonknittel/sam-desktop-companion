@@ -15,14 +15,14 @@ mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
 
-use gpui_kit::base::{Tab, Tabs, v_flex};
+use gpui_kit::base::{Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, WindowBounds, div, point, px, size,
+    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds, div,
+    point, px, size,
 };
 
 pub use message_window::open_message_window;
@@ -32,7 +32,6 @@ use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
-use crate::theme::SamColors;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
@@ -204,55 +203,32 @@ impl MainWindow {
         })
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mono_font = theme.mono_font_family.clone();
-        let ring = theme.ring;
-
-        Tabs::new("main-tabs")
+    /// A row of tabs. `select` stores the tab that the owner clicked.
+    fn render_tab_bar<Kind: Copy + PartialEq + 'static>(
+        &self,
+        id: &'static str,
+        tabs: &[Kind],
+        selected: Kind,
+        label: fn(Kind) -> &'static str,
+        select: fn(&mut Self, Kind),
+        cx: &Context<Self>,
+    ) -> Tabs {
+        Tabs::new(id)
             .flex()
-            .children(MainTab::ALL.into_iter().enumerate().map(|(index, tab)| {
-                styled_tab(
-                    ("main-tab", index),
-                    tab.label(),
-                    self.tab == tab,
-                    (index, MainTab::ALL.len()),
-                    &mono_font,
-                    ring,
+            .children(tabs.iter().enumerate().map(|(index, &tab)| {
+                components::tab(
+                    (id, index),
+                    label(tab),
+                    tab == selected,
+                    index,
+                    tabs.len(),
+                    cx,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    view.tab = tab;
+                    select(view, tab);
                     cx.notify();
                 }))
             }))
-    }
-
-    pub(super) fn render_connector_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mono_font = theme.mono_font_family.clone();
-        let ring = theme.ring;
-
-        Tabs::new("connector-tabs")
-            .flex()
-            .children(
-                ConnectorTab::ALL
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, tab)| {
-                        styled_tab(
-                            ("connector-tab", index),
-                            tab.label(),
-                            self.connector_tab == tab,
-                            (index, ConnectorTab::ALL.len()),
-                            &mono_font,
-                            ring,
-                        )
-                        .on_click(cx.listener(move |view, _, _, cx| {
-                            view.connector_tab = tab;
-                            cx.notify();
-                        }))
-                    }),
-            )
     }
 
     fn render_content(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -267,86 +243,16 @@ impl MainWindow {
         v_flex()
             .gap_4()
             .children(self.render_status_notes(cx))
-            .child(self.render_tabs(cx))
+            .child(self.render_tab_bar(
+                "main-tabs",
+                &MainTab::ALL,
+                self.tab,
+                MainTab::label,
+                |view, tab| view.tab = tab,
+                cx,
+            ))
             .child(tab_content)
             .into_any_element()
-    }
-}
-
-/// One tab in the look of the tabs of SAM. `position` is the index of the
-/// tab and the count of the tabs of its list.
-fn styled_tab(
-    id: (&'static str, usize),
-    label: &str,
-    is_selected: bool,
-    position: (usize, usize),
-    mono_font: &SharedString,
-    ring: gpui_kit::Hsla,
-) -> Tab {
-    let (index, count) = position;
-    Tab::new(id)
-        .selected(is_selected)
-        .set_position(index + 1, count)
-        .flex()
-        .items_center()
-        .h_8()
-        .px_3()
-        .border_1()
-        .border_color(SamColors::tab_border())
-        .font_family(mono_font.clone())
-        .text_sm()
-        .cursor_pointer()
-        .when_first(index == 0)
-        .when_last(index + 1 == count)
-        .map_selection(is_selected, ring)
-        .child(label.to_uppercase())
-}
-
-/// The look of the tabs of SAM: one bordered row with rounded ends
-trait TabStyle: Sized {
-    fn when_first(self, is_first: bool) -> Self;
-    fn when_last(self, is_last: bool) -> Self;
-    fn map_selection(self, is_selected: bool, ring: gpui_kit::Hsla) -> Self;
-}
-
-impl TabStyle for Tab {
-    fn when_first(self, is_first: bool) -> Self {
-        if is_first {
-            self.rounded_l(px(4.))
-        } else {
-            self.border_l_0()
-        }
-    }
-
-    fn when_last(self, is_last: bool) -> Self {
-        if is_last {
-            self.rounded_r(px(4.))
-        } else {
-            self
-        }
-    }
-
-    fn map_selection(self, is_selected: bool, ring: gpui_kit::Hsla) -> Self {
-        let tab = self.focus_visible(move |style| {
-            style.shadow(vec![gpui_kit::base::box_shadow(
-                px(0.),
-                px(0.),
-                px(0.),
-                px(2.),
-                ring,
-            )])
-        });
-        if is_selected {
-            tab.bg(SamColors::tab()).text_color(gpui_kit::white())
-        } else {
-            tab.text_color(SamColors::tab())
-                .hover(|style| {
-                    style
-                        .border_color(SamColors::tab_hover())
-                        .text_color(SamColors::tab_hover())
-                })
-                .active(|style| style.text_color(SamColors::tab_border()))
-        }
     }
 }
 
