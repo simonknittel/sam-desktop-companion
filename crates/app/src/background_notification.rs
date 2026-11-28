@@ -18,8 +18,8 @@ use std::path::Path;
 
 use companion_core::settings::SamAddress;
 
-const TITLE: &str = "SAM Desktop Companion läuft im Hintergrund weiter.";
-const BODY: &str = "Du kannst dies in den Einstellungen deaktivieren.";
+const TITLE: &str = "SAM Desktop Companion läuft im Hintergrund.";
+const BODY: &str = "Du kannst dies in den Einstellungen unter „Beim Schließen im Infobereich weiterlaufen“ ändern.";
 
 /// It blocks the thread, thus call it outside of the UI thread.
 /// `settings_url`: the URL of a click (Windows).

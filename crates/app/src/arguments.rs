@@ -2,7 +2,8 @@
 
 use std::ffi::OsString;
 
-/// The start with the operating system. The program then opens no window.
+/// The start with the operating system. After the onboarding and while the
+/// run in the tray is on, the program then opens no window.
 pub const AUTOSTART_ARGUMENT: &str = "--autostart";
 
 /// Replaces the SAM address of the build and of `SAM_BASE_URL`. The entries

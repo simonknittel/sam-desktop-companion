@@ -368,15 +368,17 @@ fn run_program(
     })
     .detach();
 
+    let keeps_running_in_tray = companion.read(cx).keeps_running_in_tray();
     match window_request {
         Some(request) => show_main_window(request, cx),
-        None if !has_tray => open_main_window(cx),
+        None if !has_tray || !keeps_running_in_tray => open_main_window(cx),
         None => run_in_background(cx),
     }
 }
 
-/// The start with the operating system opens no window, only after the
-/// onboarding. Else the window shows the missing step.
+/// The start with the operating system while the run in the tray is on
+/// opens no window, only after the onboarding. Else the window shows the
+/// missing step.
 fn run_in_background(cx: &mut App) {
     if !companion::companion(cx).read(cx).is_set_up() {
         open_main_window(cx);
