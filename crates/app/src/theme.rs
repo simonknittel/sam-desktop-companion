@@ -44,11 +44,6 @@ impl SamColors {
         rgba(0xffffff99).into()
     }
 
-    /// `neutral-600`, the dot of a stopped runtime
-    pub fn inactive_dot() -> Hsla {
-        rgb(0x525252).into()
-    }
-
     /// `white/10`, the borders inside a section
     pub fn subtle_border() -> Hsla {
         rgba(0xffffff1a).into()

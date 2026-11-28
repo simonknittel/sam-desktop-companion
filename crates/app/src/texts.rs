@@ -4,7 +4,6 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Local, Utc};
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
@@ -13,11 +12,10 @@ use companion_core::login::{
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{
     LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-    UploadSummary,
 };
 
 use crate::PROGRAM_NAME;
-use crate::companion::FolderSelectionProblem;
+use crate::companion::{FolderSelectionProblem, PreparationProblem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteTone {
@@ -43,26 +41,15 @@ pub const INSTALLATION_FOLDER_HINT_TEXT: &str = "Wähle den Ordner, in dem Star 
 pub const RELAY_NOT_AVAILABLE_TEXT: &str =
     "Der Desktop Companion ist nicht mit dem Relay verbunden und kann nichts hochladen.";
 
-pub fn runtime_status_text(status: RuntimeStatus) -> &'static str {
-    match status {
-        RuntimeStatus::Stopped => "Gestoppt",
-        RuntimeStatus::Starting => "Wird gestartet …",
-        RuntimeStatus::Reading => "Läuft",
-    }
-}
-
-/// The short state of the connection to the relay
-pub fn connection_text(channel: &ChannelState, status: RuntimeStatus) -> &'static str {
-    match channel.status {
-        ChannelStatus::Idle if status == RuntimeStatus::Stopped => "Nicht verbunden",
-        ChannelStatus::Idle | ChannelStatus::Connecting => "Wird verbunden …",
-        ChannelStatus::Connected => "Verbunden",
-        ChannelStatus::WaitingForReconnect => "Wird gleich neu verbunden …",
-        // The note of the close reason tells why
-        ChannelStatus::Ended if channel.close_reason == Some(ChannelCloseReason::NoRelay) => {
-            "Nur auf diesem Rechner"
+pub fn preparation_problem_text(problem: PreparationProblem) -> &'static str {
+    match problem {
+        PreparationProblem::NotReachable => {
+            "SAM ist gerade nicht erreichbar. Der Desktop Companion versucht es gleich erneut."
         }
-        ChannelStatus::Ended => "Getrennt",
+        PreparationProblem::AccessDenied => ACCESS_DENIED_TEXT,
+        PreparationProblem::NotStarted => {
+            "Die Runtime konnte nicht gestartet werden. Starte den SAM Desktop Companion neu."
+        }
     }
 }
 
@@ -210,22 +197,6 @@ pub fn entry_count_text(count: u64) -> String {
     }
 }
 
-/// The entries since the start of the program
-pub fn upload_summary_text(summary: &UploadSummary) -> String {
-    match summary.last_upload_at {
-        None => "Noch keine".to_owned(),
-        Some(last_upload_at) => format!(
-            "{}, zuletzt um {}",
-            entry_count_text(summary.entry_count),
-            format_local_time(last_upload_at)
-        ),
-    }
-}
-
-fn format_local_time(time: DateTime<Utc>) -> String {
-    time.with_timezone(&Local).format("%H:%M").to_string()
-}
-
 /// The tooltip of the tray icon: the state of the runtime. Without a runtime,
 /// for example before the sign-in, only the program name.
 pub fn tray_tooltip(snapshot: Option<&RuntimeSnapshot>) -> String {
@@ -315,33 +286,17 @@ mod tests {
     }
 
     #[test]
-    fn the_connection_tells_why_nothing_goes_up() {
+    fn the_note_tells_why_nothing_goes_up() {
         let no_relay = channel(ChannelStatus::Ended, Some(ChannelCloseReason::NoRelay));
-        assert_eq!(
-            connection_text(&no_relay, RuntimeStatus::Reading),
-            "Nur auf diesem Rechner"
-        );
         assert_eq!(shown_close_reason(&no_relay), no_relay.close_reason);
 
         let update = ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary);
-        let ended = channel(ChannelStatus::Ended, Some(update));
-        assert_eq!(connection_text(&ended, RuntimeStatus::Reading), "Getrennt");
         assert_eq!(close_reason_note(update).0, NoteTone::Warning);
 
         // A `welcome` removes the reason, and a reason of an earlier
         // connection does not show while the channel is connected
         let connected = channel(ChannelStatus::Connected, Some(update));
         assert_eq!(shown_close_reason(&connected), None);
-
-        let idle = channel(ChannelStatus::Idle, None);
-        assert_eq!(
-            connection_text(&idle, RuntimeStatus::Stopped),
-            "Nicht verbunden"
-        );
-        assert_eq!(
-            connection_text(&idle, RuntimeStatus::Starting),
-            "Wird verbunden …"
-        );
     }
 
     #[test]

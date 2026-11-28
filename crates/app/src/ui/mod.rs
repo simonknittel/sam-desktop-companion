@@ -9,7 +9,7 @@ mod message_window;
 mod older_entries_part;
 mod onboarding;
 mod settings_tab;
-mod status_tab;
+mod status_notes;
 mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
@@ -40,17 +40,15 @@ pub const WINDOW_MIN_HEIGHT: f32 = 360.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MainTab {
-    Status,
     Connectors,
     Settings,
 }
 
 impl MainTab {
-    const ALL: [Self; 3] = [Self::Status, Self::Connectors, Self::Settings];
+    const ALL: [Self; 2] = [Self::Connectors, Self::Settings];
 
     fn label(self) -> &'static str {
         match self {
-            Self::Status => "Status",
             Self::Connectors => "Connectors",
             Self::Settings => "Einstellungen",
         }
@@ -129,7 +127,7 @@ impl MainWindow {
 
         Self {
             companion,
-            tab: MainTab::Status,
+            tab: MainTab::Connectors,
             connector_tab: ConnectorTab::GameLogs,
             open_parts: HashSet::new(),
             first_day_input,
@@ -219,12 +217,12 @@ impl MainWindow {
         }
 
         let tab_content = match self.tab {
-            MainTab::Status => self.render_status_tab(cx),
             MainTab::Connectors => self.render_connectors_tab(cx),
             MainTab::Settings => self.render_settings_tab(cx),
         };
         v_flex()
             .gap_4()
+            .children(self.render_status_notes(cx))
             .child(self.render_tabs(cx))
             .child(tab_content)
             .into_any_element()

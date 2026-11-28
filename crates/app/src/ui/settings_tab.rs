@@ -1,5 +1,5 @@
 //! The tab "Einstellungen": the installation folder of Star Citizen, the
-//! start with the operating system and the run in the tray
+//! start with the operating system, the run in the tray, and the account
 
 use gpui_kit::base::v_flex;
 use gpui_kit::component::IconName;
@@ -14,21 +14,19 @@ use super::components::{
 };
 use crate::companion::Companion;
 use crate::texts::{
-    INSTALLATION_FOLDER_HINT_TEXT, NoteTone, SETTINGS_NOT_SAVED_TEXT,
-    folder_selection_problem_text, folder_text,
+    INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_selection_problem_text, folder_text,
 };
 use crate::theme::SamColors;
 
 impl MainWindow {
     pub(super) fn render_settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
+        let account = self.render_account_section(cx);
         let companion = self.companion.read(cx);
         v_flex()
             .gap_4()
             .child(self.render_folder_section(companion, cx))
             .child(self.render_system_section(companion, cx))
-            .when(companion.is_settings_save_failed(), |tab| {
-                tab.child(note(NoteTone::Error, SETTINGS_NOT_SAVED_TEXT, cx))
-            })
+            .child(account)
             .into_any_element()
     }
 

@@ -1,4 +1,5 @@
-//! The section "Konto" of the tab "Status", and the login of the onboarding
+//! The section "Konto" of the tab "Einstellungen", and the login of the
+//! onboarding
 
 use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
