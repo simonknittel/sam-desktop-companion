@@ -199,6 +199,13 @@ impl LogFileHeaderRule {
         })
     }
 
+    pub fn value_check(&self, field: HeaderField) -> &ValueCheck {
+        match field {
+            HeaderField::GameChannel => &self.game_channel.value_check,
+            HeaderField::GameVersion => &self.game_version.value_check,
+        }
+    }
+
     /// Adds the values of the header lines in `text` to `header`. The first
     /// line of `text` has the number `first_line_number`. Each line of
     /// `text` must be complete: give a file that the game still writes only

@@ -108,6 +108,12 @@ pub struct LogEntry {
     pub event_at: IsoDateTime,
     /// The first line of the file has the number 1
     pub line_number: u32,
+    /// From the header of the log file, for example `LIVE`: only the name
+    /// of the channel folder, never a path. Null without a valid value.
+    pub game_channel: Option<String>,
+    /// From the header of the log file, for example `4.4.159.10512345`.
+    /// Null without a valid value.
+    pub game_version: Option<String>,
 }
 
 /// The keys of the own entries that the relay service has, for a time window

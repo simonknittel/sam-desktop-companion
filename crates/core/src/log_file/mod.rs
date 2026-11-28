@@ -29,7 +29,7 @@ pub use file_system::{
     list_channel_folders, list_log_files,
 };
 pub use header::{HeaderField, HeaderRuleError, LogFileHeader};
-pub(crate) use header::LogFileHeaderRule;
+pub(crate) use header::{LogFileHeaderRule, ValueCheck};
 pub use javascript_expression::TranslationError;
 pub use log_entry_hash::create_log_entry_hash;
 pub use reader::{FailedFile, LogFile, LogFileReader, RawMatch, ReadResult};

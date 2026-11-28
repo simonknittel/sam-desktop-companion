@@ -1,6 +1,7 @@
 //! The shared definitions of SAM in `shared/definitions/`: the protocol
-//! versions, the close codes, the rules to connect again, the catalog and the
-//! limits of the relay service.
+//! versions, the close codes, the rules to connect again, the catalog, the
+//! limits of the relay service, and the checks of the values of the header
+//! of a log file.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
@@ -12,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason, UpMessageType};
+use crate::log_file::{HeaderField, HeaderRuleError, LogFileHeaderRule, ValueCheck};
 
 const PROTOCOL_FILE: &str = "protocol.json";
 const CATALOG_FILE: &str = "catalog.json";
@@ -34,6 +36,8 @@ pub enum DefinitionsError {
         name: &'static str,
         value: &'static str,
     },
+    #[error(transparent)]
+    LogFileHeader(#[from] HeaderRuleError),
 }
 
 #[derive(Deserialize)]
@@ -142,6 +146,8 @@ pub struct SharedDefinitions {
     log_entry_types: BTreeSet<String>,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
+    game_channel_check: ValueCheck,
+    game_version_check: ValueCheck,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -190,6 +196,7 @@ impl SharedDefinitions {
         let catalog: CatalogFile = parse_file(CATALOG_FILE, CATALOG_JSON)?;
         let patterns: LogEntryPatternsFile =
             parse_file(LOG_ENTRY_PATTERNS_FILE, LOG_ENTRY_PATTERNS_JSON)?;
+        let header_rule = LogFileHeaderRule::load()?;
 
         let close_codes = collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::COUNT }>(
             protocol
@@ -259,6 +266,8 @@ impl SharedDefinitions {
                 .into_iter()
                 .map(|pattern| pattern.entry_type)
                 .collect(),
+            game_channel_check: header_rule.value_check(HeaderField::GameChannel).clone(),
+            game_version_check: header_rule.value_check(HeaderField::GameVersion).clone(),
         })
     }
 
@@ -328,6 +337,15 @@ impl SharedDefinitions {
     /// the patterns
     pub fn log_entry_types(&self) -> impl Iterator<Item = &str> {
         self.log_entry_types.iter().map(String::as_str)
+    }
+
+    /// The check of the header rule of the log files. The schema of the
+    /// log entries has the same check.
+    pub fn is_valid_header_value(&self, field: HeaderField, value: &str) -> bool {
+        match field {
+            HeaderField::GameChannel => self.game_channel_check.accepts(value),
+            HeaderField::GameVersion => self.game_version_check.accepts(value),
+        }
     }
 
     pub fn is_log_entry_type(&self, value: &str) -> bool {

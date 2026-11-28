@@ -4,6 +4,7 @@
 //! - The checks remove unknown fields and accept the message.
 //! - An unknown message type, an unknown enum value, and `null` for an
 //!   optional field are not valid.
+//! - A nullable field (`.nullable()`) needs its key, and accepts `null`.
 //! - A number is an integer when its value is an integer, also in the form
 //!   `1.0` or `1e0`, as in JavaScript.
 //! - The length of a text is in UTF-16 code units, as in JavaScript.
@@ -28,6 +29,7 @@ use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError, utf16_length,
 };
+use crate::log_file::HeaderField;
 
 /// Bounds the length of the type in the envelope, which the relay service
 /// reads before it knows the type
@@ -297,7 +299,24 @@ fn parse_log_entry(value: &Value, definitions: &SharedDefinitions) -> FieldResul
         )?,
         event_at: checked_text(field(entry, "event_at")?, IsoDateTime::parse)?,
         line_number: int32(field(entry, "line_number")?, 1)?,
+        game_channel: header_value(entry, HeaderField::GameChannel, definitions)?,
+        game_version: header_value(entry, HeaderField::GameVersion, definitions)?,
     })
+}
+
+/// A nullable text with the check of the header rule of the log files
+fn header_value(
+    entry: &Map<String, Value>,
+    header_field: HeaderField,
+    definitions: &SharedDefinitions,
+) -> FieldResult<Option<String>> {
+    match field(entry, header_field.as_str())? {
+        Value::Null => Ok(None),
+        Value::String(value) if definitions.is_valid_header_value(header_field, value) => {
+            Ok(Some(value.clone()))
+        }
+        _ => Err(FieldNotValid),
+    }
 }
 
 /// A discriminated union on `capability_id` with one option: `log_entries`

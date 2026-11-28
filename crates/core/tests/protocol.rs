@@ -21,6 +21,7 @@ const DOWN_MESSAGE_SCHEMA: &str =
     include_str!("../../../shared/definitions/down-message.schema.json");
 const PROTOCOL: &str = include_str!("../../../shared/definitions/protocol.json");
 const CATALOG: &str = include_str!("../../../shared/definitions/catalog.json");
+const LOG_FILE_HEADER: &str = include_str!("../../../shared/definitions/log-file-header.json");
 
 #[derive(Deserialize)]
 struct Cases {
@@ -183,6 +184,36 @@ fn the_enums_agree_with_the_shared_definitions() {
     );
     assert!(!schema_types.is_empty());
     assert_eq!(pattern_types, schema_types);
+}
+
+/// The parser checks the header values of a log entry with the check of the
+/// header rule of the log files
+#[test]
+fn the_check_of_the_header_values_agrees_with_the_schema() {
+    let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
+    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
+    let entry =
+        &schema["oneOf"][4]["properties"]["content"]["oneOf"][0]["properties"]["entries"]["items"];
+    let fields = header["fields"].as_array().expect("a list");
+    assert_eq!(fields.len(), 2);
+
+    for field in fields {
+        let name = field["field"].as_str().expect("a text");
+        let options = &entry["properties"][name]["anyOf"];
+        assert_eq!(
+            options[0]["maxLength"], field["maximum_value_length"],
+            "{name}"
+        );
+        assert_eq!(options[0]["pattern"], field["value_source"], "{name}");
+        assert_eq!(options[1]["type"], "null", "{name}");
+        assert!(
+            entry["required"]
+                .as_array()
+                .expect("a list")
+                .contains(&Value::from(name)),
+            "{name}"
+        );
+    }
 }
 
 #[test]

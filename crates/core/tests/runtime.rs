@@ -51,6 +51,7 @@ const KEY_PAGE_SIZE: usize = 1;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
+const GAME_VERSION: &str = "4.10.201.48085";
 
 static DEFINITIONS: LazyLock<Arc<SharedDefinitions>> =
     LazyLock::new(|| Arc::new(SharedDefinitions::load().expect("the definitions load")));
@@ -356,15 +357,18 @@ impl TestComputer {
         self.installation_folder().join(channel)
     }
 
-    /// The first line of `Game.log` of the channel
+    /// The header of `Game.log` of the channel
     fn start_session(&self, channel: &str) {
-        self.write_line_of_channel(
-            channel,
-            &format!(
-                "<{}> Log started",
-                to_iso_date(Utc::now() - TimeDelta::hours(1))
+        let started_at = to_iso_date(Utc::now() - TimeDelta::hours(1));
+        for line in [
+            format!("<{started_at}> Log started"),
+            format!(
+                "<{started_at}> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\{channel}\\Bin64\\StarCitizen.exe"
             ),
-        );
+            format!("<{started_at}> FileVersion: {GAME_VERSION}"),
+        ] {
+            self.write_line_of_channel(channel, &line);
+        }
     }
 
     /// The game writes a line to `Game.log` of `LIVE`
@@ -541,6 +545,19 @@ async fn the_live_entries_of_all_channel_folders_go_up() {
             log_file_count: 2,
         }
     );
+
+    // Each entry has the values of the header of its own file. The game
+    // channel is the name of the folder, not its path.
+    let record = relay.record();
+    for (port, channel) in [(1101, "LIVE"), (1102, "PTU")] {
+        let entry = record
+            .received
+            .iter()
+            .find(|entry| entry.raw_line.contains(&format!("port[{port}]")))
+            .expect("the entry went up");
+        assert_eq!(entry.game_channel.as_deref(), Some(channel));
+        assert_eq!(entry.game_version.as_deref(), Some(GAME_VERSION));
+    }
     runtime.handle.quit().await;
 }
 
