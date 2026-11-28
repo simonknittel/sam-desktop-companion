@@ -36,6 +36,7 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
+pub use crate::local_access::InvalidCitizenIdError;
 pub use commands::{
     ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days,
 };
@@ -45,7 +46,6 @@ pub use snapshot::{
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
-use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
 

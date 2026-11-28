@@ -24,8 +24,6 @@ const ISO_DATE_GROUP: &str = "isoDate";
 pub trait LogFile {
     /// Identifies the file. Two folders can hold files with the same name.
     fn path(&self) -> &Path;
-    /// The environment folder of the file, for example `StarCitizen\LIVE`
-    fn environment_folder(&self) -> &Path;
     fn size(&self) -> u64;
     fn modified(&self) -> SystemTime;
     /// The bytes in the range, or fewer bytes at the end of the file
@@ -35,10 +33,6 @@ pub trait LogFile {
 impl<File: LogFile + ?Sized> LogFile for &File {
     fn path(&self) -> &Path {
         (**self).path()
-    }
-
-    fn environment_folder(&self) -> &Path {
-        (**self).environment_folder()
     }
 
     fn size(&self) -> u64 {
@@ -73,13 +67,6 @@ pub struct RawMatch {
     pub game_build: Option<String>,
 }
 
-#[derive(Debug)]
-pub struct FailedFile {
-    /// Do not write the path into a log: it contains the name of the user
-    pub path: PathBuf,
-    pub error: io::Error,
-}
-
 #[derive(Debug, Default)]
 pub struct ReadResult {
     pub matches: Vec<RawMatch>,
@@ -94,9 +81,9 @@ pub struct ReadResult {
     /// backtrack limit. JavaScript has no such limit. A stopped try gives no
     /// match.
     pub stopped_match_count: usize,
-    /// The state of these files stays, thus the next read tries the same
-    /// lines again
-    pub failed_files: Vec<FailedFile>,
+    /// The files that the reader could not read. Their state stays, thus the
+    /// next read tries the same lines again.
+    pub failed_file_count: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -453,10 +440,7 @@ impl LogFileReader {
                     result.stopped_match_count += collected.stopped_match_count;
                     self.states.insert(file.path().to_path_buf(), state);
                 }
-                Err(error) => result.failed_files.push(FailedFile {
-                    path: file.path().to_path_buf(),
-                    error,
-                }),
+                Err(_) => result.failed_file_count += 1,
             }
         }
 

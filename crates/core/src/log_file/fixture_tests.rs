@@ -102,10 +102,9 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
 
     for expected_file in expected_files {
         let path = shared_path("fixtures/log-files").join(&expected_file.path);
-        let environment_folder = path.parent().unwrap().to_owned();
-        let file = FileSystemLogFile::from_path(path, environment_folder).unwrap();
+        let file = FileSystemLogFile::from_path(path).unwrap();
         let result = LogFileReader::new(rules()).read(&[file], || false);
-        assert!(result.failed_files.is_empty());
+        assert_eq!(result.failed_file_count, 0);
 
         let mut found: Vec<MatchFields> = result
             .matches

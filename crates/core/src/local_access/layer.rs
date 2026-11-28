@@ -19,9 +19,6 @@ pub trait LocalAccessEntry {
     fn entry_type(&self) -> &str;
     /// The time of the entry in ISO 8601
     fn iso_date(&self) -> &str;
-    /// The key of the entry. The relay gives the keys of the entries that it
-    /// has.
-    fn key(&self) -> &str;
 }
 
 impl<Entry: LocalAccessEntry + ?Sized> LocalAccessEntry for &Entry {
@@ -31,10 +28,6 @@ impl<Entry: LocalAccessEntry + ?Sized> LocalAccessEntry for &Entry {
 
     fn iso_date(&self) -> &str {
         (**self).iso_date()
-    }
-
-    fn key(&self) -> &str {
-        (**self).key()
     }
 }
 

@@ -24,16 +24,15 @@ mod reader_tests;
 mod test_support;
 
 pub use definitions::{DefinitionError, LogFileRules};
-pub use file_system::{
-    FileSystemLogFile, LOG_FOLDER_READ_INTERVAL, LogFileListing, find_installation_folder,
-    list_environment_folders, list_log_files,
-};
-pub use header::{HeaderField, HeaderRuleError, LogFileHeader};
-pub(crate) use header::{LogFileHeaderRule, ValueCheck};
+pub use file_system::find_installation_folder;
+pub use header::{HeaderField, HeaderRuleError};
 pub use javascript_expression::TranslationError;
 pub use log_entry_hash::create_log_entry_hash;
-pub use reader::{FailedFile, LogFile, LogFileReader, RawMatch, ReadResult};
-pub use selection::{
-    EntryWindow, find_oldest_session_start, local_time_to_utc, select_log_files,
-    session_start_from_file_name,
+pub use selection::EntryWindow;
+
+pub(crate) use file_system::{
+    FileSystemLogFile, LOG_FOLDER_READ_INTERVAL, LogFileListing, list_log_files,
 };
+pub(crate) use header::{LogFileHeaderRule, ValueCheck};
+pub(crate) use reader::{LogFile, LogFileReader, RawMatch};
+pub(crate) use selection::{find_oldest_session_start, local_time_to_utc, select_log_files};

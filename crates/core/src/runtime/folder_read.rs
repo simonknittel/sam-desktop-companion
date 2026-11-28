@@ -73,7 +73,7 @@ pub(crate) fn read_installation_folder(
     Ok(FolderReadOutput {
         matches: result.matches,
         is_stopped: result.is_stopped,
-        failed_file_count: failed_listing_count + result.failed_files.len(),
+        failed_file_count: failed_listing_count + result.failed_file_count,
         log_file_count: files.len(),
         environment_folders,
         oldest_session_start: find_oldest_session_start(&files, &Local),

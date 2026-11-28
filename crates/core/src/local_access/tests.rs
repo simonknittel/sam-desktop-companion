@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 
-use super::{LoadProblem, LocalAccessEntry, LocalAccessLayer, RelayUploadState};
+use super::storage::LoadProblem;
+use super::{LocalAccessEntry, LocalAccessLayer, RelayUploadState};
 use crate::log_file::LogFileRules;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
@@ -19,7 +20,6 @@ static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
 struct TestEntry {
     entry_type: &'static str,
     iso_date: String,
-    key: String,
 }
 
 impl LocalAccessEntry for TestEntry {
@@ -29,10 +29,6 @@ impl LocalAccessEntry for TestEntry {
 
     fn iso_date(&self) -> &str {
         &self.iso_date
-    }
-
-    fn key(&self) -> &str {
-        &self.key
     }
 }
 
@@ -81,11 +77,9 @@ impl Computer {
     }
 
     fn entry(&self, entry_type: &'static str) -> TestEntry {
-        let iso_date = self.now.to_rfc3339_opts(SecondsFormat::Millis, true);
         TestEntry {
             entry_type,
-            key: format!("{entry_type} {iso_date}"),
-            iso_date,
+            iso_date: self.now.to_rfc3339_opts(SecondsFormat::Millis, true),
         }
     }
 }

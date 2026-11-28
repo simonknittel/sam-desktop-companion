@@ -24,10 +24,6 @@ impl LocalAccessEntry for Arc<RawMatch> {
     fn iso_date(&self) -> &str {
         &self.iso_date
     }
-
-    fn key(&self) -> &str {
-        &self.hash
-    }
 }
 
 /// The own entries of the installation folder, by their key

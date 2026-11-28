@@ -32,28 +32,23 @@ pub const LOG_FOLDER_READ_INTERVAL: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSystemLogFile {
     path: PathBuf,
-    environment_folder: PathBuf,
     size: u64,
     modified: SystemTime,
 }
 
 impl FileSystemLogFile {
     /// Reads the size and the time of the last change of the file
-    pub fn from_path(path: PathBuf, environment_folder: PathBuf) -> io::Result<Self> {
+    #[cfg(test)]
+    pub fn from_path(path: PathBuf) -> io::Result<Self> {
         let metadata = fs::metadata(&path)?;
-        Self::from_metadata(path, environment_folder, &metadata)
+        Self::from_metadata(path, &metadata)
     }
 
-    fn from_metadata(
-        path: PathBuf,
-        environment_folder: PathBuf,
-        metadata: &fs::Metadata,
-    ) -> io::Result<Self> {
+    fn from_metadata(path: PathBuf, metadata: &fs::Metadata) -> io::Result<Self> {
         Ok(Self {
             size: metadata.len(),
             modified: metadata.modified()?,
             path,
-            environment_folder,
         })
     }
 }
@@ -61,10 +56,6 @@ impl FileSystemLogFile {
 impl LogFile for FileSystemLogFile {
     fn path(&self) -> &Path {
         &self.path
-    }
-
-    fn environment_folder(&self) -> &Path {
-        &self.environment_folder
     }
 
     fn size(&self) -> u64 {
@@ -114,7 +105,6 @@ impl LogFileListing {
 /// `None` when the file is missing or is not a file
 fn to_log_file(
     path: PathBuf,
-    environment_folder: &Path,
     metadata: io::Result<fs::Metadata>,
 ) -> io::Result<Option<FileSystemLogFile>> {
     let metadata = match metadata {
@@ -125,7 +115,7 @@ fn to_log_file(
     if !metadata.is_file() {
         return Ok(None);
     }
-    FileSystemLogFile::from_metadata(path, environment_folder.to_path_buf(), &metadata).map(Some)
+    FileSystemLogFile::from_metadata(path, &metadata).map(Some)
 }
 
 /// On Windows, the metadata of a directory entry comes from the listing of
@@ -133,10 +123,7 @@ fn to_log_file(
 /// metadata can have an old size for a file that is open for write, but the
 /// game never writes a backup again. The metadata of a directory entry does
 /// not follow a symbolic link.
-fn read_backup(
-    entry: &fs::DirEntry,
-    environment_folder: &Path,
-) -> io::Result<Option<FileSystemLogFile>> {
+fn read_backup(entry: &fs::DirEntry) -> io::Result<Option<FileSystemLogFile>> {
     let path = entry.path();
     let metadata = entry.metadata().and_then(|metadata| {
         if metadata.is_symlink() {
@@ -145,7 +132,7 @@ fn read_backup(
             Ok(metadata)
         }
     });
-    to_log_file(path, environment_folder, metadata)
+    to_log_file(path, metadata)
 }
 
 /// Adds `Game.log` and the `.log` files in `logbackups/` of a channel
@@ -157,11 +144,7 @@ fn add_environment_log_files(
 ) -> io::Result<()> {
     let live_log_file = environment_folder.join(LIVE_LOG_FILE_NAME);
     let live_metadata = fs::metadata(&live_log_file);
-    listing.add(to_log_file(
-        live_log_file,
-        environment_folder,
-        live_metadata,
-    ));
+    listing.add(to_log_file(live_log_file, live_metadata));
 
     let backup_entries = match fs::read_dir(environment_folder.join(BACKUP_FOLDER_NAME)) {
         Ok(entries) => entries,
@@ -181,7 +164,7 @@ fn add_environment_log_files(
         {
             continue;
         }
-        listing.add(read_backup(&entry, environment_folder));
+        listing.add(read_backup(&entry));
     }
     Ok(())
 }
@@ -362,22 +345,15 @@ mod tests {
         );
         assert_eq!(listing.failed_file_count, 0);
 
-        let files: Vec<(PathBuf, PathBuf)> = listing
-            .files
-            .iter()
-            .map(|file| (file.path().to_owned(), file.environment_folder().to_owned()))
-            .collect();
+        let files: Vec<&Path> = listing.files.iter().map(|file| file.path()).collect();
         let backup = Path::new("logbackups/Game Build(1) 04 Nov 26 (18 48 53).log");
-        let expected: Vec<(PathBuf, PathBuf)> = ["LIVE", "PTU"]
+        let expected: Vec<PathBuf> = ["LIVE", "PTU"]
             .into_iter()
             .flat_map(|environment| {
                 let environment_folder = installation.join(environment);
                 [
-                    (
-                        environment_folder.join("Game.log"),
-                        environment_folder.clone(),
-                    ),
-                    (environment_folder.join(backup), environment_folder),
+                    environment_folder.join("Game.log"),
+                    environment_folder.join(backup),
                 ]
             })
             .collect();

@@ -7,8 +7,7 @@ mod storage;
 #[cfg(test)]
 mod tests;
 
-pub use layer::{
-    CapabilityRuleSummary, EntryTimeRange, LocalAccessEntry, LocalAccessLayer, RelayUploadState,
-    find_time_range,
+pub(crate) use layer::{
+    EntryTimeRange, LocalAccessEntry, LocalAccessLayer, RelayUploadState, find_time_range,
 };
-pub use storage::{InvalidCitizenIdError, LoadProblem};
+pub use storage::InvalidCitizenIdError;
