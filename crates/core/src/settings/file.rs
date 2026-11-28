@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::PathBuf;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::folder::SettingsFolder;
@@ -31,17 +32,21 @@ pub struct Settings {
     /// Closing the window keeps the program running in the tray. Off:
     /// closing the window quits the program.
     pub keeps_running_in_tray: bool,
+    /// The program showed the notification of its first run in the
+    /// background
+    pub background_notification_shown_at: Option<DateTime<Utc>>,
 }
 
 impl Settings {
-    /// A new runtime id, no installation folder, the autostart off, and the
-    /// run in the tray on
+    /// A new runtime id, no installation folder, and the autostart and the
+    /// run in the tray off
     fn new() -> Self {
         Self {
             runtime_id: RuntimeId::generate(),
             installation_folder: None,
             starts_with_system: false,
-            keeps_running_in_tray: true,
+            keeps_running_in_tray: false,
+            background_notification_shown_at: None,
         }
     }
 }
@@ -77,13 +82,12 @@ struct StoredSettings {
     installation_folder: Option<PathBuf>,
     #[serde(default)]
     starts_with_system: bool,
-    /// On by default, also in a file of an earlier version without the field
-    #[serde(default = "is_on_by_default")]
+    #[serde(default)]
     keeps_running_in_tray: bool,
-}
-
-fn is_on_by_default() -> bool {
-    true
+    /// RFC 3339. A value that is not valid gives `None`: the program then
+    /// shows the notification again, and keeps the other settings.
+    #[serde(default)]
+    background_notification_shown_at: Option<String>,
 }
 
 #[derive(Debug)]
@@ -127,6 +131,9 @@ impl SettingsFile {
             installation_folder: settings.installation_folder.clone(),
             starts_with_system: settings.starts_with_system,
             keeps_running_in_tray: settings.keeps_running_in_tray,
+            background_notification_shown_at: settings
+                .background_notification_shown_at
+                .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true)),
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
@@ -160,6 +167,10 @@ impl SettingsFile {
             installation_folder: stored.installation_folder,
             starts_with_system: stored.starts_with_system,
             keeps_running_in_tray: stored.keeps_running_in_tray,
+            background_notification_shown_at: stored
+                .background_notification_shown_at
+                .and_then(|time| DateTime::parse_from_rfc3339(&time).ok())
+                .map(|time| time.with_timezone(&Utc)),
         }))
     }
 }

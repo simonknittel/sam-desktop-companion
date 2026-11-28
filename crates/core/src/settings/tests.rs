@@ -2,6 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use chrono::{DateTime, Utc};
+
 use super::*;
 
 static FOLDER_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -91,7 +93,12 @@ fn keeps_the_runtime_id_of_the_first_start() {
     let mut settings = first_start.settings.clone();
     settings.installation_folder = Some(PathBuf::from("StarCitizen"));
     settings.starts_with_system = true;
-    settings.keeps_running_in_tray = false;
+    settings.keeps_running_in_tray = true;
+    settings.background_notification_shown_at = Some(
+        DateTime::parse_from_rfc3339("2026-11-28T10:00:00.000Z")
+            .unwrap()
+            .with_timezone(&Utc),
+    );
     file.save(&settings).unwrap();
 
     let second_start = file.load();
@@ -124,7 +131,7 @@ fn loads_a_file_of_an_earlier_version() {
     let loaded = SettingsFile::new(&folder).load();
     assert!(loaded.problem.is_none());
     assert_eq!(loaded.settings.installation_folder, None);
-    assert!(loaded.settings.keeps_running_in_tray);
+    assert!(!loaded.settings.keeps_running_in_tray);
     assert!(loaded.settings.starts_with_system);
 }
 
