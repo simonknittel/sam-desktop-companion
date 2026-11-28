@@ -595,7 +595,7 @@ impl RuntimeTask {
         }
     }
 
-    async fn update_announcement(&mut self) {
+    async fn update_announcement(&self) {
         let announcement =
             create_announcement(&self.source, &lock(&self.layer), &self.folder_state);
         // The channel task stops only when the runtime drops its handle
