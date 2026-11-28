@@ -34,7 +34,7 @@ fn guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Ordner",
-            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Kanälen darin, zum Beispiel LIVE und PTU. In jedem Kanal liegen die Datei Game.log und der Ordner logbackups.",
+            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Environments darin, zum Beispiel LIVE und PTU. In jedem Environment liegen die Datei Game.log und der Ordner logbackups.",
         ),
         guide_topic(
             "Upload",
@@ -173,7 +173,7 @@ fn folder_note(snapshot: &RuntimeSnapshot, cx: &App) -> Option<AnyElement> {
             channel_folders, ..
         } if channel_folders.is_empty() => (
             NoteTone::Warning,
-            "Im Star-Citizen-Ordner gibt es keinen Kanal mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
+            "Im Star-Citizen-Ordner gibt es kein Environment mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
         ),
         InstallationFolderState::Readable {
             log_file_count: 0, ..
