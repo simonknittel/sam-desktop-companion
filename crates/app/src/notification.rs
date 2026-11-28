@@ -195,22 +195,3 @@ mod platform {
         .map_err(io::Error::other)
     }
 }
-
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    use std::io;
-    use std::path::Path;
-
-    use companion_core::settings::SamAddress;
-
-    use super::Notification;
-
-    pub fn show(
-        _notification: Notification,
-        _address: &SamAddress,
-        _settings_folder: &Path,
-        _click_url: Option<&str>,
-    ) -> io::Result<()> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
-    }
-}

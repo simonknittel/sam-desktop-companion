@@ -1,6 +1,11 @@
 // A release build on Windows opens no console window next to the program
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+// The autostart, the URL scheme and the notifications exist only for these
+// systems
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("The SAM Desktop Companion supports only Windows and Linux.");
+
 mod arguments;
 mod autostart;
 mod command_line;

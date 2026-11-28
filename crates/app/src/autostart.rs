@@ -115,21 +115,6 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    use std::io;
-
-    use super::AutostartEntry;
-
-    pub fn write(_entry: &AutostartEntry) -> io::Result<()> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
-    }
-
-    pub fn remove(_entry: &AutostartEntry) -> io::Result<()> {
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;

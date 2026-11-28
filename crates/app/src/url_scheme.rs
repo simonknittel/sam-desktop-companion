@@ -209,17 +209,6 @@ mod platform {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-mod platform {
-    use std::io;
-
-    use crate::command_line::ProgramCommand;
-
-    pub fn register(_scheme: &str, _command: &ProgramCommand) -> io::Result<()> {
-        Err(io::Error::from(io::ErrorKind::Unsupported))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
