@@ -28,9 +28,12 @@
       ]
     },
     {
-      "description": "GPUI Kit pins the matching gpui-pre crates, and the API of GPUI changes often. An update needs a manual test of the program on Windows.",
+      "description": "GPUI Kit pins the matching gpui-pre crates, and the API of GPUI changes often. rust-embed (the fixed timestamps of the assets of GPUI Kit), zbus (gpui-tray) and raw-window-handle (GPUI) must have the versions of these crates. An update needs a manual test of the program on Windows.",
       "matchPackageNames": [
-        "/^gpui-/"
+        "/^gpui-/",
+        "rust-embed",
+        "zbus",
+        "raw-window-handle"
       ],
       "groupName": "GPUI",
       "automerge": false
