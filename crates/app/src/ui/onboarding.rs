@@ -10,14 +10,19 @@ use gpui_kit::{
 };
 
 use super::MainWindow;
-use super::components::{ButtonKind, button, heading, note, secondary_text, truncated_text};
+use super::components::{ButtonKind, button, heading, secondary_text, truncated_text};
 use crate::companion::Companion;
-use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_selection_problem_text};
+use crate::texts::INSTALLATION_FOLDER_HINT_TEXT;
 use crate::theme::SamColors;
 
 enum StepState {
-    /// The result of the step, for example the selected folder
-    Done(SharedString),
+    Done {
+        /// For example the selected folder
+        result: SharedString,
+        /// A button at the end of the result
+        action: Option<AnyElement>,
+        note: Option<AnyElement>,
+    },
     Open(AnyElement),
 }
 
@@ -25,26 +30,34 @@ impl MainWindow {
     pub(super) fn render_onboarding(&self, cx: &App) -> AnyElement {
         let companion = self.companion.read(cx);
         let login = if companion.is_signed_in() {
-            StepState::Done(signed_in_text(companion).into())
+            StepState::Done {
+                result: signed_in_text(companion).into(),
+                action: None,
+                note: None,
+            }
         } else {
             StepState::Open(self.render_login(cx).into_any_element())
         };
         let folder = match companion.installation_folder() {
-            Some(folder) => StepState::Done(folder.display().to_string().into()),
-            None => StepState::Open(self.render_folder_step(companion, cx).into_any_element()),
+            Some(folder) => StepState::Done {
+                result: folder.display().to_string().into(),
+                action: Some(self.render_change_folder_button(cx).into_any_element()),
+                note: self.render_folder_selection_note(cx),
+            },
+            None => StepState::Open(self.render_folder_step(cx).into_any_element()),
         };
 
         v_flex()
             .gap_4()
             .child(secondary_text(
-                "Richte den SAM Desktop Companion in zwei Schritten ein.",
+                "Zuerst musst du den SAM Desktop Companion einrichten.",
             ))
             .child(step(1, "Anmelden", login, cx))
             .child(step(2, "Star-Citizen-Ordner wählen", folder, cx))
             .into_any_element()
     }
 
-    fn render_folder_step(&self, companion: &Companion, cx: &App) -> impl IntoElement {
+    fn render_folder_step(&self, cx: &App) -> impl IntoElement {
         let entity = self.companion.clone();
         v_flex()
             .gap_3()
@@ -63,11 +76,7 @@ impl MainWindow {
                     }),
                 ),
             )
-            .children(
-                companion.folder_selection_problem().map(|problem| {
-                    note(NoteTone::Error, folder_selection_problem_text(problem), cx)
-                }),
-            )
+            .children(self.render_folder_selection_note(cx))
     }
 }
 
@@ -83,7 +92,7 @@ fn signed_in_text(companion: &Companion) -> String {
 fn step(number: usize, title: &str, state: StepState, cx: &App) -> Div {
     let theme = cx.theme();
     let marker = match &state {
-        StepState::Done(_) => Icon::new(IconName::CircleCheck)
+        StepState::Done { .. } => Icon::new(IconName::CircleCheck)
             .size_5()
             .text_color(theme.success)
             .into_any_element(),
@@ -117,16 +126,25 @@ fn step(number: usize, title: &str, state: StepState, cx: &App) -> Div {
                 .child(heading(title, cx)),
         )
         .map(|frame| match state {
-            StepState::Done(result) => frame.child(
-                div()
-                    .flex()
-                    .text_sm()
-                    .text_color(SamColors::secondary_text())
-                    .child(truncated_text(
-                        ElementId::from(("onboarding-step-result", number)),
-                        result,
-                    )),
-            ),
+            StepState::Done {
+                result,
+                action,
+                note,
+            } => frame
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .justify_between()
+                        .text_sm()
+                        .text_color(SamColors::secondary_text())
+                        .child(truncated_text(
+                            ElementId::from(("onboarding-step-result", number)),
+                            result,
+                        ))
+                        .children(action),
+                )
+                .children(note),
             StepState::Open(content) => frame.child(content),
         })
 }
