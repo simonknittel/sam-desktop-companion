@@ -627,7 +627,8 @@ impl Companion {
     /// Tells the owner with a notification of the operating system that the
     /// program runs in the background, only the first time. A failed
     /// notification is tried again at the next run in the background.
-    pub fn notify_background_run(&mut self, cx: &mut Context<Self>) {
+    /// `settings_url`: a click on the notification opens it, on Windows
+    pub fn notify_background_run(&mut self, settings_url: Option<String>, cx: &mut Context<Self>) {
         if self.settings.background_notification_shown_at.is_some()
             || self.is_background_notification_pending
         {
@@ -637,7 +638,7 @@ impl Companion {
         let address = self.address.clone();
         let settings_folder = self.settings_folder.path().to_path_buf();
         let shown = cx.background_spawn(async move {
-            background_notification::show(&address, &settings_folder)
+            background_notification::show(&address, &settings_folder, settings_url.as_deref())
         });
         cx.spawn(async move |this, cx| {
             let result = shown.await;

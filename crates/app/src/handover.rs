@@ -4,7 +4,8 @@
 //! in a folder of the settings folder with the mode 0700, or on Windows a
 //! named pipe that refuses remote clients. Its default access control list
 //! gives the right to write only to the user, the administrators and the
-//! system. The running copy accepts only one fixed request.
+//! system. The running copy accepts only two fixed requests: show the
+//! window, and show the window with the tab "Einstellungen".
 
 use std::future::Future;
 use std::io;
@@ -15,9 +16,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::time::timeout;
 
-/// The only request. The version in the request lets a later program accept
-/// more requests.
+use crate::window_request::WindowRequest;
+
+/// The version in a request lets a later program accept more requests
 const OPEN_WINDOW_REQUEST: &[u8] = b"sam-desktop-companion open_window 1\n";
+const OPEN_SETTINGS_REQUEST: &[u8] = b"sam-desktop-companion open_settings 1\n";
 
 const ANSWER: &[u8] = b"ok\n";
 
@@ -31,8 +34,19 @@ const CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 /// After a failed accept, for example without free file handles
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-fn is_open_window_request(message: &[u8]) -> bool {
-    message == OPEN_WINDOW_REQUEST
+fn parse_request(message: &[u8]) -> Option<WindowRequest> {
+    match message {
+        OPEN_WINDOW_REQUEST => Some(WindowRequest::Show),
+        OPEN_SETTINGS_REQUEST => Some(WindowRequest::ShowSettings),
+        _ => None,
+    }
+}
+
+fn request_message(request: WindowRequest) -> &'static [u8] {
+    match request {
+        WindowRequest::Show => OPEN_WINDOW_REQUEST,
+        WindowRequest::ShowSettings => OPEN_SETTINGS_REQUEST,
+    }
 }
 
 /// Reads to the first line end, to the end of the stream, or to the limit
@@ -53,15 +67,15 @@ async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u
 
 async fn handle_connection(
     mut stream: impl AsyncRead + AsyncWrite + Unpin,
-    requests: &UnboundedSender<()>,
+    requests: &UnboundedSender<WindowRequest>,
 ) {
     let exchange = async {
         let message = read_message(&mut stream).await?;
-        if !is_open_window_request(&message) {
+        let Some(request) = parse_request(&message) else {
             return Ok(false);
-        }
+        };
         // The program can end before the window opens
-        let _ = requests.send(());
+        let _ = requests.send(request);
         stream.write_all(ANSWER).await?;
         Ok::<bool, io::Error>(true)
     };
@@ -77,7 +91,7 @@ async fn handle_connection(
 /// Call it in a tokio runtime, only in the copy with the lock.
 pub fn listen(
     settings_folder: &Path,
-    requests: UnboundedSender<()>,
+    requests: UnboundedSender<WindowRequest>,
 ) -> io::Result<impl Future<Output = ()> + Send + 'static> {
     let mut endpoint = platform::Endpoint::open(settings_folder)?;
     Ok(async move {
@@ -94,10 +108,10 @@ pub fn listen(
 }
 
 /// Asks the running copy of the settings folder to show its window
-pub async fn request_open_window(settings_folder: &Path) -> io::Result<()> {
+pub async fn request_open_window(settings_folder: &Path, request: WindowRequest) -> io::Result<()> {
     let exchange = async {
         let mut stream = platform::connect(settings_folder).await?;
-        stream.write_all(OPEN_WINDOW_REQUEST).await?;
+        stream.write_all(request_message(request)).await?;
         if read_message(&mut stream).await? == ANSWER {
             Ok(())
         } else {
@@ -271,8 +285,14 @@ mod tests {
         let (requests, mut received) = mpsc::unbounded_channel();
         tokio::spawn(listen(&folder, requests).unwrap());
 
-        request_open_window(&folder).await.unwrap();
-        assert_eq!(received.recv().await, Some(()));
+        request_open_window(&folder, WindowRequest::Show)
+            .await
+            .unwrap();
+        assert_eq!(received.recv().await, Some(WindowRequest::Show));
+        request_open_window(&folder, WindowRequest::ShowSettings)
+            .await
+            .unwrap();
+        assert_eq!(received.recv().await, Some(WindowRequest::ShowSettings));
 
         let mode = fs::metadata(folder.join("handover"))
             .unwrap()
@@ -298,8 +318,8 @@ mod tests {
         assert!(read_message(&mut stream).await.unwrap().is_empty());
         assert!(received.try_recv().is_err());
 
-        assert!(!is_open_window_request(&OPEN_WINDOW_REQUEST.repeat(2)));
-        assert!(!is_open_window_request(b""));
+        assert_eq!(parse_request(&OPEN_WINDOW_REQUEST.repeat(2)), None);
+        assert_eq!(parse_request(b""), None);
         fs::remove_dir_all(&folder).unwrap();
     }
 }

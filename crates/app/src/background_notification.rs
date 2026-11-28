@@ -5,9 +5,13 @@
 //! - Windows: a toast through WinRT. A program without a package needs an
 //!   AppUserModelID with a display name and an icon in the registry of the
 //!   user (`HKCU\Software\Classes\AppUserModelId\<id>`). The program writes
-//!   the icon into its settings folder.
+//!   the icon into its settings folder. A click opens the settings URL of
+//!   the URL scheme (protocol activation): Windows starts a second copy
+//!   with the URL, and the hand-over gives the request to this copy.
 //! - Linux: a desktop notification over D-Bus
-//!   (`org.freedesktop.Notifications`).
+//!   (`org.freedesktop.Notifications`). A click does nothing: the signal
+//!   `ActionInvoked` needs a connection that waits until the owner closes
+//!   the notification, also for hours.
 
 use std::io;
 use std::path::Path;
@@ -17,9 +21,14 @@ use companion_core::settings::SamAddress;
 const TITLE: &str = "SAM Desktop Companion läuft im Hintergrund weiter.";
 const BODY: &str = "Du kannst dies in den Einstellungen deaktivieren.";
 
-/// It blocks the thread, thus call it outside of the UI thread
-pub fn show(address: &SamAddress, settings_folder: &Path) -> io::Result<()> {
-    platform::show(address, settings_folder)
+/// It blocks the thread, thus call it outside of the UI thread.
+/// `settings_url`: the URL of a click (Windows).
+pub fn show(
+    address: &SamAddress,
+    settings_folder: &Path,
+    settings_url: Option<&str>,
+) -> io::Result<()> {
+    platform::show(address, settings_folder, settings_url)
 }
 
 #[cfg(windows)]
@@ -45,7 +54,11 @@ mod platform {
     const ICON_PNG: &[u8] = include_bytes!("../assets/windows/notification-icon.png");
     const ICON_FILE_NAME: &str = "notification-icon.png";
 
-    pub fn show(address: &SamAddress, settings_folder: &Path) -> io::Result<()> {
+    pub fn show(
+        address: &SamAddress,
+        settings_folder: &Path,
+        settings_url: Option<&str>,
+    ) -> io::Result<()> {
         let command = ProgramCommand::for_address(address)?;
         let app_user_model_id = match command.address_name() {
             None => APP_USER_MODEL_ID.to_owned(),
@@ -65,14 +78,21 @@ mod platform {
 
         // The windows crate joins the multithreaded apartment of COM on a
         // thread without COM
-        show_toast(&app_user_model_id).map_err(io::Error::other)
+        show_toast(&app_user_model_id, settings_url).map_err(io::Error::other)
     }
 
     /// The text elements of the template `ToastGeneric`: the first one is the
     /// title. `SetInnerText` needs no escape of the text.
-    fn show_toast(app_user_model_id: &str) -> windows::core::Result<()> {
+    fn show_toast(
+        app_user_model_id: &str,
+        settings_url: Option<&str>,
+    ) -> windows::core::Result<()> {
         let document = XmlDocument::new()?;
         let toast = document.CreateElement(h!("toast"))?;
+        if let Some(settings_url) = settings_url {
+            toast.SetAttribute(h!("activationType"), h!("protocol"))?;
+            toast.SetAttribute(h!("launch"), &HSTRING::from(settings_url))?;
+        }
         document.AppendChild(&toast)?;
         let visual = document.CreateElement(h!("visual"))?;
         toast.AppendChild(&visual)?;
@@ -108,7 +128,11 @@ mod platform {
     /// The server chooses the time until the notification closes
     const DEFAULT_TIMEOUT: i32 = -1;
 
-    pub fn show(_address: &SamAddress, _settings_folder: &Path) -> io::Result<()> {
+    pub fn show(
+        _address: &SamAddress,
+        _settings_folder: &Path,
+        _settings_url: Option<&str>,
+    ) -> io::Result<()> {
         // The arguments of `Notify`: the program name, the id of a
         // notification to replace (0: none), the icon, the summary, the body,
         // the actions, the hints and the timeout
@@ -146,7 +170,11 @@ mod platform {
 
     use companion_core::settings::SamAddress;
 
-    pub fn show(_address: &SamAddress, _settings_folder: &Path) -> io::Result<()> {
+    pub fn show(
+        _address: &SamAddress,
+        _settings_folder: &Path,
+        _settings_url: Option<&str>,
+    ) -> io::Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }

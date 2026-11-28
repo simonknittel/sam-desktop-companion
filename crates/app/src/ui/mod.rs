@@ -181,6 +181,12 @@ impl MainWindow {
         }
     }
 
+    /// For a URL of the scheme or a click on a notification
+    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+        self.tab = MainTab::Settings;
+        cx.notify();
+    }
+
     fn is_open(&self, part: Part) -> bool {
         self.open_parts.contains(&part)
     }

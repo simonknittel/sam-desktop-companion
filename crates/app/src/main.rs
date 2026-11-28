@@ -16,6 +16,7 @@ mod tokio_bridge;
 mod tray;
 mod ui;
 mod url_scheme;
+mod window_request;
 
 use std::path::Path;
 
@@ -26,8 +27,8 @@ use companion_core::settings::{
     SingleCopyLockError, start_diagnostics_log,
 };
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Global, QuitMode, WindowBounds, WindowId, WindowOptions,
-    px, size,
+    AnyWindowHandle, App, AppContext as _, Global, QuitMode, WeakEntity, WindowBounds, WindowId,
+    WindowOptions, px, size,
 };
 
 use crate::arguments::Arguments;
@@ -36,6 +37,7 @@ use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
 use crate::url_scheme::OpenUrl;
+use crate::window_request::WindowRequest;
 
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
@@ -90,8 +92,9 @@ struct PreparedProgram {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UrlArgument {
     None,
-    /// The open URL: the window opens, nothing else happens
-    OpenUrl,
+    /// The open URL or the settings URL: the window opens, nothing else
+    /// happens
+    Window(WindowRequest),
     /// A different URL or text, for example of a website that changed the
     /// link. The program does not write it into the log.
     Ignored,
@@ -101,8 +104,10 @@ impl UrlArgument {
     fn new(argument: Option<&str>, open_url: Option<&OpenUrl>) -> Self {
         match (argument, open_url) {
             (None, _) => Self::None,
-            (Some(argument), Some(open_url)) if open_url.is_open_url(argument) => Self::OpenUrl,
-            (Some(_), _) => Self::Ignored,
+            (Some(argument), Some(open_url)) => {
+                open_url.parse(argument).map_or(Self::Ignored, Self::Window)
+            }
+            (Some(_), None) => Self::Ignored,
         }
     }
 }
@@ -137,9 +142,11 @@ fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, S
     );
     match url {
         UrlArgument::None => {}
-        UrlArgument::OpenUrl => tracing::info!("the open URL started the program"),
+        UrlArgument::Window(request) => {
+            tracing::info!(?request, "a URL of the scheme started the program");
+        }
         UrlArgument::Ignored => {
-            tracing::info!("the program ignored an argument that is not the open URL");
+            tracing::info!("the program ignored an argument that is not a URL of the scheme");
         }
     }
 
@@ -174,12 +181,19 @@ fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, S
 /// The main window, while it is open
 struct MainWindowState {
     handle: Option<AnyWindowHandle>,
+    view: Option<WeakEntity<MainWindow>>,
     has_tray: bool,
+    /// The notification of the first run in the background opens it
+    settings_url: Option<String>,
 }
 
 impl Global for MainWindowState {}
 
 fn open_main_window(cx: &mut App) {
+    show_main_window(WindowRequest::Show, cx);
+}
+
+fn show_main_window(request: WindowRequest, cx: &mut App) {
     let state = cx.global::<MainWindowState>();
     let has_tray = state.has_tray;
     if let Some(handle) = state.handle {
@@ -188,6 +202,7 @@ fn open_main_window(cx: &mut App) {
             .is_ok();
         if is_open {
             cx.activate(true);
+            apply_window_request(request, cx);
             return;
         }
     }
@@ -211,13 +226,32 @@ fn open_main_window(cx: &mut App) {
     match gpui_kit::open_window(options, cx, |window, cx| {
         cx.new(|cx| MainWindow::new(companion, has_tray, window, cx))
     }) {
-        Ok((handle, _)) => {
+        Ok((handle, view)) => {
             #[cfg(windows)]
             fixed_width::keep_width(handle, cx);
-            cx.global_mut::<MainWindowState>().handle = Some(handle);
+            let state = cx.global_mut::<MainWindowState>();
+            state.handle = Some(handle);
+            state.view = Some(view.downgrade());
             cx.activate(true);
+            apply_window_request(request, cx);
         }
         Err(error) => tracing::error!(%error, "the main window did not open"),
+    }
+}
+
+fn apply_window_request(request: WindowRequest, cx: &mut App) {
+    match request {
+        WindowRequest::Show => {}
+        WindowRequest::ShowSettings => {
+            let view = cx
+                .global::<MainWindowState>()
+                .view
+                .as_ref()
+                .and_then(WeakEntity::upgrade);
+            if let Some(view) = view {
+                view.update(cx, |view, cx| view.show_settings(cx));
+            }
+        }
     }
 }
 
@@ -230,6 +264,7 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
         return;
     }
     state.handle = None;
+    state.view = None;
     let has_tray = state.has_tray;
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
     let companion = companion::companion(cx).read(cx);
@@ -250,7 +285,10 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
 }
 
 fn notify_background_run(cx: &mut App) {
-    companion::companion(cx).update(cx, |companion, cx| companion.notify_background_run(cx));
+    let settings_url = cx.global::<MainWindowState>().settings_url.clone();
+    companion::companion(cx).update(cx, |companion, cx| {
+        companion.notify_background_run(settings_url, cx);
+    });
 }
 
 fn quit_program(cx: &mut App) {
@@ -277,8 +315,8 @@ fn start_handover(settings_folder: &Path, cx: &mut App) {
         }
     }
     cx.spawn(async move |cx| {
-        while received.recv().await.is_some() {
-            cx.update(open_main_window);
+        while let Some(request) = received.recv().await {
+            cx.update(|cx| show_main_window(request, cx));
         }
     })
     .detach();
@@ -295,15 +333,18 @@ fn register_url_scheme(open_url: OpenUrl, address: SamAddress, cx: &mut App) {
     .detach();
 }
 
+/// `window_request`: None for a start with the operating system without a
+/// URL of the scheme
 fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
-    opens_window: bool,
+    window_request: Option<WindowRequest>,
     open_url: Option<OpenUrl>,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
+    let settings_url = open_url.as_ref().map(OpenUrl::settings_url);
     match open_url {
         Some(open_url) => register_url_scheme(open_url, program.address.clone(), cx),
         None => tracing::error!("the shared definitions have no valid open URL"),
@@ -315,7 +356,9 @@ fn run_program(
     let has_tray = tray::create(cx);
     cx.set_global(MainWindowState {
         handle: None,
+        view: None,
         has_tray,
+        settings_url,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.on_window_closed(|cx, window_id| handle_closed_window(window_id, cx))
@@ -335,10 +378,10 @@ fn run_program(
     })
     .detach();
 
-    if opens_window || !has_tray {
-        open_main_window(cx);
-    } else {
-        run_in_background(cx);
+    match window_request {
+        Some(request) => show_main_window(request, cx),
+        None if !has_tray => open_main_window(cx),
+        None => run_in_background(cx),
     }
 }
 
@@ -373,13 +416,16 @@ async fn has_tray_host_after_start(_cx: &mut gpui_kit::AsyncApp) -> bool {
 }
 
 /// Asks the running copy to show its window. False when it did not confirm.
-fn hand_over(settings_folder: &SettingsFolder) -> bool {
+fn hand_over(settings_folder: &SettingsFolder, request: WindowRequest) -> bool {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
     match runtime {
         Ok(runtime) => runtime
-            .block_on(handover::request_open_window(settings_folder.path()))
+            .block_on(handover::request_open_window(
+                settings_folder.path(),
+                request,
+            ))
             .is_ok(),
         Err(_) => false,
     }
@@ -392,7 +438,13 @@ fn main() {
         .as_ref()
         .and_then(OpenUrl::new);
     let url = UrlArgument::new(arguments.url.as_deref(), open_url.as_ref());
-    let opens_window = !arguments.is_autostart || url == UrlArgument::OpenUrl;
+    let window_request = match url {
+        UrlArgument::Window(request) => Some(request),
+        UrlArgument::None | UrlArgument::Ignored if !arguments.is_autostart => {
+            Some(WindowRequest::Show)
+        }
+        UrlArgument::None | UrlArgument::Ignored => None,
+    };
     let prepared = prepare(&arguments, url);
 
     let application = gpui_kit::application()
@@ -410,7 +462,7 @@ fn main() {
             application.run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
-                run_program(start, tokio_handle, opens_window, open_url, cx);
+                run_program(start, tokio_handle, window_request, open_url, cx);
             });
             tracing::info!("the program ended");
             tokio.shut_down();
@@ -419,8 +471,12 @@ fn main() {
             drop(diagnostics_log);
         }
         // A start with the operating system while the program runs already
-        Err(StartProblem::AlreadyRunning(_)) if !opens_window => {}
-        Err(StartProblem::AlreadyRunning(settings_folder)) if hand_over(&settings_folder) => {}
+        Err(StartProblem::AlreadyRunning(_)) if window_request.is_none() => {}
+        Err(StartProblem::AlreadyRunning(settings_folder))
+            if hand_over(
+                &settings_folder,
+                window_request.unwrap_or(WindowRequest::Show),
+            ) => {}
         Err(problem) => {
             let text = problem.text();
             application.run(move |cx| {
