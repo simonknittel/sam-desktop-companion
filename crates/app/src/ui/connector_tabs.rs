@@ -19,7 +19,7 @@ use super::components::{
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
-use crate::texts::{NoteTone, channel_folders_text, folder_text, log_entry_type_count_text};
+use crate::texts::{NoteTone, folder_text, log_entry_type_count_text};
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
     v_flex()
@@ -34,15 +34,11 @@ fn guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Ordner",
-            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Kanälen darin, zum Beispiel LIVE und PTU. In jedem Kanal liegen die Datei Game.log und der Ordner logbackups. Den Ordner wählst du unter „Einstellungen“.",
-        ),
-        guide_topic(
-            "Auswertung",
-            "Die Runtime liest auch die Logs der letzten 7 Tage. Hochgeladen werden sie dabei nicht. Danach liest sie jede neue Zeile, solange der Desktop Companion läuft.",
+            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Kanälen darin, zum Beispiel LIVE und PTU. In jedem Kanal liegen die Datei Game.log und der Ordner logbackups.",
         ),
         guide_topic(
             "Upload",
-            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen auswählen“ auswählst. Am Anfang ist keiner ausgewählt. IP-Adressen werden vor dem Hochladen entfernt.",
+            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen auswählen“ auswählst.",
         ),
         guide_topic(
             "Ältere Einträge",
@@ -107,9 +103,10 @@ impl MainWindow {
                 cx,
             )
             .into_any_element(),
-            folder_rows(snapshot, cx).into_any_element(),
+            self.render_folder_row(snapshot, cx).into_any_element(),
         ];
         content.extend(folder_note(snapshot, cx));
+        content.extend(self.render_folder_selection_note(cx));
         content.push(self.render_types_part(snapshot, cx).into_any_element());
 
         // Only the log files of the selected folder have entries to upload
@@ -117,6 +114,21 @@ impl MainWindow {
             content.push(self.render_older_entries_part(snapshot, cx));
         }
         content
+    }
+
+    /// The folder that the runtime reads
+    fn render_folder_row(&self, snapshot: &RuntimeSnapshot, cx: &App) -> impl IntoElement {
+        let path = snapshot.installation_folder.path().map(PathBuf::as_path);
+        h_flex()
+            .gap_2()
+            .items_center()
+            .justify_between()
+            .child(div().flex_1().min_w_0().child(definition_row(
+                "Ordner",
+                truncated_text("folder-path", folder_text(path).into()),
+                cx,
+            )))
+            .child(self.render_change_folder_button(cx))
     }
 
     fn render_types_part(
@@ -151,48 +163,17 @@ impl MainWindow {
     }
 }
 
-/// The folder that the runtime reads. The tab "Einstellungen" changes it.
-fn folder_rows(snapshot: &RuntimeSnapshot, cx: &App) -> impl IntoElement {
-    let folder = &snapshot.installation_folder;
-    let channel_folders = match folder {
-        InstallationFolderState::Readable {
-            channel_folders, ..
-        } => channel_folders_text(channel_folders),
-        InstallationFolderState::NotSelected | InstallationFolderState::NotReadable { .. } => {
-            channel_folders_text(&[])
-        }
-    };
-    v_flex()
-        .gap_1()
-        .child(definition_row(
-            "Ordner",
-            truncated_text(
-                "folder-path",
-                folder_text(folder.path().map(PathBuf::as_path)).into(),
-            ),
-            cx,
-        ))
-        .child(definition_row(
-            "Kanäle",
-            truncated_text("channel-folders", channel_folders.into()),
-            cx,
-        ))
-        .child(secondary_text(
-            "Den Star-Citizen-Ordner änderst du unter „Einstellungen“.",
-        ))
-}
-
 fn folder_note(snapshot: &RuntimeSnapshot, cx: &App) -> Option<AnyElement> {
     let (tone, text) = match &snapshot.installation_folder {
         InstallationFolderState::NotReadable { .. } => (
             NoteTone::Warning,
-            "Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle unter „Einstellungen“ einen anderen Ordner.",
+            "Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle einen anderen Ordner.",
         ),
         InstallationFolderState::Readable {
             channel_folders, ..
         } if channel_folders.is_empty() => (
             NoteTone::Warning,
-            "Im Star-Citizen-Ordner gibt es keinen Kanal mehr, zum Beispiel LIVE. Wähle den Ordner unter „Einstellungen“ neu.",
+            "Im Star-Citizen-Ordner gibt es keinen Kanal mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
         ),
         InstallationFolderState::Readable {
             log_file_count: 0, ..

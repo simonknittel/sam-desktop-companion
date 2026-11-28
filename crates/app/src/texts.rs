@@ -2,7 +2,7 @@
 //! sharing popover of SAM. A text that talks about the browser in the popover
 //! has its own text here.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
 use companion_core::login::{
@@ -142,19 +142,6 @@ pub fn folder_text(path: Option<&Path>) -> String {
         None => "Nicht ausgewählt".to_owned(),
         Some(path) => path.display().to_string(),
     }
-}
-
-/// The names of the channel folders, for example `LIVE, PTU`
-pub fn channel_folders_text(channel_folders: &[PathBuf]) -> String {
-    if channel_folders.is_empty() {
-        return "Keine".to_owned();
-    }
-    channel_folders
-        .iter()
-        .filter_map(|folder| folder.file_name())
-        .map(|name| name.to_string_lossy())
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 pub fn folder_selection_problem_text(problem: FolderSelectionProblem) -> &'static str {

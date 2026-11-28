@@ -2,20 +2,15 @@
 //! start with the operating system, the run in the tray, and the account
 
 use gpui_kit::base::v_flex;
-use gpui_kit::component::IconName;
 use gpui_kit::{
     AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, div,
     prelude::FluentBuilder as _,
 };
 
 use super::MainWindow;
-use super::components::{
-    ButtonKind, button, note, secondary_text, section, switch_row, truncated_text,
-};
+use super::components::{note, secondary_text, section, switch_row, truncated_text};
 use crate::companion::Companion;
-use crate::texts::{
-    INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_selection_problem_text, folder_text,
-};
+use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_text};
 use crate::theme::SamColors;
 
 impl MainWindow {
@@ -31,18 +26,7 @@ impl MainWindow {
     }
 
     fn render_folder_section(&self, companion: &Companion, cx: &App) -> impl IntoElement {
-        let entity = self.companion.clone();
-        let change = button(
-            "change-installation-folder",
-            Some(IconName::FolderOpen),
-            "Ordner ändern",
-            ButtonKind::Muted,
-            cx,
-        )
-        .on_click(move |_, _, cx| {
-            entity.update(cx, |companion, cx| companion.select_installation_folder(cx));
-        })
-        .into_any_element();
+        let change = self.render_change_folder_button(cx).into_any_element();
 
         section("Star-Citizen-Ordner", Some(change), true, cx)
             .child(
@@ -56,11 +40,7 @@ impl MainWindow {
                     )),
             )
             .child(secondary_text(INSTALLATION_FOLDER_HINT_TEXT))
-            .children(
-                companion.folder_selection_problem().map(|problem| {
-                    note(NoteTone::Error, folder_selection_problem_text(problem), cx)
-                }),
-            )
+            .children(self.render_folder_selection_note(cx))
     }
 
     fn render_system_section(&self, companion: &Companion, cx: &App) -> impl IntoElement {
