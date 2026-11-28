@@ -8,12 +8,6 @@ edition = "2024"
 rust-version = "1.100"
 publish = false
 
-# A smaller program file: about 25 MiB instead of about 31 MiB on Windows
-# (measured), without a change of the behavior
-[profile.release]
-lto = "fat"
-codegen-units = 1
-
 [workspace.lints.rust]
 unsafe_code = "deny"
 
