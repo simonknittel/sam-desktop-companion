@@ -51,16 +51,16 @@ Each SAM address has its own settings folder and its own entry in the credential
 | - | - |
 | `--autostart` | The start with the operating system: after the onboarding, the program opens no window and stays in the tray. While a step of the onboarding is missing, the window opens. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
 | `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
-| `<URL>` | The URL of a link, as the last argument. Only two URLs show the window, each also with a trailing slash: the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`), and the settings URL (the open URL with the path `/settings`), which shows the tab "Einstellungen". The program ignores each other URL and each argument after the URL, and writes no URL into the log. |
+| `<URL>` | The URL of a link, as the last argument. The settings URL (the open URL of the shared definitions, `desktop_companion_open_url` in `catalog.json`, with the path `/settings`, also with a trailing slash) shows the window with the tab "Einstellungen". Each other URL acts like a start without a URL. The program ignores each argument after the URL, and writes no URL into the log. |
 
 ## URL scheme and second start
 
-Each website can open a link of the scheme, thus the two URLs only show the window. They never start, stop, change or log in anything.
+Each website can open a link of the scheme, thus a URL only shows the window. It never starts, stops, changes or logs in anything.
 
 - At each start, the program registers the scheme of the shared definitions (`desktop_companion_url_scheme`) for the user, without the rights of an administrator. One scheme has one program: the last start wins, also for a different SAM address.
   - Windows: the key `HKCU\Software\Classes\<scheme>` with `URL Protocol`, `DefaultIcon` and `shell\open\command` (the program file, `--sam-base-url` for an address that is not the address of the build, and `"%1"`).
   - Linux: the file `sam-desktop-companion.desktop` in `~/.local/share/applications` with `MimeType=x-scheme-handler/<scheme>`, and the default handler of `x-scheme-handler/<scheme>` in `~/.config/mimeapps.list`.
-- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without a URL of the scheme ends without a message.
+- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without the settings URL ends without a message.
 - The endpoint of this hand-over is local, and only the user reaches it: on Linux the socket `handover/open_window.sock` in the settings folder (folder mode 0700, socket mode 0600), on Windows a named pipe with a hash of the path of the settings folder in its name, which refuses remote clients. The running copy accepts only two fixed requests (show the window, and show the window with the tab "Einstellungen") of a maximum of 64 bytes.
 
 ## Run in the background

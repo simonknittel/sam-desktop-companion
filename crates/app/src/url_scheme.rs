@@ -1,12 +1,13 @@
 //! The URL scheme of the desktop companion (decision 37 of the Remote Control
 //! Program): a link in SAM opens the window of the program. Each website can
-//! open such a link, thus the program accepts only two URLs, and they only
-//! show the window:
+//! open such a link, thus a URL only shows the window:
 //!
-//! - the open URL of the shared definitions
-//! - the settings URL: the open URL with the path `/settings`. It shows the
-//!   window with the tab "Einstellungen". The notification of the first
-//!   run in the background opens it on Windows.
+//! - the settings URL (the open URL of the shared definitions with the path
+//!   `/settings`) shows the window with the tab "Einstellungen". A click on
+//!   the notification of the first run in the background opens it on
+//!   Windows.
+//! - each other URL of the scheme, also the open URL, shows the window like
+//!   a start without a URL.
 //!
 //! The program registers the scheme for the user at each start. One scheme
 //! has one program: the last start wins, also for a different SAM address.
@@ -18,7 +19,6 @@ use companion_core::settings::SamAddress;
 use url::Url;
 
 use crate::command_line::ProgramCommand;
-use crate::window_request::WindowRequest;
 
 /// The path of the settings URL after the path of the open URL
 const SETTINGS_PATH: &str = "/settings";
@@ -29,55 +29,49 @@ fn path_without_trailing_slash(url: &Url) -> &str {
     path.strip_suffix('/').unwrap_or(path)
 }
 
-/// The open URL of the shared definitions
+/// The URL scheme of the shared definitions with its settings URL
 #[derive(Clone, Debug)]
-pub struct OpenUrl {
-    url: Url,
+pub struct UrlScheme {
+    open_url: Url,
+    settings_url: Url,
 }
 
-impl OpenUrl {
+impl UrlScheme {
     /// None when the open URL is not a URL of the scheme
     pub fn new(definitions: &SharedDefinitions) -> Option<Self> {
-        let url = Url::parse(definitions.desktop_companion_open_url()).ok()?;
-        (url.scheme() == definitions.desktop_companion_url_scheme()).then_some(Self { url })
+        let open_url = Url::parse(definitions.desktop_companion_open_url()).ok()?;
+        if open_url.scheme() != definitions.desktop_companion_url_scheme() {
+            return None;
+        }
+        let mut settings_url = open_url.clone();
+        settings_url.set_path(&format!(
+            "{}{SETTINGS_PATH}",
+            path_without_trailing_slash(&open_url)
+        ));
+        Some(Self {
+            open_url,
+            settings_url,
+        })
     }
 
     pub fn scheme(&self) -> &str {
-        self.url.scheme()
+        self.open_url.scheme()
     }
 
-    /// The request of the open URL or of the settings URL, also with a
-    /// trailing slash. None for each other URL: a different host, a
-    /// different path, a query or a fragment makes it a different URL.
-    pub fn parse(&self, argument: &str) -> Option<WindowRequest> {
-        let url = Url::parse(argument.trim()).ok()?;
-        let is_open_url_except_path = url.scheme() == self.url.scheme()
-            && url.host_str() == self.url.host_str()
-            && url.port() == self.url.port()
-            && url.username() == self.url.username()
-            && url.password() == self.url.password()
-            && url.query() == self.url.query()
-            && url.fragment() == self.url.fragment();
-        if !is_open_url_except_path {
-            return None;
-        }
-
-        let open_path = path_without_trailing_slash(&self.url);
-        match path_without_trailing_slash(&url).strip_prefix(open_path) {
-            Some("") => Some(WindowRequest::Show),
-            Some(SETTINGS_PATH) => Some(WindowRequest::ShowSettings),
-            _ => None,
-        }
-    }
-
-    /// The open URL with the path `/settings`
     pub fn settings_url(&self) -> String {
-        let mut url = self.url.clone();
-        url.set_path(&format!(
-            "{}{SETTINGS_PATH}",
-            path_without_trailing_slash(&self.url)
-        ));
-        url.to_string()
+        self.settings_url.to_string()
+    }
+
+    /// True for the settings URL, also with a trailing slash. A different
+    /// host, a different path, a query or a fragment makes it a different
+    /// URL.
+    pub fn is_settings_url(&self, argument: &str) -> bool {
+        let Ok(mut url) = Url::parse(argument.trim()) else {
+            return false;
+        };
+        let path = path_without_trailing_slash(&url).to_owned();
+        url.set_path(&path);
+        url == self.settings_url
     }
 
     /// Registers the scheme for the user, without the rights of an
@@ -228,41 +222,27 @@ mod tests {
 
     use super::*;
 
-    fn open_url() -> OpenUrl {
+    fn url_scheme() -> UrlScheme {
         let definitions = SharedDefinitions::load().unwrap();
-        OpenUrl::new(&definitions).unwrap()
+        UrlScheme::new(&definitions).unwrap()
     }
 
     #[test]
-    fn accepts_only_the_open_url_and_the_settings_url() {
-        let open_url = open_url();
-        let scheme = open_url.scheme().to_owned();
+    fn only_the_settings_url_selects_a_tab() {
+        let url_scheme = url_scheme();
+        let scheme = url_scheme.scheme().to_owned();
 
-        for (url, request) in [
-            (format!("{scheme}://open"), WindowRequest::Show),
-            (format!("{scheme}://open/"), WindowRequest::Show),
-            (
-                format!("{}://open", scheme.to_uppercase()),
-                WindowRequest::Show,
-            ),
-            (
-                format!("{scheme}://open/settings"),
-                WindowRequest::ShowSettings,
-            ),
-            (
-                format!("{scheme}://open/settings/"),
-                WindowRequest::ShowSettings,
-            ),
+        for url in [
+            format!("{scheme}://open/settings"),
+            format!("{scheme}://open/settings/"),
+            format!("{}://open/settings", scheme.to_uppercase()),
+            url_scheme.settings_url(),
         ] {
-            assert_eq!(open_url.parse(&url), Some(request), "{url}");
+            assert!(url_scheme.is_settings_url(&url), "{url}");
         }
-        assert_eq!(
-            open_url.parse(&open_url.settings_url()),
-            Some(WindowRequest::ShowSettings)
-        );
 
         for other in [
-            format!("{scheme}://open/start"),
+            format!("{scheme}://open"),
             format!("{scheme}://open/settings/start"),
             format!("{scheme}://open/settings?tab=1"),
             format!("{scheme}://open/settings#start"),
@@ -270,17 +250,13 @@ mod tests {
             format!("{scheme}://open/settingsx"),
             format!("{scheme}://open/settings//"),
             format!("{scheme}://settings"),
-            format!("{scheme}://open?log_in=1"),
-            format!("{scheme}://open#stop"),
-            format!("{scheme}://open//"),
-            format!("{scheme}://user@open"),
-            format!("{scheme}://open:1"),
-            format!("{scheme}://start"),
-            format!("{scheme}:open"),
+            format!("{scheme}://user@open/settings"),
+            format!("{scheme}://open:1/settings"),
+            format!("{scheme}:open/settings"),
             "https://open/settings".to_owned(),
             "not a URL".to_owned(),
         ] {
-            assert_eq!(open_url.parse(&other), None, "{other}");
+            assert!(!url_scheme.is_settings_url(&other), "{other}");
         }
     }
 

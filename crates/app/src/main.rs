@@ -36,7 +36,7 @@ use crate::companion::{Companion, GlobalCompanion, ProgramStart};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
-use crate::url_scheme::OpenUrl;
+use crate::url_scheme::UrlScheme;
 use crate::window_request::WindowRequest;
 
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
@@ -88,31 +88,29 @@ struct PreparedProgram {
     diagnostics_log: Option<DiagnosticsLog>,
 }
 
-/// The URL that the operating system gave the program
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum UrlArgument {
-    None,
-    /// The open URL or the settings URL: the window opens, nothing else
-    /// happens
-    Window(WindowRequest),
-    /// A different URL or text, for example of a website that changed the
-    /// link. The program does not write it into the log.
-    Ignored,
-}
-
-impl UrlArgument {
-    fn new(argument: Option<&str>, open_url: Option<&OpenUrl>) -> Self {
-        match (argument, open_url) {
-            (None, _) => Self::None,
-            (Some(argument), Some(open_url)) => {
-                open_url.parse(argument).map_or(Self::Ignored, Self::Window)
-            }
-            (Some(_), None) => Self::Ignored,
-        }
+/// What the start asks of the window. None for a start with the operating
+/// system: then the program can run in the background. Only the settings URL
+/// selects a tab. Each other URL of the scheme (also a URL that a website
+/// changed) acts like a start without a URL. The program does not write a
+/// URL into the log.
+fn window_request(arguments: &Arguments, url_scheme: Option<&UrlScheme>) -> Option<WindowRequest> {
+    let is_settings_url = match (&arguments.url, url_scheme) {
+        (Some(argument), Some(url_scheme)) => url_scheme.is_settings_url(argument),
+        _ => false,
+    };
+    if is_settings_url {
+        Some(WindowRequest::ShowSettings)
+    } else if arguments.is_autostart {
+        None
+    } else {
+        Some(WindowRequest::Show)
     }
 }
 
-fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, StartProblem> {
+fn prepare(
+    arguments: &Arguments,
+    window_request: Option<WindowRequest>,
+) -> Result<PreparedProgram, StartProblem> {
     let address = match &arguments.base_url {
         Some(base_url) => SamAddress::parse(base_url),
         None => SamAddress::from_environment(),
@@ -138,17 +136,9 @@ fn prepare(arguments: &Arguments, url: UrlArgument) -> Result<PreparedProgram, S
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         is_autostart = arguments.is_autostart,
+        ?window_request,
         "the program started"
     );
-    match url {
-        UrlArgument::None => {}
-        UrlArgument::Window(request) => {
-            tracing::info!(?request, "a URL of the scheme started the program");
-        }
-        UrlArgument::Ignored => {
-            tracing::info!("the program ignored an argument that is not a URL of the scheme");
-        }
-    }
 
     let settings_file = SettingsFile::new(&settings_folder);
     let loaded = settings_file.load();
@@ -323,8 +313,8 @@ fn start_handover(settings_folder: &Path, cx: &mut App) {
 }
 
 /// Again at each start: a portable program can move
-fn register_url_scheme(open_url: OpenUrl, address: SamAddress, cx: &mut App) {
-    let registration = cx.background_spawn(async move { open_url.register(&address) });
+fn register_url_scheme(url_scheme: UrlScheme, address: SamAddress, cx: &mut App) {
+    let registration = cx.background_spawn(async move { url_scheme.register(&address) });
     cx.spawn(async move |_| {
         if let Err(error) = registration.await {
             tracing::warn!(%error, "the URL scheme was not registered");
@@ -339,14 +329,14 @@ fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
     window_request: Option<WindowRequest>,
-    open_url: Option<OpenUrl>,
+    url_scheme: Option<UrlScheme>,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
-    let settings_url = open_url.as_ref().map(OpenUrl::settings_url);
-    match open_url {
-        Some(open_url) => register_url_scheme(open_url, program.address.clone(), cx),
+    let settings_url = url_scheme.as_ref().map(UrlScheme::settings_url);
+    match url_scheme {
+        Some(url_scheme) => register_url_scheme(url_scheme, program.address.clone(), cx),
         None => tracing::error!("the shared definitions have no valid open URL"),
     }
     let companion = cx.new(|cx| Companion::new(program, cx));
@@ -433,19 +423,12 @@ fn hand_over(settings_folder: &SettingsFolder, request: WindowRequest) -> bool {
 
 fn main() {
     let arguments = Arguments::parse(std::env::args_os());
-    let open_url = SharedDefinitions::load()
+    let url_scheme = SharedDefinitions::load()
         .ok()
         .as_ref()
-        .and_then(OpenUrl::new);
-    let url = UrlArgument::new(arguments.url.as_deref(), open_url.as_ref());
-    let window_request = match url {
-        UrlArgument::Window(request) => Some(request),
-        UrlArgument::None | UrlArgument::Ignored if !arguments.is_autostart => {
-            Some(WindowRequest::Show)
-        }
-        UrlArgument::None | UrlArgument::Ignored => None,
-    };
-    let prepared = prepare(&arguments, url);
+        .and_then(UrlScheme::new);
+    let window_request = window_request(&arguments, url_scheme.as_ref());
+    let prepared = prepare(&arguments, window_request);
 
     let application = gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -462,7 +445,7 @@ fn main() {
             application.run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
-                run_program(start, tokio_handle, window_request, open_url, cx);
+                run_program(start, tokio_handle, window_request, url_scheme, cx);
             });
             tracing::info!("the program ended");
             tokio.shut_down();
