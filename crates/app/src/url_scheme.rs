@@ -18,7 +18,7 @@ use companion_core::protocol::SharedDefinitions;
 use companion_core::settings::SamAddress;
 use url::Url;
 
-use crate::command_line::ProgramCommand;
+use crate::command_line::{ProgramCommand, display_name};
 
 /// The path of the settings URL after the path of the open URL
 const SETTINGS_PATH: &str = "/settings";
@@ -81,7 +81,11 @@ impl UrlScheme {
     /// Registers the scheme for the user, without the rights of an
     /// administrator
     pub fn register(&self, address: &SamAddress) -> io::Result<()> {
-        platform::register(self.scheme(), &ProgramCommand::for_address(address)?)
+        platform::register(
+            self.scheme(),
+            &display_name(address),
+            &ProgramCommand::for_address(address)?,
+        )
     }
 }
 
@@ -131,10 +135,9 @@ fn set_default_application(content: &str, mime_type: &str, desktop_file: &str) -
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn desktop_entry(scheme: &str, command: &ProgramCommand) -> String {
+fn desktop_entry(scheme: &str, name: &str, command: &ProgramCommand) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={} %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/{scheme};\n",
-        command.display_name(),
+        "[Desktop Entry]\nType=Application\nName={name}\nExec={} %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/{scheme};\n",
         command.desktop_entry_exec()
     )
 }
@@ -145,14 +148,14 @@ mod platform {
 
     use windows_registry::CURRENT_USER;
 
-    use crate::PROGRAM_NAME;
     use crate::command_line::ProgramCommand;
 
-    pub fn register(scheme: &str, command: &ProgramCommand) -> io::Result<()> {
+    /// `name`: the name of the program with the SAM address
+    pub fn register(scheme: &str, name: &str, command: &ProgramCommand) -> io::Result<()> {
         let class_key = format!(r"Software\Classes\{scheme}");
         let register = || -> windows_registry::Result<()> {
             let class = CURRENT_USER.create(&class_key)?;
-            class.set_string("", format!("URL:{PROGRAM_NAME}"))?;
+            class.set_string("", format!("URL:{name}"))?;
             class.set_string("URL Protocol", "")?;
             CURRENT_USER
                 .create(format!(r"{class_key}\DefaultIcon"))?
@@ -180,7 +183,7 @@ mod platform {
     /// name for them
     const DESKTOP_FILE_NAME: &str = "sam-desktop-companion.desktop";
 
-    pub fn register(scheme: &str, command: &ProgramCommand) -> io::Result<()> {
+    pub fn register(scheme: &str, name: &str, command: &ProgramCommand) -> io::Result<()> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
         write_atomically(
@@ -188,7 +191,7 @@ mod platform {
                 .data_dir()
                 .join("applications")
                 .join(DESKTOP_FILE_NAME),
-            desktop_entry(scheme, command).as_bytes(),
+            desktop_entry(scheme, name, command).as_bytes(),
         )?;
 
         let mime_apps_path = base_folders.config_dir().join("mimeapps.list");
@@ -264,7 +267,11 @@ mod tests {
             r#""C:\Programs\sam.exe" --sam-base-url http://localhost:3000 "%1""#
         );
         assert_eq!(
-            desktop_entry("sam-desktop-companion", &linux_command),
+            desktop_entry(
+                "sam-desktop-companion",
+                &display_name(&address),
+                &linux_command
+            ),
             "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nExec=/opt/sam/sam --sam-base-url http://localhost:3000 %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/sam-desktop-companion;\n"
         );
     }

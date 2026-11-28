@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use tokio::task::JoinError;
 
-use crate::autostart::AutostartEntry;
+use crate::autostart;
 use crate::notification::{self, Notification};
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
@@ -659,11 +659,10 @@ impl Companion {
     pub fn set_starts_with_system(&mut self, starts_with_system: bool, cx: &mut Context<Self>) {
         let address = self.address.clone();
         let change = cx.background_spawn(async move {
-            let entry = AutostartEntry::for_address(&address)?;
             if starts_with_system {
-                entry.write()
+                autostart::write(&address)
             } else {
-                entry.remove()
+                autostart::remove(&address)
             }
         });
         cx.spawn(async move |this, cx| {
@@ -688,9 +687,7 @@ impl Companion {
 
     fn write_autostart_entry_again(&self, cx: &mut Context<Self>) {
         let address = self.address.clone();
-        let write = cx.background_spawn(async move {
-            AutostartEntry::for_address(&address).and_then(|entry| entry.write())
-        });
+        let write = cx.background_spawn(async move { autostart::write(&address) });
         cx.spawn(async move |this, cx| {
             if let Err(error) = write.await {
                 tracing::warn!(%error, "the autostart entry was not written again");

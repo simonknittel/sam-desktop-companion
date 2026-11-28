@@ -1,6 +1,6 @@
-//! The command line that starts the program from an entry of the operating
-//! system: the autostart and the URL scheme. A portable program can move,
-//! thus the program writes its entries again at each start.
+//! The command line and the name of the entries of the operating system:
+//! the autostart, the URL scheme and the notifications. A portable program
+//! can move, thus the program writes its entries again at each start.
 
 use std::io;
 use std::path::PathBuf;
@@ -10,13 +10,26 @@ use companion_core::settings::{DEFAULT_BASE_URL, SamAddress};
 use crate::PROGRAM_NAME;
 use crate::arguments::BASE_URL_ARGUMENT;
 
+/// The name of the settings folder of the SAM address. None for the address
+/// of the build.
+pub fn address_name(address: &SamAddress) -> Option<&str> {
+    let build_address = DEFAULT_BASE_URL.and_then(|text| SamAddress::parse(text).ok());
+    (build_address.as_ref() != Some(address)).then(|| address.folder_name())
+}
+
+/// The name of the program, with the address when it is not the address of
+/// the build
+pub fn display_name(address: &SamAddress) -> String {
+    match address_name(address) {
+        None => PROGRAM_NAME.to_owned(),
+        Some(address_name) => format!("{PROGRAM_NAME} ({address_name})"),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProgramCommand {
     program: PathBuf,
     arguments: Vec<String>,
-    /// The name of the settings folder of the SAM address. None for the
-    /// address of the build.
-    address_name: Option<String>,
 }
 
 impl ProgramCommand {
@@ -28,37 +41,16 @@ impl ProgramCommand {
     }
 
     pub fn new(address: &SamAddress, program: PathBuf) -> Self {
-        let build_address = DEFAULT_BASE_URL.and_then(|text| SamAddress::parse(text).ok());
-        if build_address.as_ref() == Some(address) {
-            return Self {
-                program,
-                arguments: Vec::new(),
-                address_name: None,
-            };
-        }
-        Self {
-            program,
-            arguments: vec![BASE_URL_ARGUMENT.to_owned(), address.issuer().to_owned()],
-            address_name: Some(address.folder_name().to_owned()),
-        }
+        let arguments = match address_name(address) {
+            None => Vec::new(),
+            Some(_) => vec![BASE_URL_ARGUMENT.to_owned(), address.issuer().to_owned()],
+        };
+        Self { program, arguments }
     }
 
     pub fn with_argument(mut self, argument: &str) -> Self {
         self.arguments.push(argument.to_owned());
         self
-    }
-
-    pub fn address_name(&self) -> Option<&str> {
-        self.address_name.as_deref()
-    }
-
-    /// The name of the program, with the address when it is not the address
-    /// of the build
-    pub fn display_name(&self) -> String {
-        match &self.address_name {
-            None => PROGRAM_NAME.to_owned(),
-            Some(address_name) => format!("{PROGRAM_NAME} ({address_name})"),
-        }
     }
 
     #[cfg(windows)]
@@ -200,6 +192,6 @@ mod tests {
             command.desktop_entry_exec(),
             "\"/home/name/Programs/SAM \\\\$Companion/sam-desktop-companion\" --sam-base-url http://localhost:3000 100%%"
         );
-        assert_eq!(command.address_name(), Some("http_localhost_3000"));
+        assert_eq!(address_name(&address), Some("http_localhost_3000"));
     }
 }

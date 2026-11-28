@@ -74,7 +74,7 @@ mod platform {
     use windows_registry::CURRENT_USER;
 
     use super::Notification;
-    use crate::command_line::ProgramCommand;
+    use crate::command_line::{address_name, display_name};
 
     /// A SAM address that is not the address of the build adds its folder
     /// name, like the entry of the autostart
@@ -90,8 +90,7 @@ mod platform {
         settings_folder: &Path,
         click_url: Option<&str>,
     ) -> io::Result<()> {
-        let command = ProgramCommand::for_address(address)?;
-        let app_user_model_id = match command.address_name() {
+        let app_user_model_id = match address_name(address) {
             None => APP_USER_MODEL_ID.to_owned(),
             Some(address_name) => format!("{APP_USER_MODEL_ID}.{address_name}"),
         };
@@ -103,7 +102,7 @@ mod platform {
                 r"Software\Classes\AppUserModelId\{app_user_model_id}"
             ))
             .map_err(io::Error::other)?;
-        key.set_expand_string("DisplayName", command.display_name())
+        key.set_expand_string("DisplayName", display_name(address))
             .and_then(|()| key.set_expand_string("IconUri", icon_path.to_string_lossy()))
             .map_err(io::Error::other)?;
 

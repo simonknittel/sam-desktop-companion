@@ -9,37 +9,21 @@ use companion_core::settings::SamAddress;
 use crate::arguments::AUTOSTART_ARGUMENT;
 use crate::command_line::ProgramCommand;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AutostartEntry {
-    command: ProgramCommand,
+pub fn write(address: &SamAddress) -> io::Result<()> {
+    let command = ProgramCommand::for_address(address)?.with_argument(AUTOSTART_ARGUMENT);
+    platform::write(address, &command)
 }
 
-impl AutostartEntry {
-    pub fn for_address(address: &SamAddress) -> io::Result<Self> {
-        Ok(Self::new(ProgramCommand::for_address(address)?))
-    }
-
-    fn new(command: ProgramCommand) -> Self {
-        Self {
-            command: command.with_argument(AUTOSTART_ARGUMENT),
-        }
-    }
-
-    pub fn write(&self) -> io::Result<()> {
-        platform::write(self)
-    }
-
-    pub fn remove(&self) -> io::Result<()> {
-        platform::remove(self)
-    }
+pub fn remove(address: &SamAddress) -> io::Result<()> {
+    platform::remove(address)
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn desktop_entry(entry: &AutostartEntry) -> String {
+fn desktop_entry(address: &SamAddress, command: &ProgramCommand) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={}\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        entry.command.display_name(),
-        entry.command.desktop_entry_exec()
+        crate::command_line::display_name(address),
+        command.desktop_entry_exec()
     )
 }
 
@@ -47,32 +31,28 @@ fn desktop_entry(entry: &AutostartEntry) -> String {
 mod platform {
     use std::io;
 
+    use companion_core::settings::SamAddress;
     use windows_registry::CURRENT_USER;
 
-    use super::AutostartEntry;
+    use crate::command_line::{ProgramCommand, display_name};
 
     const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    pub fn write(entry: &AutostartEntry) -> io::Result<()> {
+    pub fn write(address: &SamAddress, command: &ProgramCommand) -> io::Result<()> {
         CURRENT_USER
             .create(RUN_KEY)
-            .and_then(|key| {
-                key.set_string(
-                    entry.command.display_name(),
-                    entry.command.windows_command_line(),
-                )
-            })
+            .and_then(|key| key.set_string(display_name(address), command.windows_command_line()))
             .map_err(io::Error::other)
     }
 
-    pub fn remove(entry: &AutostartEntry) -> io::Result<()> {
+    pub fn remove(address: &SamAddress) -> io::Result<()> {
         let key = CURRENT_USER
             .options()
             .read()
             .write()
             .open(RUN_KEY)
             .map_err(io::Error::other)?;
-        let name = entry.command.display_name();
+        let name = display_name(address);
         if key.get_type(&name).is_err() {
             return Ok(());
         }
@@ -87,28 +67,33 @@ mod platform {
     use std::path::PathBuf;
 
     use companion_core::atomic_file::write_atomically;
+    use companion_core::settings::SamAddress;
     use directories::BaseDirs;
 
-    use super::{AutostartEntry, desktop_entry};
+    use super::desktop_entry;
+    use crate::command_line::{ProgramCommand, address_name};
 
     const FILE_STEM: &str = "sam-desktop-companion";
 
-    fn file_path(entry: &AutostartEntry) -> io::Result<PathBuf> {
+    fn file_path(address: &SamAddress) -> io::Result<PathBuf> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no configuration folder"))?;
-        let file_name = match entry.command.address_name() {
+        let file_name = match address_name(address) {
             None => format!("{FILE_STEM}.desktop"),
             Some(address_name) => format!("{FILE_STEM}-{address_name}.desktop"),
         };
         Ok(base_folders.config_dir().join("autostart").join(file_name))
     }
 
-    pub fn write(entry: &AutostartEntry) -> io::Result<()> {
-        write_atomically(&file_path(entry)?, desktop_entry(entry).as_bytes())
+    pub fn write(address: &SamAddress, command: &ProgramCommand) -> io::Result<()> {
+        write_atomically(
+            &file_path(address)?,
+            desktop_entry(address, command).as_bytes(),
+        )
     }
 
-    pub fn remove(entry: &AutostartEntry) -> io::Result<()> {
-        match fs::remove_file(file_path(entry)?) {
+    pub fn remove(address: &SamAddress) -> io::Result<()> {
+        match fs::remove_file(file_path(address)?) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
@@ -124,13 +109,12 @@ mod tests {
     #[test]
     fn the_desktop_entry_starts_the_program_for_its_address() {
         let address = SamAddress::parse("http://localhost:3000").unwrap();
-        let entry = AutostartEntry::new(ProgramCommand::new(
-            &address,
-            PathBuf::from("/home/name/sam-desktop-companion"),
-        ));
+        let command =
+            ProgramCommand::new(&address, PathBuf::from("/home/name/sam-desktop-companion"))
+                .with_argument(AUTOSTART_ARGUMENT);
 
         assert_eq!(
-            desktop_entry(&entry),
+            desktop_entry(&address, &command),
             "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nExec=/home/name/sam-desktop-companion --sam-base-url http://localhost:3000 --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         );
     }
