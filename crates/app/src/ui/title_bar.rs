@@ -96,6 +96,9 @@ fn drag_area(
         .flex_1()
         .min_w_0()
         .h_full()
+        // The program name on the left, the state of the connection on the
+        // right, next to the window buttons
+        .justify_between()
         .gap_4()
         .px_4()
         .window_control_area(WindowControlArea::Drag)
