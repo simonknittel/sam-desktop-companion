@@ -177,20 +177,18 @@ mod platform {
     use directories::BaseDirs;
 
     use super::{desktop_entry, set_default_application};
+    use crate::APP_ID;
     use crate::command_line::ProgramCommand;
-
-    /// Also the application id of the windows, thus the desktop can show its
-    /// name for them
-    const DESKTOP_FILE_NAME: &str = "sam-desktop-companion.desktop";
 
     pub fn register(scheme: &str, name: &str, command: &ProgramCommand) -> io::Result<()> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
+        let desktop_file_name = format!("{APP_ID}.desktop");
         write_atomically(
             &base_folders
                 .data_dir()
                 .join("applications")
-                .join(DESKTOP_FILE_NAME),
+                .join(&desktop_file_name),
             desktop_entry(scheme, name, command).as_bytes(),
         )?;
 
@@ -203,7 +201,7 @@ mod platform {
         let changed = set_default_application(
             &content,
             &format!("x-scheme-handler/{scheme}"),
-            DESKTOP_FILE_NAME,
+            &desktop_file_name,
         );
         if changed == content {
             return Ok(());

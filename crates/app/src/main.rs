@@ -47,7 +47,8 @@ use crate::window_request::WindowRequest;
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
 /// The application id of the windows on Linux, for the grouping of the
-/// desktop
+/// desktop. Also the name of the desktop files, thus the desktop shows the
+/// name of the program for the windows.
 pub const APP_ID: &str = "sam-desktop-companion";
 
 /// Why the program cannot start

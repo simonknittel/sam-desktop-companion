@@ -71,16 +71,15 @@ mod platform {
     use directories::BaseDirs;
 
     use super::desktop_entry;
+    use crate::APP_ID;
     use crate::command_line::{ProgramCommand, address_name};
-
-    const FILE_STEM: &str = "sam-desktop-companion";
 
     fn file_path(address: &SamAddress) -> io::Result<PathBuf> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no configuration folder"))?;
         let file_name = match address_name(address) {
-            None => format!("{FILE_STEM}.desktop"),
-            Some(address_name) => format!("{FILE_STEM}-{address_name}.desktop"),
+            None => format!("{APP_ID}.desktop"),
+            Some(address_name) => format!("{APP_ID}-{address_name}.desktop"),
         };
         Ok(base_folders.config_dir().join("autostart").join(file_name))
     }
