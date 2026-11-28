@@ -199,20 +199,23 @@ fn type_columns(
     companion: &gpui_kit::Entity<Companion>,
     cx: &App,
 ) -> AnyElement {
-    let total_rows: usize = categories
+    // The title, the row "Alle" and one row for each type
+    let row_count = |category: &LogEntryTypeCategory| category.types.len() + 2;
+    let shown_categories: Vec<&LogEntryTypeCategory> = categories
         .iter()
-        .map(|category| category.types.len() + 2)
+        .filter(|category| !category.types.is_empty())
+        .collect();
+    let total_rows: usize = shown_categories
+        .iter()
+        .map(|category| row_count(category))
         .sum();
     let mut left = Vec::new();
     let mut right = Vec::new();
     let mut left_rows = 0;
-    for category in categories
-        .iter()
-        .filter(|category| !category.types.is_empty())
-    {
+    for category in shown_categories {
         let element = category_settings(category, companion, cx);
         if left_rows * 2 < total_rows {
-            left_rows += category.types.len() + 2;
+            left_rows += row_count(category);
             left.push(element);
         } else {
             right.push(element);
