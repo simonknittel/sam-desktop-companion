@@ -23,7 +23,7 @@ use super::labels::load_log_entry_type_categories;
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
     InstallationFolderState, LogEntryTypeCategory, OlderEntriesError, OlderEntriesState,
-    RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
+    RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
@@ -409,7 +409,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         folder_state,
         folder_generation: 0,
         store: OwnEntryStore::default(),
-        newest_log_line_at: None,
         oldest_session_start: None,
         is_running: false,
         has_completed_read: false,
@@ -422,7 +421,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         is_relay_welcomed: false,
         outbox: Outbox::default(),
         ledger: ChannelLedger::default(),
-        uploads: UploadSummary::default(),
         older: OlderEntriesStage::Idle,
         last_older_request_number: 0,
     };
@@ -454,7 +452,6 @@ struct RuntimeTask {
     /// A new reader for each folder
     reader: Arc<Mutex<LogFileReader>>,
     store: OwnEntryStore,
-    newest_log_line_at: Option<DateTime<Utc>>,
     oldest_session_start: Option<DateTime<Utc>>,
 
     is_running: bool,
@@ -475,7 +472,6 @@ struct RuntimeTask {
     /// The entries that wait for the connection, only in memory
     outbox: Outbox,
     ledger: ChannelLedger,
-    uploads: UploadSummary,
 
     older: OlderEntriesStage,
     last_older_request_number: u64,
@@ -573,9 +569,7 @@ impl RuntimeTask {
             channel: self.channel_state,
             installation_folder: self.folder_state.clone(),
             log_entry_types,
-            uploads: self.uploads,
             older_entries: self.older.to_state(&layer),
-            newest_log_line_at: self.newest_log_line_at,
             oldest_session_start: self.oldest_session_start,
         }
     }
@@ -699,7 +693,6 @@ impl RuntimeTask {
         self.folder_generation += 1;
         self.reader = Arc::new(Mutex::new(LogFileReader::new(Arc::clone(&self.rules))));
         self.store.clear();
-        self.newest_log_line_at = None;
         self.oldest_session_start = None;
         self.folder_state = check_folder_state_in_background(path).await;
         self.start().await;
@@ -843,10 +836,6 @@ impl RuntimeTask {
         })
         .await;
         let added = self.store.append(output.matches);
-        // A read of an older window must not move the time back
-        if output.newest_log_line_at > self.newest_log_line_at {
-            self.newest_log_line_at = output.newest_log_line_at;
-        }
         self.oldest_session_start = output.oldest_session_start;
 
         // A read of a stopped run also adds its entries to the store: the
@@ -943,12 +932,6 @@ impl RuntimeTask {
         match event {
             ChannelEvent::EntriesAccepted { entry_count } => {
                 let settled = self.ledger.settle(entry_count);
-                self.uploads.entry_count = self
-                    .uploads
-                    .entry_count
-                    .saturating_add(u64::try_from(entry_count).unwrap_or(u64::MAX));
-                self.uploads.last_upload_at = Some(Utc::now());
-
                 if let OlderEntriesStage::Uploading {
                     id, uploaded_count, ..
                 } = &mut self.older

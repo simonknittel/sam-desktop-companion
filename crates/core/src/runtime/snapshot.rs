@@ -29,11 +29,7 @@ pub struct RuntimeSnapshot {
     /// The rules of the log entry types, in the categories and the order of
     /// the sharing popover
     pub log_entry_types: Vec<LogEntryTypeCategory>,
-    pub uploads: UploadSummary,
     pub older_entries: OlderEntriesState,
-    /// The time of the newest line of the log files, for the Live-Status of
-    /// the own session
-    pub newest_log_line_at: Option<DateTime<Utc>>,
     /// The oldest session start in the names of the log files, for the date
     /// range of the older entries. None before the first read.
     pub oldest_session_start: Option<DateTime<Utc>>,
@@ -114,14 +110,6 @@ pub struct LogEntryTypeRule {
     /// German, like the sharing popover
     pub title: String,
     pub is_on: bool,
-}
-
-/// The uploads since the start of the program
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UploadSummary {
-    /// The entries that the relay service accepted, also the older entries
-    pub entry_count: u64,
-    pub last_upload_at: Option<DateTime<Utc>>,
 }
 
 /// The request for older entries (decision 27): the owner selects a date

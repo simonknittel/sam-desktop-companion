@@ -100,35 +100,6 @@ fn reads_only_the_lines_that_were_added_since_the_last_read() {
 }
 
 #[test]
-fn gives_the_time_of_the_newest_line_also_after_a_crash_report() {
-    let content = read_log_fixture(CRASHED_SESSION);
-    let mut reader = LogFileReader::new(rules());
-
-    // The crash report at the end of the content has no timestamps
-    let result = reader.read(&[MemoryLogFile::live(content.as_slice(), 1)], || false);
-    assert_eq!(
-        result.newest_iso_date.as_deref(),
-        Some("2026-11-21T17:23:03.811Z")
-    );
-
-    // The game can still write the end of the last line
-    let grown_content = [
-        content.as_slice(),
-        b"<2026-11-24T08:00:00.000Z> [Notice] A line without a match",
-    ]
-    .concat();
-    for _ in 0..2 {
-        let result = reader.read(&[MemoryLogFile::live(grown_content.as_slice(), 2)], || {
-            false
-        });
-        assert_eq!(
-            result.newest_iso_date.as_deref(),
-            Some("2026-11-24T08:00:00.000Z")
-        );
-    }
-}
-
-#[test]
 fn reads_a_file_in_full_again_when_it_was_replaced() {
     let mut reader = LogFileReader::new(rules());
     reader.read(

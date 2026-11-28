@@ -552,7 +552,6 @@ async fn the_live_entries_of_a_type_that_is_off_never_go_up() {
     assert_eq!(record.received_count("port[1001]"), 1);
     assert_eq!(record.received_count("port[1002]"), 0);
     assert_eq!(record.received_count("Fined"), 0);
-    assert_eq!(runtime.snapshot.borrow().uploads.entry_count, 1);
     runtime.handle.quit().await;
 }
 

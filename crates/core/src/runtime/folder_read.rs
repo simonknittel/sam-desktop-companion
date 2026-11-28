@@ -19,7 +19,6 @@ pub(crate) struct FolderReadOutput {
     /// The matches of the lines that were added since the last read. A match
     /// can come a second time.
     pub matches: Vec<RawMatch>,
-    pub newest_log_line_at: Option<DateTime<Utc>>,
     /// The stop flag ended the read before its last file. The next read
     /// continues it.
     pub is_stopped: bool,
@@ -73,10 +72,6 @@ pub(crate) fn read_installation_folder(
 
     Ok(FolderReadOutput {
         matches: result.matches,
-        newest_log_line_at: result
-            .newest_iso_date
-            .and_then(|iso_date| DateTime::parse_from_rfc3339(&iso_date).ok())
-            .map(|date_time| date_time.with_timezone(&Utc)),
         is_stopped: result.is_stopped,
         failed_file_count: failed_listing_count + result.failed_files.len(),
         log_file_count: files.len(),

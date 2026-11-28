@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use super::definitions::LogFileRules;
 use super::header::LogFileHeader;
-use super::iso_date::{find_last_iso_date, find_preceding_iso_date};
+use super::iso_date::find_preceding_iso_date;
 use super::log_entry_hash::create_log_entry_hash;
 use super::patterns::LogEntryPattern;
 use super::selection::is_backup;
@@ -83,9 +83,6 @@ pub struct FailedFile {
 #[derive(Debug, Default)]
 pub struct ReadResult {
     pub matches: Vec<RawMatch>,
-    /// The time of the newest line with a timestamp of all files that the
-    /// reader read so far
-    pub newest_iso_date: Option<String>,
     /// A stop ended the read before its last file. The next read continues
     /// it.
     pub is_stopped: bool,
@@ -130,7 +127,6 @@ struct FileState {
     position: ReadPosition,
     size: u64,
     modified: SystemTime,
-    newest_iso_date: Option<String>,
 }
 
 #[derive(Default)]
@@ -389,14 +385,10 @@ fn read_file(
     }
 
     let iso_date_before_last_line = find_preceding_iso_date(&text, last_line_in_text.start);
-    let newest_iso_date = find_last_iso_date(&text);
 
     let state = FileState {
         size: file.size(),
         modified: file.modified(),
-        newest_iso_date: newest_iso_date
-            .map(str::to_owned)
-            .or_else(|| position.iso_date_before_offset.clone()),
         position: ReadPosition {
             offset: position.offset + last_line_in_bytes.start as u64,
             anchor: bytes[last_line_in_bytes].to_vec(),
@@ -411,9 +403,8 @@ fn read_file(
     Ok(FileRead { state, collected })
 }
 
-/// Finds the matches of all patterns in the log files, and the time of the
-/// newest line of the files that it read so far. After the first read, a
-/// read gives only the matches of the lines that were added since the read
+/// Finds the matches of all patterns in the log files. After the first read,
+/// a read gives only the matches of the lines that were added since the read
 /// before it. It can give a match a second time. A file that leaves the
 /// selection keeps its position, thus a wider window reads only what is new.
 ///
@@ -468,15 +459,6 @@ impl LogFileReader {
                 }),
             }
         }
-
-        // The game writes all timestamps in one format, thus the newest
-        // timestamp is the largest text
-        result.newest_iso_date = self
-            .states
-            .values()
-            .filter_map(|state| state.newest_iso_date.as_ref())
-            .max()
-            .cloned();
 
         result
     }

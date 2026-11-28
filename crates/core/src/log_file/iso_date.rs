@@ -54,12 +54,3 @@ pub(crate) fn find_preceding_iso_date(text: &str, position: usize) -> Option<&st
 
     None
 }
-
-/// Also of a last line without a line end: the game writes the timestamp
-/// first, thus the timestamp of a line that the game still writes is
-/// complete.
-pub(crate) fn find_last_iso_date(text: &str) -> Option<&str> {
-    let last_line_start = find_last_line_feed(text, text.len()).map_or(0, |index| index + 1);
-    find_timestamp_at_line_start(text, last_line_start)
-        .or_else(|| find_preceding_iso_date(text, last_line_start))
-}

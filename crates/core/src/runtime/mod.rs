@@ -41,7 +41,7 @@ pub use commands::{
 };
 pub use snapshot::{
     InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule, OlderEntriesError,
-    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus, UploadSummary,
+    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
