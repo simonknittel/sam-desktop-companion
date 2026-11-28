@@ -49,35 +49,35 @@ Each SAM address has its own settings folder and its own entry in the credential
 
 | Argument | Content |
 | - | - |
-| `--autostart` | The start with the operating system: the program opens no window and stays in the tray. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
+| `--autostart` | The start with the operating system: after the onboarding, the program opens no window and stays in the tray. While a step of the onboarding is missing, the window opens. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
 | `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
-| `<URL>` | The URL of a link, as the last argument. Only the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`, also with a trailing slash) shows the window. The program ignores each other URL and each argument after the URL, and writes no URL into the log. |
+| `<URL>` | The URL of a link, as the last argument. Only two URLs show the window, each also with a trailing slash: the open URL of the shared definitions (`desktop_companion_open_url` in `catalog.json`), and the settings URL (the open URL with the path `/settings`), which shows the tab "Einstellungen". The program ignores each other URL and each argument after the URL, and writes no URL into the log. |
 
 ## URL scheme and second start
 
-Each website can open a link of the scheme, thus the open URL only shows the window. It never starts, stops, changes or logs in anything.
+Each website can open a link of the scheme, thus the two URLs only show the window. They never start, stop, change or log in anything.
 
 - At each start, the program registers the scheme of the shared definitions (`desktop_companion_url_scheme`) for the user, without the rights of an administrator. One scheme has one program: the last start wins, also for a different SAM address.
   - Windows: the key `HKCU\Software\Classes\<scheme>` with `URL Protocol`, `DefaultIcon` and `shell\open\command` (the program file, `--sam-base-url` for an address that is not the address of the build, and `"%1"`).
   - Linux: the file `sam-desktop-companion.desktop` in `~/.local/share/applications` with `MimeType=x-scheme-handler/<scheme>`, and the default handler of `x-scheme-handler/<scheme>` in `~/.config/mimeapps.list`.
-- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without the open URL ends without a message.
-- The endpoint of this hand-over is local, and only the user reaches it: on Linux the socket `handover/open_window.sock` in the settings folder (folder mode 0700, socket mode 0600), on Windows a named pipe with a hash of the path of the settings folder in its name, which refuses remote clients. The running copy accepts only one fixed request of a maximum of 64 bytes.
+- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without a URL of the scheme ends without a message.
+- The endpoint of this hand-over is local, and only the user reaches it: on Linux the socket `handover/open_window.sock` in the settings folder (folder mode 0700, socket mode 0600), on Windows a named pipe with a hash of the path of the settings folder in its name, which refuses remote clients. The running copy accepts only two fixed requests (show the window, and show the window with the tab "Einstellungen") of a maximum of 64 bytes.
 
 ## Run in the background
 
 - After the setup (the sign-in and the Star Citizen folder), the runtime always runs, until a sign-out or the quit of the program. The title bar of the window and the tooltip of the tray icon show the state of the connection to SAM.
-- While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default), closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
+- While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
 - The first run in the background (the window closes while the option is on, or a start with the operating system) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again.
-  - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
-  - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus.
+  - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder. A click opens the settings URL of the URL scheme.
+  - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.
 - The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
 
 ## Fonts
 
 The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
 
-The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`). The build script embeds it. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.
+The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.
 
 ## Commands
 
