@@ -7,6 +7,7 @@ mod components;
 mod connector_tabs;
 mod message_window;
 mod older_entries_part;
+mod onboarding;
 mod settings_tab;
 mod status_tab;
 mod title_bar;
@@ -213,8 +214,8 @@ impl MainWindow {
         if !companion.is_login_ready() {
             return components::secondary_text("Wird geladen …").into_any_element();
         }
-        if !companion.is_signed_in() {
-            return self.render_login(cx).into_any_element();
+        if !companion.is_set_up() {
+            return self.render_onboarding(cx);
         }
 
         let tab_content = match self.tab {

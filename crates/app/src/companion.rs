@@ -192,6 +192,12 @@ impl Companion {
         self.login_state.status == LoginStatus::SignedIn
     }
 
+    /// Signed in and with an installation folder: the window shows the tabs
+    /// instead of the onboarding
+    pub fn is_set_up(&self) -> bool {
+        self.is_signed_in() && self.settings.installation_folder.is_some()
+    }
+
     pub fn identity(&self) -> Option<&SignedInIdentity> {
         self.login_state.identity.as_ref()
     }
@@ -530,6 +536,10 @@ impl Companion {
     /// gets the folder at its start.
     fn use_installation_folder(&mut self, folder: PathBuf) {
         self.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
+        // A start without a folder kept the runtime stopped
+        if self.settings.is_runtime_started {
+            self.send(RuntimeCommand::Start);
+        }
         self.settings.installation_folder = Some(folder);
         self.save_settings();
     }

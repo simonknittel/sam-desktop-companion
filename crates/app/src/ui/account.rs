@@ -1,4 +1,4 @@
-//! The section "Konto" of the tab "Status", and the login before the sign-in
+//! The section "Konto" of the tab "Status", and the login of the onboarding
 
 use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use super::MainWindow;
 use super::components::{
-    ButtonKind, button, definition_row, heading, note, secondary_text, section, truncated_text,
+    ButtonKind, button, definition_row, note, secondary_text, section, truncated_text,
 };
 use crate::companion::{Companion, LoginAttempt};
 use crate::texts::{
@@ -69,8 +69,8 @@ impl MainWindow {
             .into_any_element()
     }
 
-    /// Before the sign-in, the window shows only the login
-    pub(super) fn render_login(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The step "Anmelden" of the onboarding while the owner is not signed in
+    pub(super) fn render_login(&self, cx: &App) -> impl IntoElement {
         let companion = self.companion.read(cx);
         let entity = self.companion.clone();
 
@@ -88,9 +88,7 @@ impl MainWindow {
         };
 
         v_flex()
-            .gap_4()
-            .max_w(gpui_kit::px(520.))
-            .child(heading("Anmelden", cx))
+            .gap_3()
             .child(secondary_text(
                 "Melde dich mit deinem Account von SAM an. Dein Browser öffnet SAM, und dort erlaubst du dem Desktop Companion den Zugriff.",
             ))
