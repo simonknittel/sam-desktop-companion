@@ -89,13 +89,18 @@ pub(crate) struct LocalAccessFile {
     path: PathBuf,
 }
 
+/// The citizen id is a part of the file name. The browser runtime has the
+/// same limit.
+pub(crate) fn is_valid_citizen_id(citizen_id: &str) -> bool {
+    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&citizen_id.len())
+        && citizen_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 impl LocalAccessFile {
     pub fn new(settings_folder: &Path, citizen_id: &str) -> Result<Self, InvalidCitizenIdError> {
-        let is_valid_citizen_id = (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&citizen_id.len())
-            && citizen_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
-        if !is_valid_citizen_id {
+        if !is_valid_citizen_id(citizen_id) {
             return Err(InvalidCitizenIdError);
         }
 

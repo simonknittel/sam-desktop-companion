@@ -8,6 +8,7 @@ use fancy_regex::Regex;
 use serde::Deserialize;
 
 use super::javascript_expression::{LineAnchors, TranslationError, translate};
+use crate::protocol::utf16_length;
 
 const LOG_FILE_HEADER_FILE: &str = "shared/definitions/log-file-header.json";
 const LOG_FILE_HEADER_JSON: &str =
@@ -111,7 +112,7 @@ pub(crate) struct ValueCheck {
 
 impl ValueCheck {
     pub fn accepts(&self, value: &str) -> bool {
-        value.encode_utf16().count() <= self.maximum_length
+        utf16_length(value) <= self.maximum_length
             && self.expression.is_match(value).unwrap_or(false)
     }
 }

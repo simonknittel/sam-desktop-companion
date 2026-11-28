@@ -9,3 +9,4 @@ mod tests;
 
 pub(crate) use layer::{LocalAccessLayer, RelayUploadState};
 pub use storage::InvalidCitizenIdError;
+pub(crate) use storage::is_valid_citizen_id;

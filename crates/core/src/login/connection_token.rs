@@ -13,12 +13,10 @@ use super::oauth::AccessToken;
 use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
 use crate::http::read_body;
+use crate::local_access::is_valid_citizen_id;
 use crate::protocol::{ConnectionToken, IsoDateTime, RuntimeId};
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
-
-/// The limit of the local access layer and of the browser runtime
-const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 
 /// Far above the length of a handle of Star Citizen
 const MAXIMUM_HANDLE_LENGTH: usize = 100;
@@ -63,13 +61,6 @@ enum RouteAnswer {
     Accepted(AcceptedAnswer),
     /// 401: the access token expired, or the sign-in was revoked
     AccessTokenRefused,
-}
-
-fn is_valid_citizen_id(citizen_id: &str) -> bool {
-    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&citizen_id.len())
-        && citizen_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn is_valid_handle(handle: &str) -> bool {

@@ -5,7 +5,7 @@
 /// characters, thus the count of bytes gives the same result.
 const TIMESTAMP_PREFIX_LENGTH: usize = 40;
 
-const LINE_FEED: u8 = b'\n';
+pub(super) const LINE_FEED: u8 = b'\n';
 
 /// The time of a timestamp at the start of the text, like the expression
 /// `^<([\d\-T:.Z]+)>` of JavaScript
@@ -32,8 +32,9 @@ fn find_timestamp_at_line_start(text: &str, line_start: usize) -> Option<&str> {
     find_timestamp_at_start(text.get(line_start..line_start + ascii_length)?)
 }
 
-fn find_last_line_feed(text: &str, end: usize) -> Option<usize> {
-    text.as_bytes()
+/// The last line feed before `end`
+pub(super) fn find_last_line_feed(bytes: &[u8], end: usize) -> Option<usize> {
+    bytes
         .get(..end)?
         .iter()
         .rposition(|&byte| byte == LINE_FEED)
@@ -42,10 +43,10 @@ fn find_last_line_feed(text: &str, end: usize) -> Option<usize> {
 /// The time of the last line with a timestamp before the line that holds
 /// `position`. See `takes_time_of_preceding_line` of the patterns.
 pub(crate) fn find_preceding_iso_date(text: &str, position: usize) -> Option<&str> {
-    let mut line_end = find_last_line_feed(text, position);
+    let mut line_end = find_last_line_feed(text.as_bytes(), position);
 
     while let Some(end) = line_end {
-        let line_start = find_last_line_feed(text, end).map_or(0, |index| index + 1);
+        let line_start = find_last_line_feed(text.as_bytes(), end).map_or(0, |index| index + 1);
         if let Some(iso_date) = find_timestamp_at_line_start(text, line_start) {
             return Some(iso_date);
         }

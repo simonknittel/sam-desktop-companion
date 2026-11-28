@@ -11,13 +11,13 @@ use chrono::{DateTime, Utc};
 
 use super::definitions::LogFileRules;
 use super::header::LogFileHeader;
-use super::iso_date::find_preceding_iso_date;
+use super::iso_date::{LINE_FEED, find_last_line_feed, find_preceding_iso_date};
 use super::log_entry_hash::create_log_entry_hash;
 use super::patterns::LogEntryPattern;
 use super::selection::is_backup;
+use crate::protocol::utf16_length;
 
-const LINE_FEED: u8 = b'\n';
-const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+pub(super) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// The group of the patterns with the time of the entry
 const ISO_DATE_GROUP: &str = "isoDate";
 
@@ -159,14 +159,6 @@ impl LineNumbering {
     }
 }
 
-/// The last line feed before `end`
-fn find_last_line_feed(bytes: &[u8], end: usize) -> Option<usize> {
-    bytes
-        .get(..end)?
-        .iter()
-        .rposition(|&byte| byte == LINE_FEED)
-}
-
 /// The start and the end (after the line feed) of the last line with a line
 /// end. Both are 0 when no line ends yet.
 fn find_last_complete_line(bytes: &[u8]) -> Range<usize> {
@@ -194,11 +186,6 @@ fn read_new_bytes(
     }
 
     Ok((FILE_START, file.read_bytes(0..file.size())?))
-}
-
-/// The UTF-16 code units, like `length` of a string in JavaScript
-fn count_utf16_code_units(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// Only the newest version gives an entry for a line (see `supersedes` of
@@ -262,7 +249,7 @@ fn collect_match(
     // The marker can make a line longer, thus the limit applies to the line
     // with the marker. The relay checks this line.
     let raw_line = rules.ip_address_rule.replace_ip_addresses(matched_text);
-    if count_utf16_code_units(&raw_line) > rules.maximum_raw_line_length {
+    if utf16_length(&raw_line) > rules.maximum_raw_line_length {
         collected.skipped_overlong_line_count += 1;
         return;
     }

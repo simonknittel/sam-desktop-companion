@@ -32,6 +32,7 @@ pub use messages::{
     WelcomeContent,
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
+pub(crate) use values::utf16_length;
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError,

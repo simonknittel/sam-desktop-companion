@@ -9,7 +9,7 @@ use chrono::{
 };
 
 use super::iso_date::find_timestamp_at_start;
-use super::reader::LogFile;
+use super::reader::{BYTE_ORDER_MARK, LogFile};
 
 /// The file system does not tell the exact time span of a session. After a
 /// crash, the time of the last change was up to 59 minutes older than the
@@ -20,8 +20,6 @@ const SELECTION_MARGIN: TimeDelta = TimeDelta::days(1);
 
 /// The game writes a timestamp at the start of the first line
 const FIRST_LINE_BYTE_COUNT: u64 = 256;
-
-const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
 const MONTHS: [&[u8; 3]; 12] = [
     b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov", b"Dec",
