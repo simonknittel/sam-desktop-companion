@@ -27,17 +27,17 @@ pub(crate) fn read_log_fixture(relative_path: &str) -> Vec<u8> {
 /// A log file in memory, like a `File` of the browser in the tests of SAM
 pub(crate) struct MemoryLogFile {
     path: PathBuf,
-    channel_folder: PathBuf,
+    environment_folder: PathBuf,
     bytes: Vec<u8>,
     modified: SystemTime,
 }
 
 impl MemoryLogFile {
-    /// The path starts with the channel folder, for example `LIVE/Game.log`
+    /// The path starts with the environment folder, for example `LIVE/Game.log`
     pub fn new(path: &str, bytes: impl Into<Vec<u8>>, modified_seconds: u64) -> Self {
         let path = PathBuf::from(path);
         Self {
-            channel_folder: path.iter().take(1).collect(),
+            environment_folder: path.iter().take(1).collect(),
             path,
             bytes: bytes.into(),
             modified: UNIX_EPOCH + Duration::from_secs(modified_seconds),
@@ -54,8 +54,8 @@ impl LogFile for MemoryLogFile {
         &self.path
     }
 
-    fn channel_folder(&self) -> &Path {
-        &self.channel_folder
+    fn environment_folder(&self) -> &Path {
+        &self.environment_folder
     }
 
     fn size(&self) -> u64 {

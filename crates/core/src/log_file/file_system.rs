@@ -1,9 +1,9 @@
 //! The log files of a Star Citizen installation on the file system.
 //!
 //! The installation folder (for example `…\Roberts Space Industries\StarCitizen`)
-//! has one channel folder for each game channel, for example `LIVE`, `PTU`,
-//! `EPTU`, `HOTFIX` and `TECH-PREVIEW`. Each channel folder has its own
-//! `Game.log` and `logbackups/`.
+//! has one environment folder for each game environment, for example `LIVE`,
+//! `PTU`, `EPTU`, `HOTFIX` and `TECH-PREVIEW`. Each environment folder has
+//! its own `Game.log` and `logbackups/`.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -17,8 +17,8 @@ pub const LIVE_LOG_FILE_NAME: &str = "Game.log";
 pub const BACKUP_FOLDER_NAME: &str = "logbackups";
 const LOG_FILE_EXTENSION: &str = ".log";
 
-/// The launcher writes this file into each channel folder. A channel folder
-/// of a game that never started has no `Game.log` yet.
+/// The launcher writes this file into each environment folder. An
+/// environment folder of a game that never started has no `Game.log` yet.
 const BUILD_MANIFEST_FILE_NAME: &str = "build_manifest.id";
 
 /// The name of the installation folder in the folder of the launcher
@@ -32,28 +32,28 @@ pub const LOG_FOLDER_READ_INTERVAL: Duration = Duration::from_secs(10);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSystemLogFile {
     path: PathBuf,
-    channel_folder: PathBuf,
+    environment_folder: PathBuf,
     size: u64,
     modified: SystemTime,
 }
 
 impl FileSystemLogFile {
     /// Reads the size and the time of the last change of the file
-    pub fn from_path(path: PathBuf, channel_folder: PathBuf) -> io::Result<Self> {
+    pub fn from_path(path: PathBuf, environment_folder: PathBuf) -> io::Result<Self> {
         let metadata = fs::metadata(&path)?;
-        Self::from_metadata(path, channel_folder, &metadata)
+        Self::from_metadata(path, environment_folder, &metadata)
     }
 
     fn from_metadata(
         path: PathBuf,
-        channel_folder: PathBuf,
+        environment_folder: PathBuf,
         metadata: &fs::Metadata,
     ) -> io::Result<Self> {
         Ok(Self {
             size: metadata.len(),
             modified: metadata.modified()?,
             path,
-            channel_folder,
+            environment_folder,
         })
     }
 }
@@ -63,8 +63,8 @@ impl LogFile for FileSystemLogFile {
         &self.path
     }
 
-    fn channel_folder(&self) -> &Path {
-        &self.channel_folder
+    fn environment_folder(&self) -> &Path {
+        &self.environment_folder
     }
 
     fn size(&self) -> u64 {
@@ -93,12 +93,12 @@ impl LogFile for FileSystemLogFile {
 #[derive(Debug, Default)]
 pub struct LogFileListing {
     /// Sorted by their path
-    pub channel_folders: Vec<PathBuf>,
-    /// The files of all channel folders, sorted by their path
+    pub environment_folders: Vec<PathBuf>,
+    /// The files of all environment folders, sorted by their path
     pub files: Vec<FileSystemLogFile>,
     /// The files whose directory entry or metadata could not be read, and the
-    /// channel folders whose `logbackups/` could not be read. Like the walk of
-    /// the browser runtime, the listing skips them.
+    /// environment folders whose `logbackups/` could not be read. Like the
+    /// walk of the browser runtime, the listing skips them.
     pub failed_file_count: usize,
 }
 
@@ -114,7 +114,7 @@ impl LogFileListing {
 /// `None` when the file is missing or is not a file
 fn to_log_file(
     path: PathBuf,
-    channel_folder: &Path,
+    environment_folder: &Path,
     metadata: io::Result<fs::Metadata>,
 ) -> io::Result<Option<FileSystemLogFile>> {
     let metadata = match metadata {
@@ -125,7 +125,7 @@ fn to_log_file(
     if !metadata.is_file() {
         return Ok(None);
     }
-    FileSystemLogFile::from_metadata(path, channel_folder.to_path_buf(), &metadata).map(Some)
+    FileSystemLogFile::from_metadata(path, environment_folder.to_path_buf(), &metadata).map(Some)
 }
 
 /// On Windows, the metadata of a directory entry comes from the listing of
@@ -135,7 +135,7 @@ fn to_log_file(
 /// not follow a symbolic link.
 fn read_backup(
     entry: &fs::DirEntry,
-    channel_folder: &Path,
+    environment_folder: &Path,
 ) -> io::Result<Option<FileSystemLogFile>> {
     let path = entry.path();
     let metadata = entry.metadata().and_then(|metadata| {
@@ -145,18 +145,25 @@ fn read_backup(
             Ok(metadata)
         }
     });
-    to_log_file(path, channel_folder, metadata)
+    to_log_file(path, environment_folder, metadata)
 }
 
 /// Adds `Game.log` and the `.log` files in `logbackups/` of a channel
 /// folder. A missing file or folder is no error, because the game makes them
 /// at its first start.
-fn add_channel_log_files(listing: &mut LogFileListing, channel_folder: &Path) -> io::Result<()> {
-    let live_log_file = channel_folder.join(LIVE_LOG_FILE_NAME);
+fn add_environment_log_files(
+    listing: &mut LogFileListing,
+    environment_folder: &Path,
+) -> io::Result<()> {
+    let live_log_file = environment_folder.join(LIVE_LOG_FILE_NAME);
     let live_metadata = fs::metadata(&live_log_file);
-    listing.add(to_log_file(live_log_file, channel_folder, live_metadata));
+    listing.add(to_log_file(
+        live_log_file,
+        environment_folder,
+        live_metadata,
+    ));
 
-    let backup_entries = match fs::read_dir(channel_folder.join(BACKUP_FOLDER_NAME)) {
+    let backup_entries = match fs::read_dir(environment_folder.join(BACKUP_FOLDER_NAME)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
@@ -174,28 +181,28 @@ fn add_channel_log_files(listing: &mut LogFileListing, channel_folder: &Path) ->
         {
             continue;
         }
-        listing.add(read_backup(&entry, channel_folder));
+        listing.add(read_backup(&entry, environment_folder));
     }
     Ok(())
 }
 
-fn is_channel_folder(folder: &Path) -> bool {
+fn is_environment_folder(folder: &Path) -> bool {
     folder.join(BUILD_MANIFEST_FILE_NAME).is_file() || folder.join(LIVE_LOG_FILE_NAME).is_file()
 }
 
 /// The direct subfolders of the installation folder with `build_manifest.id`
 /// or `Game.log`, sorted by their path. A missing installation folder is an
 /// error.
-pub fn list_channel_folders(installation_folder: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut channel_folders = Vec::new();
+pub fn list_environment_folders(installation_folder: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut environment_folders = Vec::new();
     for entry in fs::read_dir(installation_folder)? {
         let path = entry?.path();
-        if path.is_dir() && is_channel_folder(&path) {
-            channel_folders.push(path);
+        if path.is_dir() && is_environment_folder(&path) {
+            environment_folders.push(path);
         }
     }
-    channel_folders.sort();
-    Ok(channel_folders)
+    environment_folders.sort();
+    Ok(environment_folders)
 }
 
 /// The installation folder for a folder that the owner selected: the
@@ -213,19 +220,21 @@ pub fn find_installation_folder(selected_folder: &Path) -> Option<PathBuf> {
         .into_iter()
         .chain(parent_folders)
         .find(|folder| {
-            list_channel_folders(folder).is_ok_and(|channel_folders| !channel_folders.is_empty())
+            list_environment_folders(folder)
+                .is_ok_and(|environment_folders| !environment_folders.is_empty())
         })
         .map(Path::to_path_buf)
 }
 
-/// The log files of all channel folders of an installation folder. A missing
-/// installation folder is an error. A channel folder whose `logbackups/`
-/// cannot be read does not hide the files of the other channel folders.
+/// The log files of all environment folders of an installation folder. A
+/// missing installation folder is an error. An environment folder whose
+/// `logbackups/` cannot be read does not hide the files of the other
+/// environment folders.
 pub fn list_log_files(installation_folder: &Path) -> io::Result<LogFileListing> {
-    let channel_folders = list_channel_folders(installation_folder)?;
+    let environment_folders = list_environment_folders(installation_folder)?;
     let mut listing = LogFileListing::default();
-    for channel_folder in &channel_folders {
-        if add_channel_log_files(&mut listing, channel_folder).is_err() {
+    for environment_folder in &environment_folders {
+        if add_environment_log_files(&mut listing, environment_folder).is_err() {
             listing.failed_file_count += 1;
         }
     }
@@ -233,7 +242,7 @@ pub fn list_log_files(installation_folder: &Path) -> io::Result<LogFileListing> 
     listing
         .files
         .sort_by(|first, second| first.path.cmp(&second.path));
-    listing.channel_folders = channel_folders;
+    listing.environment_folders = environment_folders;
     Ok(listing)
 }
 
@@ -290,15 +299,15 @@ mod tests {
     fn create_installation(root: &TestFolder) -> PathBuf {
         let installation = root.create_folder("Roberts Space Industries/StarCitizen");
         root.create_folder("Roberts Space Industries/RSI Launcher");
-        for channel in ["LIVE", "PTU"] {
-            let channel_folder = format!("Roberts Space Industries/StarCitizen/{channel}");
-            root.write(&format!("{channel_folder}/build_manifest.id"));
-            root.write(&format!("{channel_folder}/Game.log"));
+        for environment in ["LIVE", "PTU"] {
+            let environment_folder = format!("Roberts Space Industries/StarCitizen/{environment}");
+            root.write(&format!("{environment_folder}/build_manifest.id"));
+            root.write(&format!("{environment_folder}/Game.log"));
             root.write(&format!(
-                "{channel_folder}/logbackups/Game Build(1) 04 Nov 26 (18 48 53).log"
+                "{environment_folder}/logbackups/Game Build(1) 04 Nov 26 (18 48 53).log"
             ));
-            root.write(&format!("{channel_folder}/USER.cfg"));
-            root.create_folder(&format!("{channel_folder}/Bin64"));
+            root.write(&format!("{environment_folder}/USER.cfg"));
+            root.create_folder(&format!("{environment_folder}/Bin64"));
         }
         root.write("Roberts Space Industries/StarCitizen/EPTU/build_manifest.id");
         installation
@@ -342,30 +351,33 @@ mod tests {
     }
 
     #[test]
-    fn lists_the_log_files_of_all_channel_folders() {
+    fn lists_the_log_files_of_all_environment_folders() {
         let root = TestFolder::new();
         let installation = create_installation(&root);
 
         let listing = list_log_files(&installation).unwrap();
         assert_eq!(
-            listing.channel_folders,
-            ["EPTU", "LIVE", "PTU"].map(|channel| installation.join(channel))
+            listing.environment_folders,
+            ["EPTU", "LIVE", "PTU"].map(|environment| installation.join(environment))
         );
         assert_eq!(listing.failed_file_count, 0);
 
         let files: Vec<(PathBuf, PathBuf)> = listing
             .files
             .iter()
-            .map(|file| (file.path().to_owned(), file.channel_folder().to_owned()))
+            .map(|file| (file.path().to_owned(), file.environment_folder().to_owned()))
             .collect();
         let backup = Path::new("logbackups/Game Build(1) 04 Nov 26 (18 48 53).log");
         let expected: Vec<(PathBuf, PathBuf)> = ["LIVE", "PTU"]
             .into_iter()
-            .flat_map(|channel| {
-                let channel_folder = installation.join(channel);
+            .flat_map(|environment| {
+                let environment_folder = installation.join(environment);
                 [
-                    (channel_folder.join("Game.log"), channel_folder.clone()),
-                    (channel_folder.join(backup), channel_folder),
+                    (
+                        environment_folder.join("Game.log"),
+                        environment_folder.clone(),
+                    ),
+                    (environment_folder.join(backup), environment_folder),
                 ]
             })
             .collect();

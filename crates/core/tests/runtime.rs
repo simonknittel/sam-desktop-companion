@@ -359,8 +359,8 @@ impl TestComputer {
         fs::create_dir_all(root.join("settings")).expect("a settings folder");
 
         let computer = Self { root };
-        fs::create_dir_all(computer.channel_folder("LIVE").join("logbackups"))
-            .expect("a channel folder");
+        fs::create_dir_all(computer.environment_folder("LIVE").join("logbackups"))
+            .expect("an environment folder");
         computer.start_session("LIVE");
         computer
     }
@@ -369,37 +369,37 @@ impl TestComputer {
         self.root.join("StarCitizen")
     }
 
-    fn channel_folder(&self, channel: &str) -> PathBuf {
-        self.installation_folder().join(channel)
+    fn environment_folder(&self, environment: &str) -> PathBuf {
+        self.installation_folder().join(environment)
     }
 
-    /// The header of `Game.log` of the channel
-    fn start_session(&self, channel: &str) {
+    /// The header of `Game.log` of the environment
+    fn start_session(&self, environment: &str) {
         let started_at = to_iso_date(Utc::now() - TimeDelta::hours(1));
         for line in [
             format!("<{started_at}> Log started"),
             format!(
-                "<{started_at}> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\{channel}\\Bin64\\StarCitizen.exe"
+                "<{started_at}> Executable: C:\\Program Files\\Roberts Space Industries\\StarCitizen\\{environment}\\Bin64\\StarCitizen.exe"
             ),
             format!("<{started_at}> FileVersion: {GAME_VERSION}"),
         ] {
-            self.write_line_of_channel(channel, &line);
+            self.write_line_of_environment(environment, &line);
         }
     }
 
     /// The game writes a line to `Game.log` of `LIVE`
     fn write_line(&self, line: &str) {
-        self.write_line_of_channel("LIVE", line);
+        self.write_line_of_environment("LIVE", line);
     }
 
-    /// Also makes the channel folder
-    fn write_line_of_channel(&self, channel: &str, line: &str) {
-        let channel_folder = self.channel_folder(channel);
-        fs::create_dir_all(&channel_folder).expect("a channel folder");
+    /// Also makes the environment folder
+    fn write_line_of_environment(&self, environment: &str, line: &str) {
+        let environment_folder = self.environment_folder(environment);
+        fs::create_dir_all(&environment_folder).expect("an environment folder");
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
-            .open(channel_folder.join("Game.log"))
+            .open(environment_folder.join("Game.log"))
             .expect("Game.log opens");
         file.write_all(format!("{line}\r\n").as_bytes())
             .expect("the line is written");
@@ -413,7 +413,7 @@ impl TestComputer {
             session_start.format("%d %b %y (%H %M %S)")
         );
         let path = self
-            .channel_folder("LIVE")
+            .environment_folder("LIVE")
             .join("logbackups")
             .join(file_name);
         let mut file = File::create(&path).expect("the backup opens");
@@ -534,7 +534,7 @@ async fn the_live_entries_of_a_type_that_is_off_never_go_up() {
 }
 
 #[tokio::test]
-async fn the_live_entries_of_all_channel_folders_go_up() {
+async fn the_live_entries_of_all_environment_folders_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     computer.start_session("PTU");
@@ -542,7 +542,7 @@ async fn the_live_entries_of_all_channel_folders_go_up() {
     runtime.start(&["joinPu"]).await;
 
     computer.write_line(&join_line(Utc::now(), 1101));
-    computer.write_line_of_channel("PTU", &join_line(Utc::now(), 1102));
+    computer.write_line_of_environment("PTU", &join_line(Utc::now(), 1102));
     relay
         .wait_for(|record| record.has("port[1101]") && record.has("port[1102]"))
         .await;
@@ -552,9 +552,9 @@ async fn the_live_entries_of_all_channel_folders_go_up() {
         installation_folder,
         InstallationFolderState::Readable {
             path: computer.installation_folder(),
-            channel_folders: vec![
-                computer.channel_folder("LIVE"),
-                computer.channel_folder("PTU")
+            environment_folders: vec![
+                computer.environment_folder("LIVE"),
+                computer.environment_folder("PTU")
             ],
             log_file_count: 2,
         }
@@ -637,8 +637,8 @@ async fn a_different_folder_reads_live_from_its_selection() {
     // The game writes into a different installation before its selection
     let other_installation = computer.root.join("Other").join("StarCitizen");
     let other_live_log = other_installation.join("LIVE").join("Game.log");
-    fs::create_dir_all(other_live_log.parent().expect("a channel folder"))
-        .expect("a channel folder");
+    fs::create_dir_all(other_live_log.parent().expect("an environment folder"))
+        .expect("an environment folder");
     let write_other_line = |line: &str| {
         let mut file = OpenOptions::new()
             .create(true)
@@ -819,7 +819,7 @@ async fn an_unreadable_backup_does_not_hide_the_other_log_files_and_fails_the_co
         )],
     );
     let unreadable_backup = computer
-        .channel_folder("LIVE")
+        .environment_folder("LIVE")
         .join("logbackups")
         .join("Game Build(1) 01 Jan 26 (00 00 00).log");
     std::os::unix::fs::symlink(&unreadable_backup, &unreadable_backup).expect("the link is made");

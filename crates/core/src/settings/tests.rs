@@ -121,9 +121,9 @@ fn keeps_the_runtime_id_of_the_first_start() {
     assert_eq!(file_names, ["settings.json"], "no temporary file stays");
 }
 
-/// A file of an earlier version has no field for the run in the tray, a
-/// channel folder in `log_folder`, and the field `is_runtime_started`. The
-/// owner selects the installation folder again.
+/// A file of an earlier version has no field for the run in the tray, an
+/// environment folder in `log_folder`, and the field `is_runtime_started`.
+/// The owner selects the installation folder again.
 #[test]
 fn loads_a_file_of_an_earlier_version() {
     let folder = open_folder();

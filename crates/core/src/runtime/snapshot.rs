@@ -71,11 +71,11 @@ pub enum InstallationFolderState {
     /// The last check or read of the folder had no error
     Readable {
         path: PathBuf,
-        /// The channel folders that the runtime reads, for example
+        /// The environment folders that the runtime reads, for example
         /// `StarCitizen\LIVE` and `StarCitizen\PTU`, sorted by their path
-        channel_folders: Vec<PathBuf>,
-        /// `Game.log` and the files in `logbackups/` of all channel folders.
-        /// 0 before the first start of the game.
+        environment_folders: Vec<PathBuf>,
+        /// `Game.log` and the files in `logbackups/` of all environment
+        /// folders. 0 before the first start of the game.
         log_file_count: usize,
     },
     /// The folder is missing or the program cannot read it. A running

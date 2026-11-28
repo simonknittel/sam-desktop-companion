@@ -27,12 +27,12 @@ pub(crate) struct FolderReadOutput {
     /// tries them again.
     pub failed_file_count: usize,
     pub log_file_count: usize,
-    pub channel_folders: Vec<PathBuf>,
+    pub environment_folders: Vec<PathBuf>,
     /// Of all log files of the installation folder
     pub oldest_session_start: Option<DateTime<Utc>>,
 }
 
-/// Reads the log files of all channel folders that can overlap one of the
+/// Reads the log files of all environment folders that can overlap one of the
 /// windows. The file names hold the local time of the computer.
 pub(crate) fn read_installation_folder(
     folder: &Path,
@@ -41,7 +41,7 @@ pub(crate) fn read_installation_folder(
     stop: &AtomicBool,
 ) -> io::Result<FolderReadOutput> {
     let LogFileListing {
-        channel_folders,
+        environment_folders,
         files,
         failed_file_count: failed_listing_count,
     } = list_log_files(folder)?;
@@ -66,7 +66,7 @@ pub(crate) fn read_installation_folder(
         is_stopped: result.is_stopped,
         failed_file_count: failed_listing_count + result.failed_files.len(),
         log_file_count: files.len(),
-        channel_folders,
+        environment_folders,
         oldest_session_start: find_oldest_session_start(&files, &Local),
     })
 }

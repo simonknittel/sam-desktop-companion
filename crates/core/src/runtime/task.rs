@@ -250,7 +250,7 @@ fn check_folder_state(path: PathBuf) -> InstallationFolderState {
     match list_log_files(&path) {
         Ok(listing) => InstallationFolderState::Readable {
             path,
-            channel_folders: listing.channel_folders,
+            environment_folders: listing.environment_folders,
             log_file_count: listing.files.len(),
         },
         Err(_) => InstallationFolderState::NotReadable { path },
@@ -859,7 +859,7 @@ impl RuntimeTask {
 
         self.set_folder_state(InstallationFolderState::Readable {
             path,
-            channel_folders: output.channel_folders,
+            environment_folders: output.environment_folders,
             log_file_count: output.log_file_count,
         })
         .await;

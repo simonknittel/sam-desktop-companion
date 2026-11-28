@@ -83,7 +83,7 @@ struct HeaderFieldDefinition {
 /// valid value.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogFileHeader {
-    /// The name of the channel folder, for example `LIVE`. Never a path.
+    /// The name of the environment folder, for example `LIVE`. Never a path.
     pub game_channel: Option<String>,
     /// For example `4.4.159.10512345`
     pub game_version: Option<String>,

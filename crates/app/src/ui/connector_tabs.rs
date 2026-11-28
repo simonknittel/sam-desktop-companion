@@ -170,8 +170,9 @@ fn folder_note(snapshot: &RuntimeSnapshot, cx: &App) -> Option<AnyElement> {
             "Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle einen anderen Ordner.",
         ),
         InstallationFolderState::Readable {
-            channel_folders, ..
-        } if channel_folders.is_empty() => (
+            environment_folders,
+            ..
+        } if environment_folders.is_empty() => (
             NoteTone::Warning,
             "Im Star-Citizen-Ordner gibt es kein Environment mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
         ),
