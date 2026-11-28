@@ -28,7 +28,7 @@ url = "=2.5.8"
 raw-window-handle = "=0.6.2"
 # The name of the named pipe of the hand-over
 sha2 = "=0.10.9"
-# Also the toast of src/background_notification.rs
+# Also the toast of src/notification.rs
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "=0.6.1"
 

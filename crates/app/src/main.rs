@@ -3,12 +3,12 @@
 
 mod arguments;
 mod autostart;
-mod background_notification;
 mod command_line;
 mod companion;
 #[cfg(windows)]
 mod fixed_width;
 mod handover;
+mod notification;
 mod older_entries;
 mod texts;
 mod theme;
@@ -32,7 +32,7 @@ use gpui_kit::{
 };
 
 use crate::arguments::Arguments;
-use crate::companion::{Companion, GlobalCompanion, ProgramStart};
+use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
@@ -351,6 +351,13 @@ fn run_program(
         has_tray,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
+    cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
+        // With an open window, the onboarding shows the sign-in
+        if cx.global::<MainWindowState>().handle.is_none() {
+            companion.update(cx, |companion, cx| companion.notify_sign_in_ended(cx));
+        }
+    })
+    .detach();
     cx.on_window_closed(|cx, window_id| handle_closed_window(window_id, cx))
         .detach();
     // A quit that the program did not start, for example at the end of the

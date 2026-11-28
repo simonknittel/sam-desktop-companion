@@ -58,6 +58,10 @@ impl UrlScheme {
         self.open_url.scheme()
     }
 
+    pub fn open_url(&self) -> String {
+        self.open_url.to_string()
+    }
+
     pub fn settings_url(&self) -> String {
         self.settings_url.to_string()
     }

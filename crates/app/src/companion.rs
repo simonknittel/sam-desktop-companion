@@ -18,11 +18,13 @@ use companion_core::runtime::{
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
 };
-use gpui_kit::{App, AppContext as _, Context, Entity, Global, PathPromptOptions, Task};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, Global, PathPromptOptions, Task,
+};
 use tokio::task::JoinError;
 
 use crate::autostart::AutostartEntry;
-use crate::background_notification;
+use crate::notification::{self, Notification};
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
 
@@ -142,6 +144,11 @@ pub struct Companion {
     is_window_placement_unsaved: bool,
     _login_task: Task<()>,
 }
+
+/// The sign-in ended, for example after a sign-out in SAM
+pub struct SignInEnded;
+
+impl EventEmitter<SignInEnded> for Companion {}
 
 /// The companion of the program, for the actions of the tray
 pub struct GlobalCompanion(pub Entity<Companion>);
@@ -300,6 +307,7 @@ impl Companion {
     }
 
     fn handle_login_state(&mut self, state: LoginState, cx: &mut Context<Self>) {
+        let was_signed_in = self.is_signed_in();
         let is_signed_in = state.status == LoginStatus::SignedIn;
         self.login_state = state;
 
@@ -320,6 +328,9 @@ impl Companion {
             }
         } else {
             self.end_runtime(cx);
+            if was_signed_in {
+                cx.emit(SignInEnded);
+            }
         }
         cx.notify();
     }
@@ -593,12 +604,8 @@ impl Companion {
             return;
         }
         self.is_background_notification_pending = true;
-        let address = self.address.clone();
-        let settings_folder = self.settings_folder.path().to_path_buf();
         let settings_url = self.url_scheme.as_ref().map(UrlScheme::settings_url);
-        let shown = cx.background_spawn(async move {
-            background_notification::show(&address, &settings_folder, settings_url.as_deref())
-        });
+        let shown = self.show_notification(Notification::BackgroundRun, settings_url, cx);
         cx.spawn(async move |this, cx| {
             let result = shown.await;
             let _ = this.update(cx, |companion, _| {
@@ -615,6 +622,38 @@ impl Companion {
             });
         })
         .detach();
+    }
+
+    /// Tells the owner that the sign-in ended while the window was closed.
+    /// The state of the login changes only once for each ended sign-in. On
+    /// Windows, a click opens the window.
+    pub fn notify_sign_in_ended(&self, cx: &mut Context<Self>) {
+        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let shown = self.show_notification(Notification::SignInEnded, open_url, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(error) = shown.await {
+                tracing::warn!(%error, "the notification of the ended sign-in did not show");
+            }
+        })
+        .detach();
+    }
+
+    fn show_notification(
+        &self,
+        notification: Notification,
+        click_url: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Task<std::io::Result<()>> {
+        let address = self.address.clone();
+        let settings_folder = self.settings_folder.path().to_path_buf();
+        cx.background_spawn(async move {
+            notification::show(
+                notification,
+                &address,
+                &settings_folder,
+                click_url.as_deref(),
+            )
+        })
     }
 
     pub fn set_starts_with_system(&mut self, starts_with_system: bool, cx: &mut Context<Self>) {
