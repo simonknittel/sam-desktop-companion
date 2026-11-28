@@ -42,7 +42,7 @@ fn guide_topics() -> Vec<AnyElement> {
         ),
         guide_topic(
             "Ältere Einträge",
-            "Automatisch hochgeladen werden nur neue Einträge, solange der SAM Desktop Companion läuft. Was du erlebst, während er nicht läuft, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
+            "Automatisch hochgeladen werden nur neue Einträge ab dem Start des SAM Desktop Companions, solange er läuft. Ohne Verbindung zu SAM warten sie, bis die Verbindung wieder besteht. Was du erlebst, während er nicht läuft, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
         ),
     ]
 }
