@@ -2,7 +2,7 @@
 
 pub mod atomic_file;
 pub mod channel;
-mod grpc;
+pub mod grpc;
 mod http;
 mod local_access;
 pub mod log_file;

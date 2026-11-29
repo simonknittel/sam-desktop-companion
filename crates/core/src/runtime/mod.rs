@@ -1,5 +1,6 @@
 //! The runtime of the desktop companion: the orchestration of the log file
-//! connector, the local access layer and the channel client. It ports
+//! connector, the gRPC connector, the local access layer and the channel
+//! client. It ports
 //! `BrowserRuntime` of SAM
 //! (`packages/remote-control-program-runtime/src/browserRuntime/`) without
 //! the parts that only a browser has: the election of the tab, the
@@ -30,6 +31,7 @@ mod outbox;
 mod snapshot;
 mod task;
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -41,11 +43,13 @@ pub use commands::{
     ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days,
 };
 pub use snapshot::{
-    InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule, OlderEntriesError,
-    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
+    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule,
+    OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
+    StateCapabilityRule,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
+use crate::grpc::GrpcTimings;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
 
@@ -59,6 +63,9 @@ pub struct RuntimeConfiguration {
     pub runtime_version: RuntimeVersion,
     /// The installation folder from the settings of the program
     pub installation_folder: Option<PathBuf>,
+    /// The gRPC interface of the game: `GAME_GRPC_ADDRESS` of the module
+    /// `grpc`. A test can give a different address.
+    pub grpc_address: SocketAddr,
     /// None: `RuntimeTimings::new` with the limits of the shared definitions
     pub timings: Option<RuntimeTimings>,
 }
@@ -69,6 +76,7 @@ pub struct RuntimeConfiguration {
 pub struct RuntimeTimings {
     pub read_interval: Duration,
     pub channel: ChannelTimings,
+    pub grpc: GrpcTimings,
 }
 
 impl RuntimeTimings {
@@ -76,6 +84,7 @@ impl RuntimeTimings {
         Self {
             read_interval: LOG_FOLDER_READ_INTERVAL,
             channel: ChannelTimings::new(relay_limits),
+            grpc: GrpcTimings::new(),
         }
     }
 }
@@ -88,7 +97,7 @@ pub enum RuntimeSpawnError {
     Definitions(#[from] DefinitionsError),
     #[error(transparent)]
     LogFileRules(#[from] DefinitionError),
-    #[error("the labels of the log entry types are not valid")]
+    #[error("the labels of the sharing popover are not valid")]
     Labels(#[source] serde_json::Error),
     #[error(transparent)]
     InvalidCitizenId(#[from] InvalidCitizenIdError),

@@ -6,6 +6,7 @@ use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
 
 use crate::log_file::{EntryWindow, local_time_to_utc};
+use crate::protocol::StateCapabilityId;
 
 /// The zone of the days of the date range of older entries, of "today" and of
 /// the oldest day of the log files. SAM shows its dates in this zone
@@ -30,6 +31,12 @@ pub enum RuntimeCommand {
     /// entries from this time.
     SetLogEntryTypes {
         entry_types: Vec<String>,
+        is_on: bool,
+    },
+    /// Turns a capability of the gRPC connector on or off. The values of a
+    /// capability that is off never leave the computer.
+    SetStateCapability {
+        capability_id: StateCapabilityId,
         is_on: bool,
     },
     /// Counts the entries of the window that can go up: their types are on,
