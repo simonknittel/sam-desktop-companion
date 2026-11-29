@@ -80,9 +80,10 @@ impl UploadQueue {
     /// below the maximum message size. Gives the number of the entries that
     /// do not fit into one message: they do not go into the queue.
     pub(crate) fn add(&mut self, source: &FeedEntriesSource, entries: Vec<LogEntry>) -> usize {
+        // `log_entries` is the only feed capability
         let maximum_entries_per_batch = self
             .definitions
-            .capability(source.capability_id)
+            .log_entries_limits()
             .maximum_entries_per_batch;
         let maximum_message_bytes = self.definitions.relay_limits().maximum_message_bytes;
         let empty_batch_byte_length = get_empty_batch_byte_length(source);

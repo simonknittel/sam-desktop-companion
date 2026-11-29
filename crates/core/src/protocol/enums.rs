@@ -84,6 +84,8 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
+        /// Since protocol version 3
+        StateValues = "state_values",
     }
 }
 
@@ -160,11 +162,41 @@ protocol_enum! {
 protocol_enum! {
     pub enum ConnectorId {
         LogFile = "log_file",
+        /// The gRPC interface of the game client
+        Grpc = "grpc",
     }
 }
 
 protocol_enum! {
     pub enum CapabilityId {
         LogEntries = "log_entries",
+        PlayerVitals = "player_vitals",
+        ShipStatus = "ship_status",
+        WalletBalance = "wallet_balance",
+    }
+}
+
+protocol_enum! {
+    /// The capabilities of the kind "state" (`STATE_CAPABILITY_IDS` of
+    /// `catalog.ts`), in the order of the catalog
+    pub enum StateCapabilityId {
+        PlayerVitals = "player_vitals",
+        ShipStatus = "ship_status",
+        WalletBalance = "wallet_balance",
+    }
+}
+
+impl StateCapabilityId {
+    pub fn capability_id(self) -> CapabilityId {
+        match self {
+            Self::PlayerVitals => CapabilityId::PlayerVitals,
+            Self::ShipStatus => CapabilityId::ShipStatus,
+            Self::WalletBalance => CapabilityId::WalletBalance,
+        }
+    }
+
+    /// The position in `ALL`
+    pub fn index(self) -> usize {
+        self as usize
     }
 }

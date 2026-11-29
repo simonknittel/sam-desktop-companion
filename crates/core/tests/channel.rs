@@ -305,7 +305,8 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
 
     let hello = connection.receive().await;
     // The desktop companion gets the own entry keys from the relay service
-    assert_eq!(hello.protocol_version, 2);
+    // (version 2) and uploads the states (version 3)
+    assert_eq!(hello.protocol_version, 3);
     hello.assert_content(
         "hello",
         HelloContent {

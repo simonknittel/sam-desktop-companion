@@ -7,7 +7,7 @@ use super::header::{HeaderRuleError, LogFileHeaderRule};
 use super::ip_address_marker::IpAddressRule;
 use super::javascript_expression::TranslationError;
 use super::patterns::LogEntryPatterns;
-use crate::protocol::{CapabilityId, SharedDefinitions};
+use crate::protocol::SharedDefinitions;
 
 const LOG_ENTRY_PATTERNS_FILE: &str = "shared/definitions/log-entry-patterns.json";
 const LOG_ENTRY_PATTERNS_JSON: &str =
@@ -124,9 +124,7 @@ impl LogFileRules {
             patterns: LogEntryPatterns::new(patterns_file.patterns)?,
             ip_address_rule: IpAddressRule::new(ip_address_rule)?,
             header_rule: LogFileHeaderRule::load()?,
-            maximum_raw_line_length: definitions
-                .capability(CapabilityId::LogEntries)
-                .maximum_raw_line_length,
+            maximum_raw_line_length: definitions.log_entries_limits().maximum_raw_line_length,
         })
     }
 

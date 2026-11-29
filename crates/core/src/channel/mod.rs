@@ -31,10 +31,11 @@ pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
 
 /// The protocol version of the desktop companion. Version 2 adds the request
-/// for the keys of the own feed entries (decision 34). It is a part of this
-/// program, not of the shared definitions: a newer relay service does not
-/// change the messages that this program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 2;
+/// for the keys of the own feed entries (decision 34), version 3 the upload
+/// of the states. It is a part of this program, not of the shared
+/// definitions: a newer relay service does not change the messages that this
+/// program can read.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 3;
 
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;

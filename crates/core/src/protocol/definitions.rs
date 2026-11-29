@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 
-use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason};
+use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason, StateCapabilityId};
 
 const PROTOCOL_FILE: &str = "protocol.json";
 const CATALOG_FILE: &str = "catalog.json";
@@ -58,25 +58,45 @@ struct CapabilityEntry {
     id: String,
     version: u32,
     minimum_upload_interval_milliseconds: u64,
-    maximum_entries_per_batch: usize,
-    maximum_raw_line_length: usize,
+    #[serde(flatten)]
+    kind: CapabilityKindEntry,
+}
+
+/// The fields of each kind. A kind that this program does not know (for
+/// example "action") gives no values.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum CapabilityKindEntry {
+    Feed(FeedLimits),
+    State {
+        maximum_upload_interval_milliseconds: u64,
+    },
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Deserialize)]
 struct ConnectorEntry {
     id: String,
     version: u32,
+    capability_ids: Vec<String>,
 }
 
-/// The values of `catalog.json` for one capability
+/// The values of `catalog.json` for one capability that each kind has
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapabilityDefinition {
     pub id: CapabilityId,
     /// The current version. A released version does not change.
     pub version: u32,
-    /// A runtime sends a maximum of one batch of the capability in this
-    /// interval, with a burst of `RelayLimits::upload_burst_batches`
+    /// A runtime sends a maximum of one batch (a feed) or one value (a
+    /// state) of the capability in this interval, with a burst of
+    /// `RelayLimits::upload_burst_batches`
     pub minimum_upload_interval_milliseconds: u64,
+}
+
+/// The limits of the kind "feed". `log_entries` is the only feed capability.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FeedLimits {
     pub maximum_entries_per_batch: usize,
     /// In UTF-16 code units
     pub maximum_raw_line_length: usize,
@@ -86,6 +106,9 @@ pub struct CapabilityDefinition {
 pub struct ConnectorDefinition {
     pub id: ConnectorId,
     pub version: u32,
+    /// The capabilities that the connector supplies, without the
+    /// capabilities that this program does not know
+    pub capability_ids: Vec<CapabilityId>,
 }
 
 /// `RELAY_LIMITS` of `catalog.ts`: the limits of the relay service, which the
@@ -116,6 +139,9 @@ pub struct SharedDefinitions {
     reconnect_after_close: [bool; RelayCloseReason::COUNT],
     reconnect_after_close_without_reason: bool,
     capabilities: [CapabilityDefinition; CapabilityId::COUNT],
+    log_entries_limits: FeedLimits,
+    /// `maximum_upload_interval_milliseconds` of each state capability
+    maximum_state_upload_intervals: [u64; StateCapabilityId::COUNT],
     connectors: [ConnectorDefinition; ConnectorId::COUNT],
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
@@ -183,22 +209,48 @@ impl SharedDefinitions {
                 "reconnect rule",
             )?;
         let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::COUNT }>(
-            catalog.capabilities.into_iter().filter_map(|entry| {
+            catalog.capabilities.iter().filter_map(|entry| {
                 let id = CapabilityId::from_protocol_value(&entry.id)?;
                 Some((
-                    entry.id,
+                    entry.id.clone(),
                     CapabilityDefinition {
                         id,
                         version: entry.version,
                         minimum_upload_interval_milliseconds: entry
                             .minimum_upload_interval_milliseconds,
-                        maximum_entries_per_batch: entry.maximum_entries_per_batch,
-                        maximum_raw_line_length: entry.maximum_raw_line_length,
                     },
                 ))
             }),
             "capability",
         )?;
+        let log_entries_limits = catalog
+            .capabilities
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                CapabilityKindEntry::Feed(limits)
+                    if entry.id == CapabilityId::LogEntries.as_str() =>
+                {
+                    Some(limits.clone())
+                }
+                _ => None,
+            })
+            .ok_or(DefinitionsError::Missing {
+                name: "feed capability",
+                value: CapabilityId::LogEntries.as_str(),
+            })?;
+        let maximum_state_upload_intervals =
+            collect_by_variant::<StateCapabilityId, _, { StateCapabilityId::COUNT }>(
+                catalog
+                    .capabilities
+                    .iter()
+                    .filter_map(|entry| match entry.kind {
+                        CapabilityKindEntry::State {
+                            maximum_upload_interval_milliseconds,
+                        } => Some((entry.id.clone(), maximum_upload_interval_milliseconds)),
+                        CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
+                    }),
+                "state capability",
+            )?;
         let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::COUNT }>(
             catalog.connectors.into_iter().filter_map(|entry| {
                 let id = ConnectorId::from_protocol_value(&entry.id)?;
@@ -207,6 +259,11 @@ impl SharedDefinitions {
                     ConnectorDefinition {
                         id,
                         version: entry.version,
+                        capability_ids: entry
+                            .capability_ids
+                            .iter()
+                            .filter_map(|id| CapabilityId::from_protocol_value(id))
+                            .collect(),
                     },
                 ))
             }),
@@ -218,6 +275,8 @@ impl SharedDefinitions {
             reconnect_after_close,
             reconnect_after_close_without_reason: protocol.reconnect_after_close_without_reason,
             capabilities,
+            log_entries_limits,
+            maximum_state_upload_intervals,
             connectors,
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
@@ -250,6 +309,18 @@ impl SharedDefinitions {
 
     pub fn capability(&self, id: CapabilityId) -> &CapabilityDefinition {
         &self.capabilities[id.index()]
+    }
+
+    /// The limits of `log_entries`, the only feed capability
+    pub fn log_entries_limits(&self) -> &FeedLimits {
+        &self.log_entries_limits
+    }
+
+    /// A runtime sends the value of the state again after this interval, also
+    /// without a change. Thus a consumer can tell a value without a change
+    /// from a stale value.
+    pub fn maximum_state_upload_interval_milliseconds(&self, id: StateCapabilityId) -> u64 {
+        self.maximum_state_upload_intervals[id.index()]
     }
 
     pub fn connector(&self, id: ConnectorId) -> &ConnectorDefinition {

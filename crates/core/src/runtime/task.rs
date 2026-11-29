@@ -368,7 +368,8 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         connector_id: ConnectorId::LogFile,
         connector_version: definitions.connector(ConnectorId::LogFile).version,
     };
-    let channel_entry_limit = BATCHES_IN_CHANNEL * log_entries.maximum_entries_per_batch;
+    let channel_entry_limit =
+        BATCHES_IN_CHANNEL * definitions.log_entries_limits().maximum_entries_per_batch;
     let announcement = create_announcement(&source, &lock(&layer), &folder_state);
 
     let (channel, channel_events) = ChannelClient::spawn(
