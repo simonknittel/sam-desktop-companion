@@ -257,14 +257,11 @@ async fn read_stream(
         }
     }
 
-    match stream.body.trailers().await {
-        Ok(Some(trailers)) => {
-            tracing::info!(
-                grpc_status = grpc_status(&trailers),
-                "the game ended the stream"
-            );
-        }
-        Ok(None) | Err(_) => {}
+    if let Ok(Some(trailers)) = stream.body.trailers().await {
+        tracing::info!(
+            grpc_status = grpc_status(&trailers),
+            "the game ended the stream"
+        );
     }
     StreamEnd::Ended
 }

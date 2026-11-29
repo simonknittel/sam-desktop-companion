@@ -14,13 +14,13 @@ use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{
     ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
     ChannelState, ChannelStatus, ChannelTimings, FeedEntryKeysError, FeedEntryKeysQuery,
-    PermittedEntries, RelayUrl,
+    PermittedUploads, RelayUrl,
 };
 use companion_core::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectionToken, ConnectorId, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
     FeedEntryKeysRequestContent, HelloContent, IsoDateTime, LocalAccessLayerSummary, LogEntry,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, StateCapabilityId,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -118,12 +118,16 @@ fn create_key(character: char) -> FeedEntryKey {
     FeedEntryKey::parse(&character.to_string().repeat(64)).expect("a valid key")
 }
 
-/// The local access layer permits each entry
-struct PermitAllEntries;
+/// The local access layer permits each entry and each state
+struct PermitAll;
 
-impl PermittedEntries for PermitAllEntries {
+impl PermittedUploads for PermitAll {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry> {
         entries
+    }
+
+    fn permits_state(&self, _: StateCapabilityId) -> bool {
+        true
     }
 }
 
@@ -253,7 +257,7 @@ impl TestChannel {
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
             announcement: create_announcement(&definitions),
             timings,
-            permitted_entries: Arc::new(PermitAllEntries),
+            permitted_uploads: Arc::new(PermitAll),
         };
         let token_source = FakeTokenSource::new(relay.relay_url.clone());
         let (client, events) =
