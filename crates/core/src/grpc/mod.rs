@@ -27,6 +27,10 @@ pub const GAME_GRPC_ADDRESS: SocketAddr =
 pub struct GrpcTimings {
     /// For the connection, the handshake and the answer of the call
     pub connect_timeout: Duration,
+    /// The longest time without data on an open stream. Then the stream
+    /// ended. The recordings have gaps of a maximum of 292 milliseconds
+    /// between two frames.
+    pub idle_timeout: Duration,
     /// The upper limit of the delay before the first new attempt to connect
     pub first_reconnect_delay: Duration,
     /// The upper limit doubles with each failed attempt up to this delay
@@ -37,6 +41,7 @@ impl GrpcTimings {
     pub fn new() -> Self {
         Self {
             connect_timeout: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(5),
             first_reconnect_delay: Duration::from_secs(1),
             // A refused connection on the own computer costs nearly nothing,
             // thus the connector finds a started game quickly
@@ -59,7 +64,7 @@ pub enum GrpcConnection {
     Stopped,
     /// The first attempt after the start
     Connecting,
-    /// The game accepted the stream
+    /// The game sends valid frames
     Connected,
     /// The game does not run, or its gRPC interface is off (`USER.cfg`). The
     /// connector tries again with a growing delay.
@@ -68,6 +73,9 @@ pub enum GrpcConnection {
     /// for example after an update of the game. The connector stopped until
     /// the next start of the runtime.
     MessageNotValid,
+    /// The connector stopped without a reason, for example after a panic. It
+    /// stays stopped until the next start of the runtime.
+    Failed,
 }
 
 /// What the connector task publishes

@@ -60,9 +60,10 @@ impl GrpcConnector {
 }
 
 enum StreamEnd {
-    /// No connection, or the game did not accept the call
+    /// No connection, the game did not accept the call, or the stream ended
+    /// before its first valid frame
     NotReached,
-    /// The stream ended after the game accepted the call
+    /// The stream ended after one or more valid frames
     Ended,
     /// A message does not match the definitions
     MessageNotValid,
@@ -103,7 +104,10 @@ async fn run(address: SocketAddr, timings: GrpcTimings, state: watch::Sender<Grp
                 }
             }
             StreamEnd::Ended => {
-                // The next attempt is the first of a new sequence
+                // The next attempt is the first of a new sequence. A stream
+                // that ends without a frame makes the delay grow: thus the
+                // connector changes the announcement slowly when the game
+                // accepts the call and ends it again and again.
                 failed_attempt_count = 1;
                 tracing::info!("the stream of the gRPC interface of the game ended");
             }
@@ -208,16 +212,28 @@ async fn read_stream(
         }
         Err(_) => return StreamEnd::NotReached,
     };
-    tracing::info!("the gRPC connector is connected to the game");
-    publish(state, GrpcConnection::Connected);
-
+    // The connector is connected to the game only with the first valid frame
+    let mut has_frames = false;
     let mut decoder = MessageDecoder::default();
-    while let Some(chunk) = stream.body.data().await {
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(error) => {
+    loop {
+        let chunk = match tokio::time::timeout(timings.idle_timeout, stream.body.data()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(Some(Err(error))) => {
                 tracing::debug!(%error, "the stream of the gRPC interface failed");
-                return StreamEnd::Ended;
+                break;
+            }
+            Ok(None) => {
+                if let Ok(Some(trailers)) = stream.body.trailers().await {
+                    tracing::info!(
+                        grpc_status = grpc_status(&trailers),
+                        "the game ended the stream"
+                    );
+                }
+                break;
+            }
+            Err(_) => {
+                tracing::info!("the stream of the gRPC interface sent no data in time");
+                break;
             }
         };
         // The game sends the next data only after the client releases the
@@ -244,11 +260,16 @@ async fn read_stream(
                     return StreamEnd::MessageNotValid;
                 }
             };
+            if !has_frames {
+                has_frames = true;
+                tracing::info!("the gRPC connector is connected to the game");
+            }
             let Some(observed_at) = observed_at.clone() else {
                 continue;
             };
             let values = out_of_range.keep_valid(map_frame(&frame));
             state.send_modify(|current| {
+                current.connection = GrpcConnection::Connected;
                 current.observation = Some(Arc::new(GrpcObservation {
                     observed_at,
                     values,
@@ -257,13 +278,11 @@ async fn read_stream(
         }
     }
 
-    if let Ok(Some(trailers)) = stream.body.trailers().await {
-        tracing::info!(
-            grpc_status = grpc_status(&trailers),
-            "the game ended the stream"
-        );
+    if has_frames {
+        StreamEnd::Ended
+    } else {
+        StreamEnd::NotReached
     }
-    StreamEnd::Ended
 }
 
 /// The values that the schema of their capability refuses, by the

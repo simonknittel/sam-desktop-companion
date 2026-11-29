@@ -1,6 +1,5 @@
 //! The German labels of the sharing popover (`shared/definitions/labels.json`):
-//! the log entry types in the order of its lists, the capabilities and the
-//! connectors
+//! the log entry types in the order of its lists, and the capabilities
 
 use std::collections::BTreeMap;
 
@@ -8,7 +7,7 @@ use serde::Deserialize;
 use serde::de::Error as _;
 
 use super::snapshot::{LogEntryTypeCategory, LogEntryTypeRule, StateCapabilityRule};
-use crate::protocol::{ConnectorId, StateCapabilityId};
+use crate::protocol::StateCapabilityId;
 
 const LABELS_JSON: &str = include_str!("../../../../shared/definitions/labels.json");
 
@@ -16,7 +15,6 @@ const LABELS_JSON: &str = include_str!("../../../../shared/definitions/labels.js
 struct LabelsFile {
     log_entry_categories: Vec<CategoryLabel>,
     capabilities: BTreeMap<String, String>,
-    connectors: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -59,31 +57,27 @@ pub(crate) fn load_log_entry_type_categories()
         .collect())
 }
 
-/// The title of the gRPC connector, and its capabilities in the order of the
-/// catalog with all off. The snapshot sets the rules.
-pub(crate) fn load_grpc_labels() -> Result<(String, Vec<StateCapabilityRule>), serde_json::Error> {
+/// The state capabilities in the order of the catalog with all off. The
+/// snapshot sets the rules.
+pub(crate) fn load_state_capability_rules() -> Result<Vec<StateCapabilityRule>, serde_json::Error> {
     let labels: LabelsFile = serde_json::from_str(LABELS_JSON)?;
-    let label = |labels: &BTreeMap<String, String>, id: &str| {
-        labels
-            .get(id)
-            .cloned()
-            .ok_or_else(|| serde_json::Error::custom(format!("no label for {id}")))
-    };
-
-    let capabilities = StateCapabilityId::ALL
+    StateCapabilityId::ALL
         .iter()
         .map(|&capability_id| {
+            let title = labels
+                .capabilities
+                .get(capability_id.as_str())
+                .cloned()
+                .ok_or_else(|| {
+                    serde_json::Error::custom(format!("no label for {}", capability_id.as_str()))
+                })?;
             Ok(StateCapabilityRule {
                 capability_id,
-                title: label(&labels.capabilities, capability_id.as_str())?,
+                title,
                 is_on: false,
             })
         })
-        .collect::<Result<_, serde_json::Error>>()?;
-    Ok((
-        label(&labels.connectors, ConnectorId::Grpc.as_str())?,
-        capabilities,
-    ))
+        .collect()
 }
 
 #[cfg(test)]

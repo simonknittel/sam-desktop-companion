@@ -176,7 +176,7 @@ pub fn grpc_connection_text(connection: GrpcConnection) -> &'static str {
         GrpcConnection::Connecting => "Verbindet …",
         GrpcConnection::Connected => "Verbunden mit dem Spiel",
         GrpcConnection::GameNotFound => "Spiel nicht gefunden",
-        GrpcConnection::MessageNotValid => "Angehalten",
+        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten",
     }
 }
 
@@ -191,6 +191,10 @@ pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'s
         GrpcConnection::MessageNotValid => Some((
             NoteTone::Error,
             "Eine Nachricht des Spiels passt nicht zu diesem Programm, zum Beispiel nach einem Update des Spiels. Der Connector liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
+        )),
+        GrpcConnection::Failed => Some((
+            NoteTone::Error,
+            "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
         )),
         GrpcConnection::Stopped | GrpcConnection::Connecting | GrpcConnection::Connected => None,
     }

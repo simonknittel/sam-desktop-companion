@@ -41,8 +41,6 @@ pub struct RuntimeSnapshot {
 /// The gRPC connector. The snapshot contains no value of the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcConnectorSnapshot {
-    /// German, like the sharing popover
-    pub title: String,
     pub connection: GrpcConnection,
     /// In the order of the catalog
     pub capabilities: Vec<StateCapabilityRule>,

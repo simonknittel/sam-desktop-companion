@@ -20,7 +20,7 @@ use tokio::time::Instant;
 use super::commands::{OlderEntriesRequestId, RuntimeCommand};
 use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, read_installation_folder};
-use super::labels::{load_grpc_labels, load_log_entry_type_categories};
+use super::labels::{load_log_entry_type_categories, load_state_capability_rules};
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
     GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, OlderEntriesError,
@@ -393,7 +393,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let definitions = Arc::new(SharedDefinitions::load()?);
     let rules = Arc::new(LogFileRules::load(&definitions)?);
     let type_categories = load_log_entry_type_categories().map_err(RuntimeSpawnError::Labels)?;
-    let (grpc_title, grpc_capabilities) = load_grpc_labels().map_err(RuntimeSpawnError::Labels)?;
+    let grpc_capabilities = load_state_capability_rules().map_err(RuntimeSpawnError::Labels)?;
     let (layer, load_problem) = LocalAccessLayer::load(
         &configuration.settings_folder,
         &configuration.citizen_id,
@@ -473,7 +473,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         older: OlderEntriesStage::Idle,
         last_older_request_number: 0,
         grpc_address: configuration.grpc_address,
-        grpc_title,
         grpc_capabilities,
         grpc_connector: None,
         grpc_state: None,
@@ -531,7 +530,6 @@ struct RuntimeTask {
     last_older_request_number: u64,
 
     grpc_address: SocketAddr,
-    grpc_title: String,
     /// All off: the snapshot sets the rules
     grpc_capabilities: Vec<StateCapabilityRule>,
     /// Runs while the runtime runs
@@ -589,9 +587,7 @@ impl RuntimeTask {
             Event::OlderEntriesKeys(keys) => self.handle_older_entries_keys(keys),
             Event::ReadTimer => self.start_read(),
             Event::GrpcState(true) => self.handle_grpc_state().await,
-            // The connector stopped after a message that is not valid. Its
-            // last state is handled.
-            Event::GrpcState(false) => self.grpc_state = None,
+            Event::GrpcState(false) => self.handle_grpc_end().await,
         }
         ControlFlow::Continue(())
     }
@@ -650,7 +646,6 @@ impl RuntimeTask {
             older_entries: self.older.to_state(&layer),
             oldest_session_start: self.oldest_session_start,
             grpc: GrpcConnectorSnapshot {
-                title: self.grpc_title.clone(),
                 connection: self.grpc_connection,
                 capabilities: grpc_capabilities,
             },
@@ -847,6 +842,22 @@ impl RuntimeTask {
         }
         if let Some(observation) = state.observation {
             self.observe_states(&observation).await;
+        }
+    }
+
+    /// The connector task ended. The runtime handled its last state before.
+    async fn handle_grpc_end(&mut self) {
+        self.grpc_state = None;
+        // The only regular end
+        if self.grpc_connection == GrpcConnection::MessageNotValid {
+            return;
+        }
+
+        tracing::error!("the gRPC connector stopped without a reason");
+        let was_connected = self.grpc_connection == GrpcConnection::Connected;
+        self.grpc_connection = GrpcConnection::Failed;
+        if was_connected {
+            self.update_announcement().await;
         }
     }
 
