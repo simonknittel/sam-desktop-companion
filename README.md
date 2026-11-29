@@ -10,7 +10,7 @@ The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
 | - | - |
 | `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
-| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions and the check of the dependency age. |
+| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions, the check of the dependency age, and the recorder of the gRPC interface of the game (`record-grpc-telemetry.py`). |
 | `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
 
 ## Set up WSL2
@@ -75,6 +75,17 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
   - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
   - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.
 - The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
+
+## gRPC connector
+
+The sub-tab "Spieldaten (gRPC)" of the tab "Connectors" shows the connector. It reads `TelemetryStream` of the gRPC interface of the game on `127.0.0.1:2942` (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/grpc-interface.md)), and supplies the states `player_vitals`, `ship_status` and `wallet_balance`.
+
+- The definitions of the messages are our own definitions of LIVE 4.10.3 (`crates/core/src/grpc/telemetry.rs`). The fields that they do not have, for example the vehicle name with its entity id, never leave the computer.
+- The connector runs while the runtime runs. When the game does not answer or the stream ends, it connects again after a delay of up to 1 second. The upper limit of the delay doubles with each failed attempt, up to 10 seconds. A message that does not match the definitions stops the connector until the next start of the program, and the sub-tab shows a note.
+- The three capabilities are off by default. Their rules are in the file of the local access layer. The values of a capability that is off never leave the computer.
+- The runtime announces the connector only while it is connected to the game. The channel uploads a changed value at most once in the minimum interval of the catalog, and the newest value at least once in the maximum interval, also without a change. It does not send a value again that the relay service refused or did not answer.
+- The connector does not detect the game: each value has the environment `LIVE` and no build number. Turn the capabilities off before playing a different environment, for example the PTU.
+- A value outside the range of its schema does not go up. The diagnostics log gets the capability, the name of the field and the count, never the value.
 
 ## Assets
 
