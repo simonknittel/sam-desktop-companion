@@ -1,7 +1,8 @@
 //! The file of the local access layer (`localAccessStorage.ts` of SAM): the
-//! rules for the log entry types of one citizen
+//! rules for the log entry types and for the state capabilities of one
+//! citizen
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
+use crate::protocol::StateCapabilityId;
 
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
@@ -19,6 +21,9 @@ const MAXIMUM_STORED_TYPE_RULES: usize = 1_000;
 
 /// The longest type has 33 characters
 const MAXIMUM_TYPE_LENGTH: usize = 100;
+
+/// Far above the number of state capabilities (3 in 2026-11)
+const MAXIMUM_STORED_STATE_CAPABILITIES: usize = 100;
 
 /// Far above a file with the maximum number of rules (about 100 KB), so
 /// that a broken file cannot fill the memory
@@ -30,6 +35,9 @@ const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 /// `supersedes` of the patterns), with the time when the owner turned them
 /// on. A type that is off has no item.
 pub(crate) type TurnedOnAtByType = BTreeMap<String, DateTime<Utc>>;
+
+/// The state capabilities that are on. A capability that is off has no item.
+pub(crate) type StateCapabilities = BTreeSet<StateCapabilityId>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
@@ -53,6 +61,10 @@ pub struct InvalidCitizenIdError;
 struct StoredFile {
     version: u32,
     log_entry_types: Vec<StoredTypeRule>,
+    /// A file of a program without the states has no item. A capability that
+    /// this version of the program does not know stays off.
+    #[serde(default)]
+    state_capabilities: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -104,7 +116,7 @@ impl LocalAccessFile {
 
     /// `None` when there is no file. The types are not checked against the
     /// patterns yet.
-    pub fn load(&self) -> Result<Option<TurnedOnAtByType>, LoadProblem> {
+    pub fn load(&self) -> Result<Option<(TurnedOnAtByType, StateCapabilities)>, LoadProblem> {
         let file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -123,9 +135,13 @@ impl LocalAccessFile {
         validate(stored).map(Some)
     }
 
-    pub fn save(&self, turned_on_at_by_type: &TurnedOnAtByType) -> io::Result<()> {
-        let bytes =
-            serde_json::to_vec(&to_stored_file(turned_on_at_by_type)).map_err(io::Error::other)?;
+    pub fn save(
+        &self,
+        turned_on_at_by_type: &TurnedOnAtByType,
+        state_capabilities: &StateCapabilities,
+    ) -> io::Result<()> {
+        let bytes = serde_json::to_vec(&to_stored_file(turned_on_at_by_type, state_capabilities))
+            .map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
     }
 
@@ -139,15 +155,18 @@ impl LocalAccessFile {
     }
 }
 
-fn validate(stored: StoredFile) -> Result<TurnedOnAtByType, LoadProblem> {
+fn validate(stored: StoredFile) -> Result<(TurnedOnAtByType, StateCapabilities), LoadProblem> {
     if stored.version != STORAGE_VERSION {
         return Err(LoadProblem::InvalidValue("version"));
     }
     if stored.log_entry_types.len() > MAXIMUM_STORED_TYPE_RULES {
         return Err(LoadProblem::InvalidValue("log_entry_types"));
     }
+    if stored.state_capabilities.len() > MAXIMUM_STORED_STATE_CAPABILITIES {
+        return Err(LoadProblem::InvalidValue("state_capabilities"));
+    }
 
-    stored
+    let turned_on_at_by_type = stored
         .log_entry_types
         .into_iter()
         .map(|rule| {
@@ -159,10 +178,19 @@ fn validate(stored: StoredFile) -> Result<TurnedOnAtByType, LoadProblem> {
                 to_time(&rule.turned_on_at, "turned_on_at")?,
             ))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    let state_capabilities = stored
+        .state_capabilities
+        .iter()
+        .filter_map(|capability_id| StateCapabilityId::from_protocol_value(capability_id))
+        .collect();
+    Ok((turned_on_at_by_type, state_capabilities))
 }
 
-fn to_stored_file(turned_on_at_by_type: &TurnedOnAtByType) -> StoredFile {
+fn to_stored_file(
+    turned_on_at_by_type: &TurnedOnAtByType,
+    state_capabilities: &StateCapabilities,
+) -> StoredFile {
     StoredFile {
         version: STORAGE_VERSION,
         log_entry_types: turned_on_at_by_type
@@ -171,6 +199,10 @@ fn to_stored_file(turned_on_at_by_type: &TurnedOnAtByType) -> StoredFile {
                 entry_type: entry_type.clone(),
                 turned_on_at: to_iso_date(turned_on_at),
             })
+            .collect(),
+        state_capabilities: state_capabilities
+            .iter()
+            .map(|capability_id| capability_id.as_str().to_owned())
             .collect(),
     }
 }

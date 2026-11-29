@@ -10,6 +10,7 @@ use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::RawMatch;
 use crate::log_file::test_support::rules;
+use crate::protocol::StateCapabilityId;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 
@@ -137,4 +138,34 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     assert!(layer.is_log_entry_type_on("earnedNotification"));
     assert!(layer.is_log_entry_type_on("earnedNotificationV2"));
     assert!(!layer.is_log_entry_type_on("joinPu"));
+}
+
+#[test]
+fn the_state_capabilities_are_off_by_default_and_keep_their_rule_after_a_restart() {
+    let computer = Computer::new();
+    // The file of a program without the states
+    fs::write(
+        computer.file_path(),
+        "{\"version\": 1, \"log_entry_types\": [{\"type\": \"ownDeath\", \"turned_on_at\": \"2026-11-23T17:00:00.000Z\"}]}",
+    )
+    .unwrap();
+    let mut layer = computer.start_program();
+    assert!(layer.is_log_entry_type_on("ownDeath"));
+    for capability_id in StateCapabilityId::ALL {
+        assert!(!layer.permits_state_upload(*capability_id));
+    }
+
+    layer
+        .set_state_capability(StateCapabilityId::PlayerVitals, true)
+        .unwrap();
+    drop(layer);
+
+    let mut layer = computer.start_program();
+    assert!(layer.permits_state_upload(StateCapabilityId::PlayerVitals));
+    assert!(!layer.permits_state_upload(StateCapabilityId::WalletBalance));
+    assert!(layer.is_log_entry_type_on("ownDeath"));
+
+    // The switch of the organization stops the values
+    layer.set_relay_state(RelayUploadState::Stopped, computer.now);
+    assert!(!layer.permits_state_upload(StateCapabilityId::PlayerVitals));
 }
