@@ -38,6 +38,8 @@ const OUTSIDE_TEMPERATURE_RANGE: NumberRange = NumberRange::new(-1_000.0, 100_00
 const DISTANCE_RANGE: NumberRange = NumberRange::new(0.0, 1_000_000_000.0);
 const RATIO_RANGE: NumberRange = NumberRange::new(0.0, 1.0);
 const G_LOAD_RANGE: NumberRange = NumberRange::new(0.0, 100_000.0);
+/// The recordings show 50 decoys and 24 noise
+const COUNTERMEASURE_COUNT_RANGE: NumberRange = NumberRange::new(0.0, 10_000.0);
 /// `z.int()` gives the safe integers of JavaScript: 2^53 - 1
 const BALANCE_RANGE: NumberRange = NumberRange::new(0.0, 9_007_199_254_740_991.0);
 
@@ -177,6 +179,30 @@ pub struct VehicleStatus {
     pub g_load: f64,
     /// In m. None in space, where the game gives no ground.
     pub altitude_above_ground: Option<f64>,
+    /// None when the seat of the player does not control them: the game
+    /// gives no count in such a seat, for example a turret
+    pub countermeasures: Option<CountermeasureCounts>,
+    pub power: VehiclePower,
+    pub has_lights_on: bool,
+    pub is_decoupled: bool,
+    /// A raw value of the game: 2 in SCM, 1 in NAV
+    pub master_mode_lamp: i32,
+}
+
+/// The countermeasures that are left
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CountermeasureCounts {
+    pub decoys: i32,
+    pub noise: i32,
+}
+
+/// The power of the vehicle and of its systems
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct VehiclePower {
+    pub main: bool,
+    pub thrusters: bool,
+    pub weapons: bool,
+    pub shields: bool,
 }
 
 pub(crate) const VEHICLE_NUMBERS: &[NumberField<VehicleStatus>] = &[
@@ -204,6 +230,29 @@ pub(crate) const VEHICLE_NUMBERS: &[NumberField<VehicleStatus>] = &[
         name: "vehicle.altitude_above_ground",
         read: |vehicle| vehicle.altitude_above_ground,
         range: DISTANCE_RANGE,
+    },
+    NumberField {
+        name: "vehicle.countermeasures.decoys",
+        read: |vehicle| {
+            vehicle
+                .countermeasures
+                .map(|countermeasures| f64::from(countermeasures.decoys))
+        },
+        range: COUNTERMEASURE_COUNT_RANGE,
+    },
+    NumberField {
+        name: "vehicle.countermeasures.noise",
+        read: |vehicle| {
+            vehicle
+                .countermeasures
+                .map(|countermeasures| f64::from(countermeasures.noise))
+        },
+        range: COUNTERMEASURE_COUNT_RANGE,
+    },
+    NumberField {
+        name: "vehicle.master_mode_lamp",
+        read: |vehicle| Some(f64::from(vehicle.master_mode_lamp)),
+        range: GAME_ENUM_RANGE,
     },
 ];
 

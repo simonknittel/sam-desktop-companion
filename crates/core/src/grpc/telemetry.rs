@@ -7,12 +7,14 @@
 //! research of a different build.
 //!
 //! - The decode ignores the fields that these definitions do not have, for
-//!   example the vehicle name with its entity id (3.2.1), the weapons (4)
-//!   and the events (5). Thus they never leave the machine.
+//!   example the vehicle name with its entity id (3.2.1), the weapon with
+//!   its entity id (4.4) and the events (5). Thus they never leave the
+//!   machine.
 //! - Proto3 does not send a field with its default value: an absent number
 //!   is 0, an absent flag is false, and an absent text is empty.
 //! - The enums of the game stay numbers (`int32`): the recordings show the
-//!   meaning of only some values.
+//!   meaning of only some values. The flags of the game are numbers too: the
+//!   field map gives a flag only for the value 1.
 
 /// One message of the stream
 #[derive(Clone, PartialEq, prost::Message)]
@@ -20,8 +22,29 @@ pub(super) struct TelemetryFrame {
     /// Present only while the player sits in a powered vehicle
     #[prost(message, optional, tag = "3")]
     pub(super) vehicle: Option<Vehicle>,
+    #[prost(message, optional, tag = "4")]
+    pub(super) weapons: Option<Weapons>,
     #[prost(message, optional, tag = "6")]
     pub(super) player: Option<Player>,
+}
+
+/// Field 4
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Weapons {
+    #[prost(message, repeated, tag = "5")]
+    pub(super) countermeasures: Vec<Countermeasure>,
+}
+
+/// Field 4.5. Only the pilot seat has the counts. In the turret, the types
+/// come without a count.
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Countermeasure {
+    /// 1 decoys, 2 noise
+    #[prost(int32, tag = "1")]
+    pub(super) kind: i32,
+    /// The count that is left. Each launch takes 2.
+    #[prost(int32, tag = "2")]
+    pub(super) count: i32,
 }
 
 /// Field 3
@@ -37,15 +60,63 @@ pub(super) struct VehicleDetails {
     /// For example `AEGS_Tiburon`
     #[prost(string, tag = "2")]
     pub(super) class_name: String,
+    /// A flag: the lights are on
+    #[prost(int32, tag = "5")]
+    pub(super) lights: i32,
+    #[prost(message, optional, tag = "7")]
+    pub(super) lamps: Option<Lamps>,
     #[prost(message, optional, tag = "8")]
     pub(super) flight: Option<VehicleFlight>,
+    #[prost(message, optional, tag = "9")]
+    pub(super) power: Option<Power>,
+}
+
+/// Field 3.2.7: the lamps of the cockpit
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Lamps {
+    /// 2 in SCM, 1 in NAV
+    #[prost(int32, tag = "6")]
+    pub(super) master_mode: i32,
+}
+
+/// Field 3.2.9: flags
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Power {
+    #[prost(int32, tag = "1")]
+    pub(super) main: i32,
+    #[prost(int32, tag = "2")]
+    pub(super) thrusters: i32,
+    #[prost(int32, tag = "3")]
+    pub(super) weapons: i32,
+    /// Fields 8 and 9 are both off with the shields off and in NAV mode
+    #[prost(int32, tag = "8")]
+    pub(super) shields: i32,
+    #[prost(int32, tag = "9")]
+    pub(super) shields_second: i32,
 }
 
 /// Field 3.2.8
 #[derive(Clone, PartialEq, prost::Message)]
 pub(super) struct VehicleFlight {
+    #[prost(message, optional, tag = "2")]
+    pub(super) settings: Option<FlightSettings>,
     #[prost(message, optional, tag = "3")]
     pub(super) instruments: Option<FlightInstruments>,
+}
+
+/// Field 3.2.8.2
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct FlightSettings {
+    #[prost(message, optional, tag = "1")]
+    pub(super) coupling: Option<Coupling>,
+}
+
+/// Field 3.2.8.2.1. The fields are absent in decoupled mode.
+#[derive(Clone, PartialEq, prost::Message)]
+pub(super) struct Coupling {
+    /// A flag: the flight is coupled
+    #[prost(int32, tag = "1")]
+    pub(super) is_coupled: i32,
 }
 
 /// Field 3.2.8.3

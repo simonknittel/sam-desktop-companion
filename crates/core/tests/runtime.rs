@@ -1175,9 +1175,11 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
             .state_values_of(StateCapabilityId::WalletBalance)
             .is_empty()
     );
-    // The entity ids of the vehicle and of the seat
+    // The entity ids of the vehicle, of the seat and of the weapon
     let uploads = serde_json::to_string(&record.state_values).expect("JSON");
-    assert!(!uploads.contains("942389233209") && !uploads.contains("942389233278"));
+    for entity_id in ["942389233209", "942389233278", "942389233380"] {
+        assert!(!uploads.contains(entity_id), "{entity_id}");
+    }
 
     // The game stops
     drop(game);

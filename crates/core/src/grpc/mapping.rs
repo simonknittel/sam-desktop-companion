@@ -3,14 +3,25 @@
 //! `docs/remote-control-program/grpc-interface.md` of SAM). Each number is
 //! the exact value of the 32-bit float of the frame.
 
-use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle, Vitals};
+use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle, Vitals, Weapons};
 use crate::protocol::{
-    PlayerVitalsValue, ShipStatusValue, StatValue, StateValue, VehicleStatus, WalletBalanceValue,
+    CountermeasureCounts, PlayerVitalsValue, ShipStatusValue, StatValue, StateValue, VehiclePower,
+    VehicleStatus, WalletBalanceValue,
 };
 
 /// The game gives the largest float value (`FLT_MAX`, 3.4e38) as the
 /// altitude above the ground in space, where it has no ground
 const NO_GROUND_ALTITUDE: f32 = 1e30;
+
+/// The value of a flag of the game that is on
+const FLAG_ON: i32 = 1;
+
+/// The crew role of the pilot seat (6.2.2)
+const PILOT_CREW_ROLE: i32 = 1;
+
+/// The types of the countermeasures (4.5.1)
+const DECOY_TYPE: i32 = 1;
+const NOISE_TYPE: i32 = 2;
 
 /// The values in the order of `StateCapabilityId::ALL`. Each recording has
 /// all parts of the player. A part that is absent gives no value, because
@@ -34,8 +45,12 @@ pub(super) fn map_frame(frame: &TelemetryFrame) -> Vec<StateValue> {
     if let Some(vitals) = vitals {
         values.push(StateValue::PlayerVitals(map_player_vitals(player, vitals)));
     }
+    let crew_role = player.status.as_ref().map_or(0, |status| status.crew_role);
     values.push(StateValue::ShipStatus(ShipStatusValue {
-        vehicle: frame.vehicle.as_ref().map(map_vehicle),
+        vehicle: frame
+            .vehicle
+            .as_ref()
+            .map(|vehicle| map_vehicle(vehicle, frame.weapons.as_ref(), crew_role)),
     }));
     if let Some(status) = &player.status {
         values.push(StateValue::WalletBalance(WalletBalanceValue {
@@ -96,12 +111,35 @@ fn map_player_vitals(player: &Player, vitals: &Vitals) -> PlayerVitalsValue {
     }
 }
 
-fn map_vehicle(vehicle: &Vehicle) -> VehicleStatus {
+/// Only the pilot seat has the counts. In a different seat, the game gives
+/// the types without a count, which is the same as 0: thus no counts.
+fn map_countermeasures(weapons: Option<&Weapons>, crew_role: i32) -> Option<CountermeasureCounts> {
+    if crew_role != PILOT_CREW_ROLE {
+        return None;
+    }
+    let mut counts = CountermeasureCounts {
+        decoys: 0,
+        noise: 0,
+    };
+    for countermeasure in &weapons?.countermeasures {
+        match countermeasure.kind {
+            DECOY_TYPE => counts.decoys = countermeasure.count,
+            NOISE_TYPE => counts.noise = countermeasure.count,
+            _ => {}
+        }
+    }
+    Some(counts)
+}
+
+fn map_vehicle(vehicle: &Vehicle, weapons: Option<&Weapons>, crew_role: i32) -> VehicleStatus {
     let details = vehicle.details.clone().unwrap_or_default();
-    let instruments = details
-        .flight
-        .and_then(|flight| flight.instruments)
-        .unwrap_or_default();
+    let flight = details.flight.unwrap_or_default();
+    let instruments = flight.instruments.unwrap_or_default();
+    let is_coupled = flight
+        .settings
+        .and_then(|settings| settings.coupling)
+        .is_some_and(|coupling| coupling.is_coupled == FLAG_ON);
+    let power = details.power.unwrap_or_default();
 
     VehicleStatus {
         class_name: details.class_name,
@@ -115,6 +153,17 @@ fn map_vehicle(vehicle: &Vehicle) -> VehicleStatus {
             .map_or(0.0, |g_load| f64::from(g_load.current)),
         altitude_above_ground: (instruments.altitude_above_ground < NO_GROUND_ALTITUDE)
             .then_some(f64::from(instruments.altitude_above_ground)),
+        countermeasures: map_countermeasures(weapons, crew_role),
+        power: VehiclePower {
+            main: power.main == FLAG_ON,
+            thrusters: power.thrusters == FLAG_ON,
+            weapons: power.weapons == FLAG_ON,
+            // Both fields are off with the shields off
+            shields: power.shields == FLAG_ON && power.shields_second == FLAG_ON,
+        },
+        has_lights_on: details.lights == FLAG_ON,
+        is_decoupled: !is_coupled,
+        master_mode_lamp: details.lamps.map_or(0, |lamps| lamps.master_mode),
     }
 }
 
@@ -193,6 +242,7 @@ mod tests {
 
         let frame = TelemetryFrame {
             vehicle: None,
+            weapons: None,
             player: Some(Player {
                 vitals: None,
                 status: Some(PlayerStatus::default()),

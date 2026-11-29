@@ -35,8 +35,8 @@ pub use messages::{
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
 pub use state_values::{
-    ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue, StateValue,
-    StateValuesContent, VehicleStatus, WalletBalanceValue,
+    CountermeasureCounts, ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue,
+    StateValue, StateValuesContent, VehiclePower, VehicleStatus, WalletBalanceValue,
 };
 pub(crate) use values::utf16_length;
 pub use values::{

@@ -355,6 +355,21 @@ fn assert_number_ranges<Value>(
     }
 }
 
+/// The numbers of the schema, also in the nested objects
+fn count_numbers(schema: &Value) -> usize {
+    let schema = without_null(schema);
+    match schema["type"].as_str() {
+        Some("number" | "integer") => 1,
+        Some("object") => schema["properties"]
+            .as_object()
+            .expect("the fields")
+            .values()
+            .map(count_numbers)
+            .sum(),
+        _ => 0,
+    }
+}
+
 /// The ranges are copies of the Zod schemas of `stateValues.ts`
 #[test]
 fn the_ranges_of_the_states_agree_with_the_json_schema() {
@@ -385,25 +400,12 @@ fn the_ranges_of_the_states_agree_with_the_json_schema() {
     }
 
     // Each number of the schema has its range
-    let player_vitals = state_value_schema(&schema, "player_vitals");
-    let stat_count = ["health", "oxygen", "hunger", "thirst"].len();
-    let player_vitals_numbers = player_vitals["properties"]
-        .as_object()
-        .expect("the fields")
-        .values()
-        .filter(|field| matches!(field["type"].as_str(), Some("number" | "integer")))
-        .count();
     assert_eq!(
         PLAYER_VITALS_NUMBERS.len(),
-        player_vitals_numbers + stat_count * 2
+        count_numbers(state_value_schema(&schema, "player_vitals"))
     );
-    let vehicle =
-        without_null(&state_value_schema(&schema, "ship_status")["properties"]["vehicle"]);
-    let vehicle_numbers = vehicle["properties"]
-        .as_object()
-        .expect("the fields")
-        .values()
-        .filter(|field| without_null(field)["type"] == "number")
-        .count();
-    assert_eq!(VEHICLE_NUMBERS.len(), vehicle_numbers);
+    assert_eq!(
+        VEHICLE_NUMBERS.len(),
+        count_numbers(&state_value_schema(&schema, "ship_status")["properties"]["vehicle"])
+    );
 }

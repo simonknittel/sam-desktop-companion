@@ -20,8 +20,8 @@ use super::parse::{
     text_with_length,
 };
 use super::state_values::{
-    ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue, StateValue,
-    StateValuesContent, VehicleStatus, WalletBalanceValue,
+    CountermeasureCounts, ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue,
+    StateValue, StateValuesContent, VehiclePower, VehicleStatus, WalletBalanceValue,
 };
 use super::values::{ConnectionToken, FeedEntryKey, IsoDateTime, RuntimeId, RuntimeVersion};
 use crate::log_file::{HeaderField, LogFileRules};
@@ -216,7 +216,8 @@ fn number(value: &Value) -> FieldResult<f64> {
     value.as_f64().ok_or(FieldNotValid)
 }
 
-/// `z.int32()`, also in the form `1.0`
+/// `z.int32()`, also in the form `1.0`, for example a raw enum value of the
+/// game or a count
 fn game_enum(value: &Value) -> FieldResult<i32> {
     let Value::Number(number) = value else {
         return Err(FieldNotValid);
@@ -274,6 +275,24 @@ fn parse_player_vitals(value: &Value) -> FieldResult<PlayerVitalsValue> {
     })
 }
 
+fn parse_countermeasures(value: &Value) -> FieldResult<CountermeasureCounts> {
+    let countermeasures = object(value)?;
+    Ok(CountermeasureCounts {
+        decoys: game_enum(field(countermeasures, "decoys")?)?,
+        noise: game_enum(field(countermeasures, "noise")?)?,
+    })
+}
+
+fn parse_power(value: &Value) -> FieldResult<VehiclePower> {
+    let power = object(value)?;
+    Ok(VehiclePower {
+        main: boolean(field(power, "main")?)?,
+        thrusters: boolean(field(power, "thrusters")?)?,
+        weapons: boolean(field(power, "weapons")?)?,
+        shields: boolean(field(power, "shields")?)?,
+    })
+}
+
 fn parse_vehicle(value: &Value) -> FieldResult<VehicleStatus> {
     let vehicle = object(value)?;
     Ok(VehicleStatus {
@@ -286,6 +305,14 @@ fn parse_vehicle(value: &Value) -> FieldResult<VehicleStatus> {
             Value::Null => None,
             altitude => Some(number(altitude)?),
         },
+        countermeasures: match field(vehicle, "countermeasures")? {
+            Value::Null => None,
+            countermeasures => Some(parse_countermeasures(countermeasures)?),
+        },
+        power: parse_power(field(vehicle, "power")?)?,
+        has_lights_on: boolean(field(vehicle, "has_lights_on")?)?,
+        is_decoupled: boolean(field(vehicle, "is_decoupled")?)?,
+        master_mode_lamp: game_enum(field(vehicle, "master_mode_lamp")?)?,
     })
 }
 
