@@ -120,7 +120,7 @@ impl ConnectorTab {
     fn label(self) -> &'static str {
         match self {
             Self::GameLogs => "Game Logs",
-            Self::Grpc => "Spieldaten (gRPC)",
+            Self::Grpc => "Telemetry (gRPC)",
         }
     }
 }

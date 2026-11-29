@@ -78,7 +78,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 
 ## gRPC connector
 
-The sub-tab "Spieldaten (gRPC)" of the tab "Connectors" shows the connector. It reads `TelemetryStream` of the gRPC interface of the game on `127.0.0.1:2942` (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/grpc-interface.md)), and supplies the states `player_vitals`, `ship_status` and `wallet_balance`.
+The sub-tab "Telemetry (gRPC)" of the tab "Connectors" shows the connector. It reads `TelemetryStream` of the gRPC interface of the game on `127.0.0.1:2942` (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/grpc-interface.md)), and supplies the states `player_vitals`, `ship_status` and `wallet_balance`.
 
 - The definitions of the messages are our own definitions of LIVE 4.10.3 (`crates/core/src/grpc/telemetry.rs`). The fields that they do not have, for example the vehicle name and the weapon with their entity ids, never leave the computer.
 - The connector runs while the runtime runs. It is connected to the game from the first valid frame. A stream without data for 5 seconds ends. When the game does not answer or the stream ends, the connector connects again after a delay of up to 1 second. The upper limit of the delay doubles with each attempt without a valid frame, up to 10 seconds. A message that does not match the definitions stops the connector until the next start of the program, and the sub-tab shows a note.
