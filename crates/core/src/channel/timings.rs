@@ -29,6 +29,18 @@ mod browser_runtime {
     pub const KEY_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
 }
 
+/// `CONTROL_MESSAGE_RATES.announce` of the relay service
+/// (`apps/relay/src/relayConnection.ts` of SAM) for each connection. The
+/// shared definitions do not contain these values. The relay service counts
+/// each refused `announce` as an error.
+mod relay_service {
+    use std::time::Duration;
+
+    pub const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
+
+    pub const ANNOUNCE_BURST_SIZE: u32 = 5;
+}
+
 /// The times of the channel client. `new()` gives the times of the protocol.
 /// A test can make them shorter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +70,10 @@ pub struct ChannelTimings {
     /// answer of the page before) to the answer, also while the channel
     /// waits for the rate or for a reconnect
     pub key_page_timeout: Duration,
+    /// The rate of the `announce` messages of one connection: one in each
+    /// interval, with a burst
+    pub announce_interval: Duration,
+    pub announce_burst_size: u32,
 }
 
 impl ChannelTimings {
@@ -82,6 +98,8 @@ impl ChannelTimings {
             maximum_reconnect_delay: browser_runtime::MAXIMUM_RECONNECT_DELAY,
             write_timeout: heartbeat_interval.saturating_mul(2),
             key_page_timeout: browser_runtime::KEY_PAGE_TIMEOUT,
+            announce_interval: relay_service::ANNOUNCE_INTERVAL,
+            announce_burst_size: relay_service::ANNOUNCE_BURST_SIZE,
         }
     }
 

@@ -86,6 +86,9 @@ struct Connection {
     acknowledged_announcement: Option<AnnounceContent>,
     /// The `state_values` without an `ack`, the oldest first
     state_message_ids: VecDeque<MessageId>,
+    /// Quick changes of the connectors or of the local access layer do not
+    /// send more `announce` messages than the relay service accepts
+    announce_rate_limiter: RateLimiter,
     handshake_deadline: Option<Instant>,
     heartbeat_at: Option<Instant>,
     token_renewal_at: Option<Instant>,
@@ -94,8 +97,14 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest) -> Self {
+    fn new(token_request: TokenRequest, timings: &ChannelTimings) -> Self {
         Self {
+            // One less of burst than the relay service accepts, like the
+            // uploads
+            announce_rate_limiter: RateLimiter::new(
+                timings.announce_interval,
+                timings.announce_burst_size.saturating_sub(1),
+            ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
             is_welcomed: false,
@@ -690,7 +699,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token()));
+        self.connection = Some(Connection::new(self.request_token(), &self.timings));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }
@@ -878,18 +887,24 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     /// Sends the newest announcement. While an `announce` waits for its
-    /// `ack`, the `ack` sends the newest announcement. Thus many quick changes
-    /// send few messages, and the relay service does not count them as errors
-    /// of its rate limit.
+    /// `ack` or for the rate, the `ack` or the timer sends the newest
+    /// announcement. Thus many quick changes send few messages, and the relay
+    /// service does not count them as errors of its rate limit.
     fn send_announcement(&mut self) {
+        let now = Instant::now();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
         if connection.pending_announcement.is_some() {
             return;
         }
+        if let Some(allowed_at) = connection.announce_rate_limiter.next_allowed_after(now) {
+            connection.announce_retry_at = Some(allowed_at);
+            return;
+        }
 
         connection.announce_retry_at = None;
+        connection.announce_rate_limiter.record(now);
         let message = UpMessage::new(
             UpMessageBody::Announce(self.announcement.clone()),
             CHANNEL_PROTOCOL_VERSION,

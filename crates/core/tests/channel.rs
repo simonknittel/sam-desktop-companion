@@ -25,7 +25,7 @@ use companion_core::protocol::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -648,4 +648,42 @@ async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {
 
     assert!(!channel.state.borrow().is_program_turned_off());
     assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
+}
+
+/// The relay service accepts one `announce` each second with a burst of 5,
+/// and counts each refusal as an error
+#[tokio::test]
+async fn sends_the_announcements_at_most_at_the_rate_of_the_relay_service() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let mut connection = channel.connect(&mut relay).await;
+    let start = Instant::now();
+
+    // Each change comes after the `ack` of the previous announcement
+    let mut announcement_count = 0;
+    for change_number in 0..10 {
+        let mut announcement = create_announcement(&channel.definitions);
+        announcement.local_access_layer.capability_rules[0].is_on = change_number % 2 == 1;
+        channel
+            .client
+            .update_announcement(announcement)
+            .await
+            .expect("the channel runs");
+
+        let Ok(message) =
+            timeout_at(start + Duration::from_millis(1_500), connection.receive()).await
+        else {
+            break;
+        };
+        assert_eq!(message.message_type, "announce");
+        connection.acknowledge(&message, None).await;
+        announcement_count += 1;
+    }
+
+    // The first `announce` of the connection, 3 more of the burst, and one
+    // after one second
+    assert!(
+        (3..=4).contains(&announcement_count),
+        "{announcement_count} announcements"
+    );
 }
