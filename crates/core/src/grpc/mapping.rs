@@ -3,7 +3,7 @@
 //! `docs/remote-control-program/grpc-interface.md` of SAM). Each number is
 //! the exact value of the 32-bit float of the frame.
 
-use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle};
+use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle, Vitals};
 use crate::protocol::{
     PlayerVitalsValue, ShipStatusValue, StatValue, StateValue, VehicleStatus, WalletBalanceValue,
 };
@@ -12,26 +12,37 @@ use crate::protocol::{
 /// altitude above the ground in space, where it has no ground
 const NO_GROUND_ALTITUDE: f32 = 1e30;
 
-/// The values in the order of `StateCapabilityId::ALL`. A frame without the
-/// part of the player gives no values: each recording has it, and the
-/// defaults would give a health of 0.
+/// The values in the order of `StateCapabilityId::ALL`. Each recording has
+/// all parts of the player. A part that is absent gives no value, because
+/// its defaults would give a health of 0 or a balance of 0:
+///
+/// - Without the part of the player: no value.
+/// - Without the vitals, or with a maximum health of 0: no `player_vitals`.
+/// - Without the status of the player: no `wallet_balance`.
 pub(super) fn map_frame(frame: &TelemetryFrame) -> Vec<StateValue> {
     let Some(player) = &frame.player else {
         return Vec::new();
     };
 
-    vec![
-        StateValue::PlayerVitals(map_player_vitals(player)),
-        StateValue::ShipStatus(ShipStatusValue {
-            vehicle: frame.vehicle.as_ref().map(map_vehicle),
-        }),
-        StateValue::WalletBalance(WalletBalanceValue {
-            balance: player
-                .status
-                .as_ref()
-                .map_or(0, |status| status.wallet_balance),
-        }),
-    ]
+    let mut values = Vec::new();
+    let vitals = player.vitals.as_ref().filter(|vitals| {
+        vitals
+            .health
+            .as_ref()
+            .is_some_and(|health| health.maximum > 0.0)
+    });
+    if let Some(vitals) = vitals {
+        values.push(StateValue::PlayerVitals(map_player_vitals(player, vitals)));
+    }
+    values.push(StateValue::ShipStatus(ShipStatusValue {
+        vehicle: frame.vehicle.as_ref().map(map_vehicle),
+    }));
+    if let Some(status) = &player.status {
+        values.push(StateValue::WalletBalance(WalletBalanceValue {
+            balance: status.wallet_balance,
+        }));
+    }
+    values
 }
 
 fn map_stat(stat: Option<&Stat>) -> StatValue {
@@ -60,8 +71,7 @@ fn without_entity_id(name: &str) -> &str {
     }
 }
 
-fn map_player_vitals(player: &Player) -> PlayerVitalsValue {
-    let vitals = player.vitals.clone().unwrap_or_default();
+fn map_player_vitals(player: &Player, vitals: &Vitals) -> PlayerVitalsValue {
     let status = player.status.clone().unwrap_or_default();
     let surroundings = player.surroundings.clone().unwrap_or_default();
     let seat_name = without_entity_id(&status.seat_name);
@@ -73,6 +83,7 @@ fn map_player_vitals(player: &Player) -> PlayerVitalsValue {
         thirst: map_stat(vitals.thirst.as_ref()),
         body_temperature: vitals
             .body_temperature
+            .as_ref()
             .map_or(0.0, |temperature| f64::from(temperature.current)),
         heart_rate: f64::from(vitals.heart_rate),
         gravity: f64::from(vitals.gravity),
@@ -115,6 +126,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
+    use crate::grpc::telemetry::PlayerStatus;
     use crate::test_support::with_float_numbers;
 
     const GRPC_FRAME_CASES: &str =
@@ -173,9 +185,24 @@ mod tests {
         }
     }
 
-    /// An empty frame, for example from a build that moved the player
+    /// The defaults of an absent part would give a health of 0, which the
+    /// lineup shows as critical
     #[test]
-    fn gives_no_values_without_the_part_of_the_player() {
+    fn gives_no_value_for_an_absent_part_of_the_player() {
         assert_eq!(map_frame(&TelemetryFrame::default()), Vec::new());
+
+        let frame = TelemetryFrame {
+            vehicle: None,
+            player: Some(Player {
+                vitals: None,
+                status: Some(PlayerStatus::default()),
+                surroundings: None,
+            }),
+        };
+        let capability_ids: Vec<&str> = map_frame(&frame)
+            .iter()
+            .map(|value| value.capability_id().as_str())
+            .collect();
+        assert_eq!(capability_ids, ["ship_status", "wallet_balance"]);
     }
 }
