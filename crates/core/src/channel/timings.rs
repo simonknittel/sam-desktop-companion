@@ -85,23 +85,33 @@ impl ChannelTimings {
         }
     }
 
-    /// Exponential backoff with "equal jitter", as `getReconnectDelayMilliseconds`
-    /// of the browser runtime: the upper limit doubles with each failed attempt
-    /// in sequence, and the delay is a random value from the half of the upper
-    /// limit to the upper limit. Thus the runtimes do not all connect at the
-    /// same time after a restart of the relay service.
-    ///
-    /// `failed_attempt_count` starts at 1.
+    /// `failed_attempt_count` starts at 1. See [`reconnect_delay`].
     pub(crate) fn reconnect_delay(&self, failed_attempt_count: u32) -> Duration {
-        let doublings = failed_attempt_count.saturating_sub(1).min(u32::BITS - 1);
-        let upper_limit = self
-            .first_reconnect_delay
-            .saturating_mul(2_u32.saturating_pow(doublings))
-            .min(self.maximum_reconnect_delay);
-
-        let half_milliseconds = u64::try_from(upper_limit.as_millis() / 2).unwrap_or(u64::MAX);
-        Duration::from_millis(
-            half_milliseconds.saturating_add(fastrand::u64(0..=half_milliseconds)),
+        reconnect_delay(
+            self.first_reconnect_delay,
+            self.maximum_reconnect_delay,
+            failed_attempt_count,
         )
     }
+}
+
+/// Exponential backoff with "equal jitter", as `getReconnectDelayMilliseconds`
+/// of the browser runtime: the upper limit doubles with each failed attempt
+/// in sequence, and the delay is a random value from the half of the upper
+/// limit to the upper limit. Thus the runtimes do not all connect at the
+/// same time after a restart of the relay service.
+///
+/// `failed_attempt_count` starts at 1.
+pub(crate) fn reconnect_delay(
+    first_delay: Duration,
+    maximum_delay: Duration,
+    failed_attempt_count: u32,
+) -> Duration {
+    let doublings = failed_attempt_count.saturating_sub(1).min(u32::BITS - 1);
+    let upper_limit = first_delay
+        .saturating_mul(2_u32.saturating_pow(doublings))
+        .min(maximum_delay);
+
+    let half_milliseconds = u64::try_from(upper_limit.as_millis() / 2).unwrap_or(u64::MAX);
+    Duration::from_millis(half_milliseconds.saturating_add(fastrand::u64(0..=half_milliseconds)))
 }

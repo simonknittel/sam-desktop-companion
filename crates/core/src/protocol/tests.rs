@@ -19,6 +19,7 @@ use super::{
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
+use crate::test_support::with_float_numbers;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
@@ -41,24 +42,6 @@ struct Case {
     direction: String,
     valid: bool,
     message: Value,
-}
-
-/// JavaScript has one type of number: `100` and `100.0` are the same value
-fn with_float_numbers(value: Value) -> Value {
-    match value {
-        Value::Number(number) => number
-            .as_f64()
-            .and_then(serde_json::Number::from_f64)
-            .map_or(Value::Null, Value::Number),
-        Value::Array(items) => Value::Array(items.into_iter().map(with_float_numbers).collect()),
-        Value::Object(object) => Value::Object(
-            object
-                .into_iter()
-                .map(|(key, value)| (key, with_float_numbers(value)))
-                .collect(),
-        ),
-        other => other,
-    }
 }
 
 #[test]
