@@ -307,3 +307,41 @@ impl OutOfRangeCounts {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::sync::watch;
+
+    use super::GrpcConnector;
+    use crate::grpc::{GAME_GRPC_ADDRESS, GrpcConnectorState, GrpcTimings};
+
+    /// A smoke test against the running game, also from WSL2. It tells no
+    /// value of the game.
+    #[tokio::test]
+    #[ignore = "needs the running game with its gRPC interface"]
+    async fn reads_the_values_of_the_running_game() {
+        let (sender, mut state) = watch::channel(GrpcConnectorState::default());
+        let _connector = GrpcConnector::spawn(GAME_GRPC_ADDRESS, GrpcTimings::new(), sender);
+
+        let state = tokio::time::timeout(
+            Duration::from_secs(10),
+            state.wait_for(|state| state.observation.is_some()),
+        )
+        .await
+        .expect("a frame within 10 seconds")
+        .expect("the connector runs")
+        .clone();
+        let observation = state.observation.expect("an observation");
+        let capability_ids: Vec<&str> = observation
+            .values
+            .iter()
+            .map(|value| value.capability_id().as_str())
+            .collect();
+        assert_eq!(
+            capability_ids,
+            ["player_vitals", "ship_status", "wallet_balance"]
+        );
+    }
+}

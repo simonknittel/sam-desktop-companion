@@ -86,6 +86,7 @@ The sub-tab "Spieldaten (gRPC)" of the tab "Connectors" shows the connector. It 
 - The runtime announces the connector only while it is connected to the game. The channel uploads a changed value at most once in the minimum interval of the catalog, and the newest value at least once in the maximum interval, also without a change. It does not send a value again that the relay service refused or did not answer.
 - The connector does not detect the game: each value has the environment `LIVE` and no build number. Turn the capabilities off before playing a different environment, for example the PTU.
 - A value outside the range of its schema does not go up. The diagnostics log gets the capability, the name of the field and the count, never the value.
+- `cargo test --package companion-core reads_the_values_of_the_running_game -- --ignored` reads the running game, also from WSL2, and tells no value of the game.
 
 ## Assets
 
