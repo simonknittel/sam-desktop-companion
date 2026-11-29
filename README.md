@@ -99,7 +99,7 @@ The Windows program contains the icon of SAM as the icon resource 1 (`crates/app
 
 Run the commands in the root of the repository.
 
-- `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg.
+- `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg. With the mirrored network mode, the gRPC connector reaches the game on Windows at `127.0.0.1:2942`. WSLg has no desktop portal and no credential store: the folder dialog does not open, and the program keeps the sign-in only in memory. For a test, quit the program and set `installation_folder` in `settings.json` of the settings folder (for example `/mnt/f/…/StarCitizen`) instead of the dialog.
 - `scripts/run-on-windows.sh [--release]`: copies the working tree to a folder on the Windows drive, builds the Windows program there and starts it. Set `SAM_BASE_URL` to connect to a different SAM, for example `SAM_BASE_URL=http://localhost:3000` for the local stack.
 - `scripts/build-release.ps1` (on Windows): the reproducible release build of the Windows program. See [Reproducible builds](./docs/reproducible-builds.md).
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`: the checks before a commit.
