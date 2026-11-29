@@ -116,10 +116,11 @@ enum ConnectorTab {
 impl ConnectorTab {
     const ALL: [Self; 2] = [Self::GameLogs, Self::Grpc];
 
+    /// The labels of the connectors of the sharing popover
     fn label(self) -> &'static str {
         match self {
             Self::GameLogs => "Game Logs",
-            Self::Grpc => "gRPC",
+            Self::Grpc => "Spieldaten (gRPC)",
         }
     }
 }
@@ -129,6 +130,8 @@ enum Part {
     Guide,
     Types,
     OlderEntries,
+    GrpcGuide,
+    GrpcCapabilities,
 }
 
 pub struct MainWindow {

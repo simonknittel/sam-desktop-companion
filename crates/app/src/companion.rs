@@ -7,11 +7,12 @@ use std::time::Duration;
 use chrono::Utc;
 
 use companion_core::channel::{ChannelStatus, ConnectionTokenError};
+use companion_core::grpc::GAME_GRPC_ADDRESS;
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
-use companion_core::protocol::RuntimeVersion;
+use companion_core::protocol::{RuntimeVersion, StateCapabilityId};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
 };
@@ -348,6 +349,7 @@ impl Companion {
                 runtime_id,
                 runtime_version,
                 installation_folder,
+                grpc_address: GAME_GRPC_ADDRESS,
                 timings: None,
             };
             // The load of the patterns and the check of the installation
@@ -541,6 +543,13 @@ impl Companion {
 
     pub fn set_log_entry_types(&self, entry_types: Vec<String>, is_on: bool) {
         self.send(RuntimeCommand::SetLogEntryTypes { entry_types, is_on });
+    }
+
+    pub fn set_state_capability(&self, capability_id: StateCapabilityId, is_on: bool) {
+        self.send(RuntimeCommand::SetStateCapability {
+            capability_id,
+            is_on,
+        });
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {

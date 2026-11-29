@@ -5,7 +5,8 @@
 use std::path::PathBuf;
 
 use companion_core::runtime::{
-    InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot, RuntimeStatus,
+    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
+    RuntimeStatus,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -19,7 +20,10 @@ use super::components::{
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
-use crate::texts::{NoteTone, folder_text, log_entry_type_count_text};
+use crate::texts::{
+    NoteTone, folder_text, grpc_connection_note, grpc_connection_text, log_entry_type_count_text,
+    state_capability_count_text,
+};
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
     v_flex()
@@ -47,11 +51,24 @@ fn guide_topics() -> Vec<AnyElement> {
     ]
 }
 
+fn grpc_guide_topics() -> Vec<AnyElement> {
+    vec![
+        guide_topic(
+            "Schnittstelle",
+            "Star Citizen öffnet die gRPC-Schnittstelle nur mit diesen drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg: grpc.client.server.enabled=true, grpc.client.server.port=2942 und server.game.telemetry.enabled=true. Starte das Spiel danach neu.",
+        ),
+        guide_topic(
+            "Upload",
+            "Hochgeladen werden nur die Daten, die du unter „Daten auswählen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Kennungen, die das Spiel an die Namen deines Schiffs und deines Sitzes hängt, bleiben auf deinem Computer.",
+        ),
+    ]
+}
+
 impl MainWindow {
     pub(super) fn render_connectors_tab(&self, cx: &Context<Self>) -> AnyElement {
         let content = match self.connector_tab {
             ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
-            ConnectorTab::Grpc => self.render_grpc_tab(),
+            ConnectorTab::Grpc => self.render_grpc_tab(cx),
         };
         v_flex()
             .gap_4()
@@ -82,9 +99,93 @@ impl MainWindow {
         v_flex().gap_3().children(content).into_any_element()
     }
 
-    fn render_grpc_tab(&self) -> AnyElement {
-        secondary_text(
-            "Dieser Connector liest später Live-Daten über die gRPC-Schnittstelle des Spiels. Er kommt bald.",
+    fn render_grpc_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let Some(snapshot) = self.companion.read(cx).snapshot() else {
+            return secondary_text("Wird vorbereitet …").into_any_element();
+        };
+        let grpc = &snapshot.grpc;
+
+        let toggle_guide = self.toggle_listener(Part::GrpcGuide, cx);
+        let mut content = vec![
+            secondary_text(
+                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt daraus die ausgewählten Daten hoch.",
+            )
+            .into_any_element(),
+            collapsible(
+                "grpc-guide",
+                "Anleitung",
+                None,
+                self.is_open(Part::GrpcGuide),
+                toggle_guide,
+                grpc_guide_topics,
+                cx,
+            )
+            .into_any_element(),
+            definition_row("Verbindung", grpc_connection_text(grpc.connection), cx)
+                .into_any_element(),
+        ];
+        if let Some((tone, text)) = grpc_connection_note(grpc.connection) {
+            content.push(note(tone, text, cx).into_any_element());
+        }
+        content.push(
+            note(
+                NoteTone::Warning,
+                "Schalte alle Daten aus, bevor du auf dem PTU spielst. Der SAM Desktop Companion erkennt das Environment noch nicht und markiert alle Werte als LIVE.",
+                cx,
+            )
+            .into_any_element(),
+        );
+        content.push(self.render_grpc_capabilities_part(grpc, cx));
+        v_flex().gap_3().children(content).into_any_element()
+    }
+
+    fn render_grpc_capabilities_part(
+        &self,
+        grpc: &GrpcConnectorSnapshot,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let summary = format!(
+            "{} ausgewählt",
+            state_capability_count_text(&grpc.capabilities)
+        );
+        let toggle = self.toggle_listener(Part::GrpcCapabilities, cx);
+        let is_open = self.is_open(Part::GrpcCapabilities);
+        let content = if is_open {
+            let mut content = vec![
+                secondary_text("Wähle, welche Daten du hochladen möchtest.").into_any_element(),
+            ];
+            content.extend(grpc.capabilities.iter().map(|rule| {
+                let entity = self.companion.clone();
+                let capability_id = rule.capability_id;
+                switch_row(
+                    ElementId::from(SharedString::from(format!(
+                        "capability-{}",
+                        capability_id.as_str()
+                    ))),
+                    rule.title.clone().into(),
+                    rule.is_on,
+                    false,
+                    cx,
+                )
+                .on_change(move |is_on, _, _, cx| {
+                    entity.update(cx, |companion, _| {
+                        companion.set_state_capability(capability_id, is_on);
+                    });
+                })
+                .into_any_element()
+            }));
+            content
+        } else {
+            Vec::new()
+        };
+        collapsible(
+            "grpc-capabilities",
+            "Daten auswählen",
+            Some(summary.into()),
+            is_open,
+            toggle,
+            || content,
+            cx,
         )
         .into_any_element()
     }
