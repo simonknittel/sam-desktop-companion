@@ -56,6 +56,9 @@ pub(super) struct Vehicle {
 /// Field 3.2
 #[derive(Clone, PartialEq, prost::Message)]
 pub(super) struct VehicleDetails {
+    /// With the entity id of the game, for example `AEGS_Tiburon_942389233209`
+    #[prost(string, tag = "1")]
+    pub(super) name: String,
     /// For example `AEGS_Tiburon`
     #[prost(string, tag = "2")]
     pub(super) class_name: String,
