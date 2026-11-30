@@ -20,7 +20,7 @@ mod values;
 
 pub use definitions::{
     CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits, RelayLimits,
-    SharedDefinitions,
+    SharedDefinitions, StateLimits,
 };
 pub use enums::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,

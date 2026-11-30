@@ -10,6 +10,12 @@
 //! it refused with a temporary error, or did not answer before the end of
 //! the connection, goes up again as soon as the minimum interval permits,
 //! when no newer value of its capability replaced it.
+//!
+//! A value whose observation is older than the stale time of its capability
+//! never goes up: the relay service would move its time to the stale limit,
+//! the history would get a wrong time, and a consumer would show the old
+//! value as current, because it uses the time of the arrival. The next newer
+//! value of the connector replaces it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -39,6 +45,7 @@ struct UnansweredValue {
 struct Slot {
     minimum_interval: Duration,
     maximum_interval: Duration,
+    stale_after: Duration,
     waiting: Option<WaitingValue>,
     unanswered: Option<UnansweredValue>,
     /// None before the first upload, after `forget_sent_values()`, and after
@@ -80,19 +87,23 @@ impl StateSchedule {
         Self {
             slots: StateCapabilityId::ALL
                 .iter()
-                .map(|&capability_id| Slot {
-                    minimum_interval: Duration::from_millis(
-                        definitions
-                            .capability(capability_id.capability_id())
-                            .minimum_upload_interval_milliseconds,
-                    ),
-                    maximum_interval: Duration::from_millis(
-                        definitions.maximum_state_upload_interval_milliseconds(capability_id),
-                    ),
-                    waiting: None,
-                    unanswered: None,
-                    last_sent_value: None,
-                    last_sent_at: None,
+                .map(|&capability_id| {
+                    let limits = definitions.state_limits(capability_id);
+                    Slot {
+                        minimum_interval: Duration::from_millis(
+                            definitions
+                                .capability(capability_id.capability_id())
+                                .minimum_upload_interval_milliseconds,
+                        ),
+                        maximum_interval: Duration::from_millis(
+                            limits.maximum_upload_interval_milliseconds,
+                        ),
+                        stale_after: Duration::from_millis(limits.stale_after_milliseconds),
+                        waiting: None,
+                        unanswered: None,
+                        last_sent_value: None,
+                        last_sent_at: None,
+                    }
                 })
                 .collect(),
         }
@@ -168,15 +179,32 @@ impl StateSchedule {
             .min()
     }
 
+    /// Removes the waiting values whose observation is older than the stale
+    /// time of their capability
+    fn remove_stale(&mut self, now: Instant) {
+        for (slot, &capability_id) in self.slots.iter_mut().zip(StateCapabilityId::ALL) {
+            if slot.waiting.as_ref().is_some_and(|waiting| {
+                now.saturating_duration_since(waiting.observed_at) > slot.stale_after
+            }) {
+                slot.waiting = None;
+                tracing::info!(
+                    capability_id = capability_id.as_str(),
+                    "the channel drops a state value that is older than its stale time"
+                );
+            }
+        }
+    }
+
     /// Takes the due values that `can_send` accepts, one message for each
     /// connector, and counts them as sent. Give each content to the relay
     /// service with its message id, and each answer to `settle()` or
-    /// `send_again()`.
+    /// `send_again()`. A value older than its stale time does not go up.
     pub(crate) fn take_due(
         &mut self,
         now: Instant,
         can_send: impl Fn(ConnectorId, u32, StateCapabilityId) -> bool,
     ) -> Vec<(MessageId, StateValuesContent)> {
+        self.remove_stale(now);
         let mut contents: BTreeMap<(ConnectorId, u32), (MessageId, Vec<ObservedStateValue>)> =
             BTreeMap::new();
         for (slot, &capability_id) in self.slots.iter_mut().zip(StateCapabilityId::ALL) {
@@ -398,6 +426,41 @@ mod tests {
         take_balance(&mut schedule, at(8_000), 70);
         schedule.send_unanswered_again();
         assert_eq!(sent_balances(&mut schedule, at(10_000)), [70]);
+    }
+
+    #[test]
+    fn drops_a_value_that_is_older_than_the_stale_time() {
+        let definitions = SharedDefinitions::load().unwrap();
+        let stale_after = definitions
+            .state_limits(StateCapabilityId::WalletBalance)
+            .stale_after_milliseconds;
+        let mut schedule = StateSchedule::new(&definitions);
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+
+        // The value without a change waits for the maximum interval, and the
+        // send comes late, for example after a reconnect
+        schedule.observe(wallet_balance(100), start);
+        assert_eq!(sent_balances(&mut schedule, start), [100]);
+        schedule.observe(wallet_balance(100), at(1_000));
+        assert_eq!(
+            sent_balances(&mut schedule, at(1_000 + stale_after + 1)),
+            Vec::<i64>::new()
+        );
+        assert_eq!(schedule.next_due_at(any_capability), None);
+
+        // A value without an answer, and a long reconnect
+        schedule.observe(wallet_balance(90), at(40_000));
+        take_balance(&mut schedule, at(40_000), 90);
+        schedule.send_unanswered_again();
+        assert_eq!(
+            sent_balances(&mut schedule, at(40_000 + stale_after + 1)),
+            Vec::<i64>::new()
+        );
+
+        // A newer value of the game goes up normally
+        schedule.observe(wallet_balance(90), at(80_000));
+        assert_eq!(sent_balances(&mut schedule, at(80_000)), [90]);
     }
 
     #[test]

@@ -68,9 +68,7 @@ struct CapabilityEntry {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CapabilityKindEntry {
     Feed(FeedLimits),
-    State {
-        maximum_upload_interval_milliseconds: u64,
-    },
+    State(StateLimits),
     #[serde(other)]
     Other,
 }
@@ -100,6 +98,18 @@ pub struct FeedLimits {
     pub maximum_entries_per_batch: usize,
     /// In UTF-16 code units
     pub maximum_raw_line_length: usize,
+}
+
+/// The limits of the kind "state"
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct StateLimits {
+    /// A runtime sends the value of the state again after this interval, also
+    /// without a change. Thus a consumer can tell a value without a change
+    /// from a stale value.
+    pub maximum_upload_interval_milliseconds: u64,
+    /// A consumer shows a value as stale after this age. The relay service
+    /// moves an older time of an observation to this limit.
+    pub stale_after_milliseconds: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,8 +150,7 @@ pub struct SharedDefinitions {
     reconnect_after_close_without_reason: bool,
     capabilities: [CapabilityDefinition; CapabilityId::COUNT],
     log_entries_limits: FeedLimits,
-    /// `maximum_upload_interval_milliseconds` of each state capability
-    maximum_state_upload_intervals: [u64; StateCapabilityId::COUNT],
+    state_limits: [StateLimits; StateCapabilityId::COUNT],
     connectors: [ConnectorDefinition; ConnectorId::COUNT],
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
@@ -238,19 +247,16 @@ impl SharedDefinitions {
                 name: "feed capability",
                 value: CapabilityId::LogEntries.as_str(),
             })?;
-        let maximum_state_upload_intervals =
-            collect_by_variant::<StateCapabilityId, _, { StateCapabilityId::COUNT }>(
-                catalog
-                    .capabilities
-                    .iter()
-                    .filter_map(|entry| match entry.kind {
-                        CapabilityKindEntry::State {
-                            maximum_upload_interval_milliseconds,
-                        } => Some((entry.id.clone(), maximum_upload_interval_milliseconds)),
-                        CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
-                    }),
-                "state capability",
-            )?;
+        let state_limits = collect_by_variant::<StateCapabilityId, _, { StateCapabilityId::COUNT }>(
+            catalog
+                .capabilities
+                .iter()
+                .filter_map(|entry| match &entry.kind {
+                    CapabilityKindEntry::State(limits) => Some((entry.id.clone(), limits.clone())),
+                    CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
+                }),
+            "state capability",
+        )?;
         let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::COUNT }>(
             catalog.connectors.into_iter().filter_map(|entry| {
                 let id = ConnectorId::from_protocol_value(&entry.id)?;
@@ -276,7 +282,7 @@ impl SharedDefinitions {
             reconnect_after_close_without_reason: protocol.reconnect_after_close_without_reason,
             capabilities,
             log_entries_limits,
-            maximum_state_upload_intervals,
+            state_limits,
             connectors,
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
@@ -316,11 +322,8 @@ impl SharedDefinitions {
         &self.log_entries_limits
     }
 
-    /// A runtime sends the value of the state again after this interval, also
-    /// without a change. Thus a consumer can tell a value without a change
-    /// from a stale value.
-    pub fn maximum_state_upload_interval_milliseconds(&self, id: StateCapabilityId) -> u64 {
-        self.maximum_state_upload_intervals[id.index()]
+    pub fn state_limits(&self, id: StateCapabilityId) -> &StateLimits {
+        &self.state_limits[id.index()]
     }
 
     pub fn connector(&self, id: ConnectorId) -> &ConnectorDefinition {
