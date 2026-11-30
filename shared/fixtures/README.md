@@ -11,13 +11,19 @@ Tests that use this data:
 
 ## `grpc-frames/`
 
-`cases.json` contains `cases`: frames of `TelemetryStream` of the gRPC interface of the game client, recorded on LIVE 4.10.3 (build 13220821) on 2026-11-29 (see [The gRPC interface of the game client](../docs/remote-control-program/grpc-interface.md)). Each case has:
+`cases.json` contains frames of `TelemetryStream` of the gRPC interface of the game client, recorded on LIVE 4.10.3 (build 13220821) on 2026-11-29 (see [The gRPC interface of the game client](../docs/remote-control-program/grpc-interface.md)):
+
+- `connector_version`: the version of the gRPC connector that maps the frames to the expected values.
+- `capability_versions`: the version of each capability of the expected values.
+- `cases`
+
+Each case has:
 
 - `description`: the situation in the game.
 - `frame`: one protobuf message of the stream in Base64, without the 5 bytes of the gRPC framing.
-- `expected`: the values of `player_vitals`, `ship_status` and `wallet_balance` (version 1 of each) that the gRPC connector maps from the frame. A number is the exact value of the 32-bit float of the frame as a 64-bit float.
+- `expected`: the values of `player_vitals`, `ship_status` and `wallet_balance` that the gRPC connector maps from the frame. A number is the exact value of the 32-bit float of the frame as a 64-bit float. A name is the text of the frame without a change, also with the entity id of the game (for example `AEGS_Tiburon_SeatDashboard_Pilot_942389233278`).
 
-The TypeScript side has no gRPC connector. Its test only checks that the expected values agree with the schemas of the states.
+The TypeScript side has no gRPC connector. Its test only checks that the versions are the current versions of the catalog, and that the expected values agree with the schemas of the states.
 
 ## `ip-address-marker/`
 
