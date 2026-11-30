@@ -6,16 +6,26 @@
 //! stale value. A value that did not go up is replaced by the next newer
 //! value.
 //!
-//! A value that the relay service accepted is never sent again. A value that
-//! it refused with a temporary error, or did not answer before the end of
-//! the connection, goes up again as soon as the minimum interval permits,
-//! when no newer value of its capability replaced it.
+//! A value whose `ack` the channel got (accepted, or refused for good) never
+//! goes up again. A value that the relay service refused with a temporary
+//! error, or did not answer before the end of the connection, goes up again
+//! as soon as the minimum interval permits, when no newer value of its
+//! capability replaced it. The relay service ignores a value whose
+//! observation is not newer than the observation that it stored, thus a
+//! value that it stored without an `ack` changes nothing.
 //!
-//! A value whose observation is older than the stale time of its capability
-//! never goes up: the relay service would move its time to the stale limit,
-//! the history would get a wrong time, and a consumer would show the old
-//! value as current, because it uses the time of the arrival. The next newer
-//! value of the connector replaces it.
+//! A consumer shows a value as current from the time of its arrival at the
+//! relay service. Thus a value with an old observation does not go up:
+//!
+//! - A value without a change goes up only when its observation is younger
+//!   than the minimum interval. While the game sends frames, each frame
+//!   gives a new observation. A value that the frames do not contain any
+//!   more thus becomes stale at the consumers.
+//! - No value goes up when its observation is older than the stale time of
+//!   its capability: the relay service would also move its time to the stale
+//!   limit, and the history would get a wrong time.
+//!
+//! The next newer value of the connector replaces such a value.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -62,14 +72,17 @@ impl Slot {
         self.waiting.get_or_insert(unanswered.value);
     }
 
+    fn is_changed(&self, waiting: &WaitingValue) -> bool {
+        self.last_sent_value.as_ref() != Some(&waiting.value.value)
+    }
+
     /// None without a waiting value
     fn due_at(&self) -> Option<Instant> {
         let waiting = self.waiting.as_ref()?;
         let Some(last_sent_at) = self.last_sent_at else {
             return Some(waiting.observed_at);
         };
-        let is_changed = self.last_sent_value.as_ref() != Some(&waiting.value.value);
-        let interval = if is_changed {
+        let interval = if self.is_changed(waiting) {
             self.minimum_interval
         } else {
             self.maximum_interval
@@ -179,18 +192,24 @@ impl StateSchedule {
             .min()
     }
 
-    /// Removes the waiting values whose observation is older than the stale
-    /// time of their capability
-    fn remove_stale(&mut self, now: Instant) {
+    /// Removes the waiting values whose observation is too old (see the
+    /// module documentation)
+    fn remove_old_values(&mut self, now: Instant) {
         for (slot, &capability_id) in self.slots.iter_mut().zip(StateCapabilityId::ALL) {
-            if slot.waiting.as_ref().is_some_and(|waiting| {
-                now.saturating_duration_since(waiting.observed_at) > slot.stale_after
-            }) {
-                slot.waiting = None;
+            let Some(waiting) = &slot.waiting else {
+                continue;
+            };
+            let age = now.saturating_duration_since(waiting.observed_at);
+            let is_stale = age > slot.stale_after;
+            let is_old_without_change = !slot.is_changed(waiting) && age >= slot.minimum_interval;
+            if is_stale {
                 tracing::info!(
                     capability_id = capability_id.as_str(),
                     "the channel drops a state value that is older than its stale time"
                 );
+            }
+            if is_stale || is_old_without_change {
+                slot.waiting = None;
             }
         }
     }
@@ -198,13 +217,13 @@ impl StateSchedule {
     /// Takes the due values that `can_send` accepts, one message for each
     /// connector, and counts them as sent. Give each content to the relay
     /// service with its message id, and each answer to `settle()` or
-    /// `send_again()`. A value older than its stale time does not go up.
+    /// `send_again()`. A value with an old observation does not go up.
     pub(crate) fn take_due(
         &mut self,
         now: Instant,
         can_send: impl Fn(ConnectorId, u32, StateCapabilityId) -> bool,
     ) -> Vec<(MessageId, StateValuesContent)> {
-        self.remove_stale(now);
+        self.remove_old_values(now);
         let mut contents: BTreeMap<(ConnectorId, u32), (MessageId, Vec<ObservedStateValue>)> =
             BTreeMap::new();
         for (slot, &capability_id) in self.slots.iter_mut().zip(StateCapabilityId::ALL) {
@@ -254,31 +273,32 @@ impl StateSchedule {
 
     /// The relay service accepted the message, or refused it for good
     pub(crate) fn settle(&mut self, message_id: &MessageId) {
-        for slot in &mut self.slots {
-            slot.unanswered
-                .take_if(|unanswered| unanswered.message_id == *message_id);
-        }
+        self.end_wait(Some(message_id), false);
     }
 
     /// The relay service refused the message with a temporary error. A value
     /// whose capability went up again after the message does not go up
     /// again: the answer of the newer message counts.
     pub(crate) fn send_again(&mut self, message_id: &MessageId) {
-        for slot in &mut self.slots {
-            if let Some(unanswered) = slot
-                .unanswered
-                .take_if(|unanswered| unanswered.message_id == *message_id)
-            {
-                slot.send_again(unanswered);
-            }
-        }
+        self.end_wait(Some(message_id), true);
     }
 
     /// At the end of a connection: the relay service did not answer the
     /// messages
     pub(crate) fn send_unanswered_again(&mut self) {
+        self.end_wait(None, true);
+    }
+
+    /// Ends the wait for the answer of the message, or of all messages for
+    /// None
+    fn end_wait(&mut self, message_id: Option<&MessageId>, sends_again: bool) {
         for slot in &mut self.slots {
-            if let Some(unanswered) = slot.unanswered.take() {
+            let unanswered = slot.unanswered.take_if(|unanswered| {
+                message_id.is_none_or(|message_id| unanswered.message_id == *message_id)
+            });
+            if let Some(unanswered) = unanswered
+                && sends_again
+            {
                 slot.send_again(unanswered);
             }
         }
@@ -438,11 +458,10 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds| start + Duration::from_millis(milliseconds);
 
-        // The value without a change waits for the maximum interval, and the
-        // send comes late, for example after a reconnect
+        // A changed value waits, for example for the `ack` of an `announce`
         schedule.observe(wallet_balance(100), start);
         assert_eq!(sent_balances(&mut schedule, start), [100]);
-        schedule.observe(wallet_balance(100), at(1_000));
+        schedule.observe(wallet_balance(90), at(1_000));
         assert_eq!(
             sent_balances(&mut schedule, at(1_000 + stale_after + 1)),
             Vec::<i64>::new()
@@ -461,6 +480,31 @@ mod tests {
         // A newer value of the game goes up normally
         schedule.observe(wallet_balance(90), at(80_000));
         assert_eq!(sent_balances(&mut schedule, at(80_000)), [90]);
+    }
+
+    /// The game sends frames, but the frames do not contain the capability
+    /// any more after 100 milliseconds
+    #[test]
+    fn sends_a_value_without_a_change_only_with_a_recent_observation() {
+        let definitions = SharedDefinitions::load().unwrap();
+        let mut schedule = StateSchedule::new(&definitions);
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+
+        schedule.observe(wallet_balance(100), start);
+        assert_eq!(sent_balances(&mut schedule, start), [100]);
+        schedule.observe(wallet_balance(100), at(100));
+        assert_eq!(schedule.next_due_at(any_capability), Some(at(15_000)));
+        assert_eq!(sent_balances(&mut schedule, at(15_000)), Vec::<i64>::new());
+        assert_eq!(schedule.next_due_at(any_capability), None);
+
+        // The frames contain the capability again. Each frame gives a new
+        // observation, thus the value without a change goes up at the
+        // maximum interval.
+        schedule.observe(wallet_balance(100), at(30_000));
+        assert_eq!(sent_balances(&mut schedule, at(30_000)), [100]);
+        schedule.observe(wallet_balance(100), at(44_950));
+        assert_eq!(sent_balances(&mut schedule, at(45_000)), [100]);
     }
 
     #[test]

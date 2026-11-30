@@ -39,7 +39,8 @@ use super::{
 /// The `state_values` without an `ack` that the client remembers, to tell
 /// their answers from the answers of the batches. An older message without
 /// an answer drops out: the client ignores its answer, and the end of the
-/// connection sends its values again.
+/// connection can send its values again. The relay service ignores a value
+/// whose observation it already stored.
 const MAXIMUM_STATE_MESSAGES_WITHOUT_ACK: usize = 16;
 
 type TokenRequestFuture =
@@ -1294,8 +1295,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // thus a resend is safe. The local access layer applies again before
         // it.
         self.queue.return_sent();
-        // The relay service ignores a value that is older than the current
-        // state of the runtime, thus a resend of the states is also safe
+        // The relay service ignores a value whose observation is not newer
+        // than the observation that it stored, thus the resend of a value
+        // that it stored without an `ack` changes nothing
         self.states.send_unanswered_again();
         for request in &mut self.key_requests {
             request.pending_message_id = None;
