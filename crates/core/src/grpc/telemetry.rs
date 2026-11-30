@@ -56,7 +56,8 @@ pub(super) struct Vehicle {
 /// Field 3.2
 #[derive(Clone, PartialEq, prost::Message)]
 pub(super) struct VehicleDetails {
-    /// With the entity id of the game, for example `AEGS_Tiburon_942389233209`
+    /// The class name and the entity id of the vehicle, for example
+    /// `AEGS_Tiburon_942389233209`
     #[prost(string, tag = "1")]
     pub(super) name: String,
     /// For example `AEGS_Tiburon`
@@ -213,7 +214,7 @@ pub(super) struct PlayerStatus {
     /// 1 in the pilot seat of a powered ship
     #[prost(int32, tag = "2")]
     pub(super) crew_role: i32,
-    /// With the entity id of the game, for example
+    /// The name and the entity id of the seat, for example
     /// `AEGS_Tiburon_SeatDashboard_Pilot_942389233278`
     #[prost(string, tag = "3")]
     pub(super) seat_name: String,

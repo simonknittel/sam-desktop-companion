@@ -59,7 +59,7 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
         ),
         guide_topic(
             "Upload",
-            "Hochgeladen werden nur die Daten, die du unter „Daten auswählen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Kennungen, die das Spiel an die Namen deines Schiffs und deines Sitzes hängt, bleiben auf deinem Computer.",
+            "Hochgeladen werden nur die Daten, die du unter „Daten auswählen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Namen deines Schiffs und deines Sitzes werden so hochgeladen, wie das Spiel sie liefert, also mit den Kennungen, die das Spiel an sie hängt.",
         ),
     ]
 }

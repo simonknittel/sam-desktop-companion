@@ -1,8 +1,7 @@
 //! The values of `player_vitals`, `ship_status` and `wallet_balance` from one
 //! frame, in the versions of the catalog (see the field map in
 //! `docs/remote-control-program/grpc-interface.md` of SAM). Each number is
-//! the exact value of the 32-bit float of the frame. Each name is the text of
-//! the frame without a change, also with the entity id of the game.
+//! the exact value of the 32-bit float of the frame.
 
 use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle, Vitals, Weapons};
 use crate::protocol::{

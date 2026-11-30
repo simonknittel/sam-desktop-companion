@@ -80,7 +80,7 @@ pub struct PlayerVitalsValue {
     pub locomotion: i32,
     /// A raw value of the game: 1 in the pilot seat of a powered ship
     pub crew_role: i32,
-    /// With the entity id of the game, for example
+    /// As the game gives it, for example
     /// `AEGS_Tiburon_SeatDashboard_Pilot_942389233278`. None without a seat.
     pub seat_name: Option<String>,
     /// In °C
@@ -169,7 +169,7 @@ pub(crate) const PLAYER_VITALS_NUMBERS: &[NumberField<PlayerVitalsValue>] = &[
 /// The powered vehicle in which the player sits
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VehicleStatus {
-    /// With the entity id of the game, for example `AEGS_Tiburon_942389233209`
+    /// As the game gives it, for example `AEGS_Tiburon_942389233209`
     pub name: String,
     /// For example `AEGS_Tiburon`
     pub class_name: String,
