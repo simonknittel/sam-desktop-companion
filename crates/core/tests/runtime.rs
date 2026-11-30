@@ -656,6 +656,15 @@ impl TestComputer {
     }
 
     fn spawn_runtime_with_game(&self, relay: &FakeRelay, grpc_address: SocketAddr) -> TestRuntime {
+        self.spawn_runtime_with_folder(relay, grpc_address, Some(self.installation_folder()))
+    }
+
+    fn spawn_runtime_with_folder(
+        &self,
+        relay: &FakeRelay,
+        grpc_address: SocketAddr,
+        installation_folder: Option<PathBuf>,
+    ) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
         timings.channel.key_page_timeout = Duration::from_secs(5);
@@ -671,7 +680,7 @@ impl TestComputer {
                 citizen_id: CITIZEN_ID.to_owned(),
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
-                installation_folder: Some(self.installation_folder()),
+                installation_folder,
                 grpc_address,
                 timings: Some(timings),
             },
@@ -1261,6 +1270,66 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         })
         .await;
     assert_eq!(game.stream_count(), 1);
+    runtime.handle.quit().await;
+}
+
+/// The gRPC connector needs only the port of the game. Without the Star
+/// Citizen folder, the runtime connects to SAM and uploads the values of the
+/// game, and only the log file connector waits for the folder.
+#[tokio::test]
+async fn the_grpc_connector_runs_without_the_installation_folder() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let mut runtime = computer.spawn_runtime_with_folder(&relay, game.address, None);
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: true,
+    });
+    let snapshot = runtime
+        .wait_for(|snapshot| {
+            snapshot.grpc.connection == GrpcConnection::Connected
+                && snapshot.channel.status == ChannelStatus::Connected
+        })
+        .await;
+    assert_eq!(snapshot.status, RuntimeStatus::Stopped);
+    assert_eq!(
+        snapshot.installation_folder,
+        InstallationFolderState::NotSelected
+    );
+    relay
+        .wait_for(|record| {
+            !record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .is_empty()
+        })
+        .await;
+    let announced_connectors = |record: &RelayRecord| -> Vec<String> {
+        record.announcements.last().expect("an announcement")["connectors"]
+            .as_array()
+            .expect("a list of the connectors")
+            .iter()
+            .map(|connector| connector["id"].as_str().expect("an id").to_owned())
+            .collect()
+    };
+    assert_eq!(announced_connectors(&relay.record()), ["grpc"]);
+
+    runtime.send(RuntimeCommand::SelectInstallationFolder(
+        computer.installation_folder(),
+    ));
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.status == RuntimeStatus::Reading
+                && snapshot.grpc.connection == GrpcConnection::Connected
+        })
+        .await;
+    relay
+        .wait_for(|record| announced_connectors(record) == ["log_file", "grpc"])
+        .await;
     runtime.handle.quit().await;
 }
 

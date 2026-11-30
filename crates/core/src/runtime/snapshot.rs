@@ -58,8 +58,9 @@ pub struct StateCapabilityRule {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
-    /// The runtime has no installation folder, or it quit. It does not read
-    /// the log files and does not connect to SAM.
+    /// The runtime does not read the log files: it has no installation
+    /// folder, or it quit. Without an installation folder, the runtime still
+    /// connects to SAM and runs the gRPC connector.
     Stopped,
     /// The runtime runs, but its first read of the log files is not complete
     /// yet. The first read takes the files that can hold lines since the
@@ -186,7 +187,7 @@ pub enum OlderEntriesState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderEntriesError {
     /// The runtime does not read the log files: it has no installation
-    /// folder
+    /// folder, or it quit
     NotRunning,
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)

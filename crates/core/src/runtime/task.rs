@@ -256,8 +256,9 @@ async fn check_folder_state_in_background(path: PathBuf) -> InstallationFolderSt
         .unwrap_or(InstallationFolderState::NotReadable { path })
 }
 
-/// The connector can read its interface only when the installation folder is
-/// readable and has an environment folder (see "Announcement" of the concept)
+/// The log file connector can read its interface only when the installation
+/// folder is readable and has an environment folder (see "Announcement" of
+/// the concept)
 fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
     matches!(
         folder_state,
@@ -541,10 +542,8 @@ struct RuntimeTask {
 
 impl RuntimeTask {
     async fn run(mut self, snapshot: watch::Sender<RuntimeSnapshot>) {
-        if self.folder_state.path().is_some() {
-            self.start().await;
-            self.publish_snapshot(&snapshot);
-        }
+        self.start().await;
+        self.publish_snapshot(&snapshot);
 
         loop {
             let event = tokio::select! {
@@ -619,7 +618,8 @@ impl RuntimeTask {
 
     fn create_snapshot(&self) -> RuntimeSnapshot {
         let layer = lock(&self.layer);
-        let status = match (self.is_running, self.has_completed_read) {
+        let is_reading = self.is_running && self.folder_state.path().is_some();
+        let status = match (is_reading, self.has_completed_read) {
             (false, _) => RuntimeStatus::Stopped,
             (true, false) => RuntimeStatus::Starting,
             (true, true) => RuntimeStatus::Reading,
@@ -702,7 +702,8 @@ impl RuntimeTask {
         self.current_channel_state().status != ChannelStatus::Ended
     }
 
-    /// Only with an installation folder
+    /// Connects to SAM and starts the gRPC connector, also without an
+    /// installation folder. The reads of the log files need the folder.
     async fn start(&mut self) {
         if self.is_running {
             return;
@@ -790,8 +791,8 @@ impl RuntimeTask {
         self.start().await;
     }
 
-    /// The connector is in the announcement only while it can read its
-    /// interface
+    /// The log file connector is in the announcement only while it can read
+    /// its interface
     async fn set_folder_state(&mut self, state: InstallationFolderState) {
         let is_change = can_read_interface(&self.folder_state) != can_read_interface(&state);
         self.folder_state = state;
@@ -1163,7 +1164,7 @@ impl RuntimeTask {
     fn prepare_older_entries(&mut self, window: EntryWindow) {
         self.last_older_request_number += 1;
         let id = OlderEntriesRequestId(self.last_older_request_number);
-        if !self.is_running {
+        if !self.is_running || self.folder_state.path().is_none() {
             self.older = OlderEntriesStage::Failed {
                 id,
                 error: OlderEntriesError::NotRunning,

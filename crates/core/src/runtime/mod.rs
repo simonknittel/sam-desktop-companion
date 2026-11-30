@@ -21,7 +21,9 @@
 //! (`Settings::installation_folder`): it gives the folder in
 //! [`RuntimeConfiguration::installation_folder`], and sends
 //! `RuntimeCommand::SelectInstallationFolder` for a different folder. The
-//! runtime reads as soon as it has a folder, until the quit.
+//! runtime connects to SAM and runs the gRPC connector from its start until
+//! the quit, also without a folder. It reads the log files as soon as it has
+//! a folder.
 
 mod commands;
 mod entry_store;
