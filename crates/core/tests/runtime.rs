@@ -1096,8 +1096,10 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
     runtime.handle.quit().await;
 }
 
-/// The values of a state capability that is off never leave the computer.
-/// The gRPC connector is in the announcement only while the game runs.
+/// The values of a state capability that is off never leave the computer,
+/// and the fields of the frame that no state contains never leave the
+/// computer. The gRPC connector is in the announcement only while the game
+/// runs.
 #[tokio::test]
 async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
     let relay = FakeRelay::start().await;
@@ -1142,12 +1144,18 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         })
         .await;
     let record = relay.record();
+    for capability_id in [
+        StateCapabilityId::PlayerVitals,
+        StateCapabilityId::ShipStatus,
+    ] {
+        assert_eq!(
+            record.state_values_of(capability_id)[0]["capability_version"],
+            DEFINITIONS
+                .capability(capability_id.capability_id())
+                .version
+        );
+    }
     let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
-    let cases: Value = serde_json::from_str(GRPC_FRAME_CASES).expect("the cases are JSON");
-    assert_eq!(
-        player_vitals["capability_version"],
-        cases["capability_versions"]["player_vitals"]
-    );
     assert_eq!(player_vitals["game_environment"], "LIVE");
     assert_eq!(player_vitals["game_build"], Value::Null);
     assert_eq!(
@@ -1198,6 +1206,14 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
             .state_values_of(StateCapabilityId::WalletBalance)
             .is_empty()
     );
+    // No state contains the weapons of the seat (field 4.4), because the
+    // meaning of some of their fields is not known. Thus the weapon
+    // `HRST_LaserBeam_Tiburon_942389233380` of the frames stays on the
+    // computer.
+    let weapon_entity_id = "942389233380";
+    let uploads = serde_json::to_string(&record.state_values).expect("JSON");
+    assert!(!uploads.contains(weapon_entity_id));
+
     // The game stops
     drop(game);
     runtime

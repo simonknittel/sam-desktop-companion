@@ -185,6 +185,15 @@ mod tests {
         expected: Value,
     }
 
+    impl Case {
+        fn decode(&self) -> TelemetryFrame {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(&self.frame)
+                .unwrap();
+            TelemetryFrame::decode(bytes.as_slice()).unwrap()
+        }
+    }
+
     /// The recorded frames of the shared test data of SAM. The runtime sends
     /// the values with the versions of the catalog, thus the expected values
     /// must have these versions.
@@ -212,11 +221,7 @@ mod tests {
         assert_eq!(cases.capability_versions, catalog_versions);
 
         for case in cases.cases {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(&case.frame)
-                .unwrap();
-            let frame = TelemetryFrame::decode(bytes.as_slice()).unwrap();
-            let values = map_frame(&frame);
+            let values = map_frame(&case.decode());
 
             let capability_ids: Vec<&str> = values
                 .iter()
@@ -266,5 +271,73 @@ mod tests {
             .map(|value| value.capability_id().as_str())
             .collect();
         assert_eq!(capability_ids, ["ship_status", "wallet_balance"]);
+    }
+
+    /// `gameTextSchema` of `stateValues.ts`: 1 to 128 UTF-16 code units. A
+    /// character outside the Basic Multilingual Plane is 2 code units.
+    #[test]
+    fn refuses_a_name_outside_the_limits_of_the_schema() {
+        let cases: Cases = serde_json::from_str(GRPC_FRAME_CASES).unwrap();
+        let frame = cases
+            .cases
+            .iter()
+            .find(|case| {
+                case.description
+                    == "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar"
+            })
+            .unwrap()
+            .decode();
+        let values = map_frame(&frame);
+        let [
+            StateValue::PlayerVitals(player_vitals),
+            StateValue::ShipStatus(ShipStatusValue {
+                vehicle: Some(vehicle),
+            }),
+            StateValue::WalletBalance(_),
+        ] = values.as_slice()
+        else {
+            panic!("the values of the pilot seat");
+        };
+        let with_vehicle = |vehicle| {
+            StateValue::ShipStatus(ShipStatusValue {
+                vehicle: Some(vehicle),
+            })
+        };
+
+        let rocket = "\u{1F680}";
+        for (name, is_valid) in [
+            (String::new(), false),
+            ("A".repeat(128), true),
+            ("A".repeat(129), false),
+            (rocket.repeat(64), true),
+            (rocket.repeat(65), false),
+        ] {
+            let refused = |field: &'static str| (!is_valid).then_some(field);
+            let length = name.encode_utf16().count();
+
+            let value = StateValue::PlayerVitals(PlayerVitalsValue {
+                seat_name: Some(name.clone()),
+                ..player_vitals.clone()
+            });
+            assert_eq!(value.field_out_of_range(), refused("seat_name"), "{length}");
+            let value = with_vehicle(VehicleStatus {
+                name: name.clone(),
+                ..vehicle.clone()
+            });
+            assert_eq!(
+                value.field_out_of_range(),
+                refused("vehicle.name"),
+                "{length}"
+            );
+            let value = with_vehicle(VehicleStatus {
+                class_name: name.clone(),
+                ..vehicle.clone()
+            });
+            assert_eq!(
+                value.field_out_of_range(),
+                refused("vehicle.class_name"),
+                "{length}"
+            );
+        }
     }
 }

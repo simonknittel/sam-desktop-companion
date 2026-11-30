@@ -310,17 +310,24 @@ mod tests {
     use super::*;
     use crate::protocol::{IsoDateTime, ShipStatusValue, WalletBalanceValue};
 
-    fn wallet_balance(balance: i64) -> StateValuesContent {
-        content(StateValue::WalletBalance(WalletBalanceValue { balance }))
+    fn wallet_balance(definitions: &SharedDefinitions, balance: i64) -> StateValuesContent {
+        content(
+            definitions,
+            StateValue::WalletBalance(WalletBalanceValue { balance }),
+        )
     }
 
-    fn content(value: StateValue) -> StateValuesContent {
+    /// With the versions of the catalog
+    fn content(definitions: &SharedDefinitions, value: StateValue) -> StateValuesContent {
+        let capability_version = definitions
+            .capability(value.capability_id().capability_id())
+            .version;
         StateValuesContent {
             connector_id: ConnectorId::Grpc,
-            connector_version: 1,
+            connector_version: definitions.connector(ConnectorId::Grpc).version,
             values: vec![ObservedStateValue {
                 value,
-                capability_version: 1,
+                capability_version,
                 observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").unwrap(),
                 game_environment: Some("LIVE".to_owned()),
                 game_build: None,
@@ -382,19 +389,19 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds| start + Duration::from_millis(milliseconds);
 
-        schedule.observe(wallet_balance(100), start);
+        schedule.observe(wallet_balance(&definitions, 100), start);
         assert_eq!(sent_balances(&mut schedule, start), [100]);
 
         // A change waits for the minimum interval. The newest value replaces
         // the waiting value.
-        schedule.observe(wallet_balance(90), at(500));
-        schedule.observe(wallet_balance(80), at(1_000));
+        schedule.observe(wallet_balance(&definitions, 90), at(500));
+        schedule.observe(wallet_balance(&definitions, 80), at(1_000));
         assert_eq!(schedule.next_due_at(any_capability), Some(at(2_000)));
         assert_eq!(sent_balances(&mut schedule, at(1_999)), Vec::<i64>::new());
         assert_eq!(sent_balances(&mut schedule, at(2_000)), [80]);
 
         // Without a change, the value goes up again after the maximum interval
-        schedule.observe(wallet_balance(80), at(16_000));
+        schedule.observe(wallet_balance(&definitions, 80), at(16_000));
         assert_eq!(schedule.next_due_at(any_capability), Some(at(17_000)));
         assert_eq!(sent_balances(&mut schedule, at(16_999)), Vec::<i64>::new());
         assert_eq!(sent_balances(&mut schedule, at(17_000)), [80]);
@@ -406,7 +413,7 @@ mod tests {
         // After a new connection, the next value goes up also without a
         // change
         schedule.forget_sent_values();
-        schedule.observe(wallet_balance(80), at(60_000));
+        schedule.observe(wallet_balance(&definitions, 80), at(60_000));
         assert_eq!(sent_balances(&mut schedule, at(60_000)), [80]);
     }
 
@@ -419,19 +426,19 @@ mod tests {
 
         // The refused value goes up again after the minimum interval, also
         // without a change
-        schedule.observe(wallet_balance(100), start);
+        schedule.observe(wallet_balance(&definitions, 100), start);
         let refused = take_balance(&mut schedule, start, 100);
         schedule.send_again(&refused);
         assert_eq!(schedule.next_due_at(any_capability), Some(at(2_000)));
         let refused = take_balance(&mut schedule, at(2_000), 100);
 
         // A newer value replaces the refused value
-        schedule.observe(wallet_balance(90), at(3_000));
+        schedule.observe(wallet_balance(&definitions, 90), at(3_000));
         schedule.send_again(&refused);
         let older = take_balance(&mut schedule, at(4_000), 90);
 
         // The refusal of a message after a newer upload of its capability
-        schedule.observe(wallet_balance(80), at(6_000));
+        schedule.observe(wallet_balance(&definitions, 80), at(6_000));
         let newer = take_balance(&mut schedule, at(6_000), 80);
         schedule.send_again(&older);
         assert_eq!(schedule.next_due_at(any_capability), None);
@@ -442,7 +449,7 @@ mod tests {
         assert_eq!(schedule.next_due_at(any_capability), None);
 
         // No answer before the end of the connection
-        schedule.observe(wallet_balance(70), at(8_000));
+        schedule.observe(wallet_balance(&definitions, 70), at(8_000));
         take_balance(&mut schedule, at(8_000), 70);
         schedule.send_unanswered_again();
         assert_eq!(sent_balances(&mut schedule, at(10_000)), [70]);
@@ -459,9 +466,9 @@ mod tests {
         let at = |milliseconds| start + Duration::from_millis(milliseconds);
 
         // A changed value waits, for example for the `ack` of an `announce`
-        schedule.observe(wallet_balance(100), start);
+        schedule.observe(wallet_balance(&definitions, 100), start);
         assert_eq!(sent_balances(&mut schedule, start), [100]);
-        schedule.observe(wallet_balance(90), at(1_000));
+        schedule.observe(wallet_balance(&definitions, 90), at(1_000));
         assert_eq!(
             sent_balances(&mut schedule, at(1_000 + stale_after + 1)),
             Vec::<i64>::new()
@@ -469,7 +476,7 @@ mod tests {
         assert_eq!(schedule.next_due_at(any_capability), None);
 
         // A value without an answer, and a long reconnect
-        schedule.observe(wallet_balance(90), at(40_000));
+        schedule.observe(wallet_balance(&definitions, 90), at(40_000));
         take_balance(&mut schedule, at(40_000), 90);
         schedule.send_unanswered_again();
         assert_eq!(
@@ -478,7 +485,7 @@ mod tests {
         );
 
         // A newer value of the game goes up normally
-        schedule.observe(wallet_balance(90), at(80_000));
+        schedule.observe(wallet_balance(&definitions, 90), at(80_000));
         assert_eq!(sent_balances(&mut schedule, at(80_000)), [90]);
     }
 
@@ -491,9 +498,9 @@ mod tests {
         let start = Instant::now();
         let at = |milliseconds| start + Duration::from_millis(milliseconds);
 
-        schedule.observe(wallet_balance(100), start);
+        schedule.observe(wallet_balance(&definitions, 100), start);
         assert_eq!(sent_balances(&mut schedule, start), [100]);
-        schedule.observe(wallet_balance(100), at(100));
+        schedule.observe(wallet_balance(&definitions, 100), at(100));
         assert_eq!(schedule.next_due_at(any_capability), Some(at(15_000)));
         assert_eq!(sent_balances(&mut schedule, at(15_000)), Vec::<i64>::new());
         assert_eq!(schedule.next_due_at(any_capability), None);
@@ -501,9 +508,9 @@ mod tests {
         // The frames contain the capability again. Each frame gives a new
         // observation, thus the value without a change goes up at the
         // maximum interval.
-        schedule.observe(wallet_balance(100), at(30_000));
+        schedule.observe(wallet_balance(&definitions, 100), at(30_000));
         assert_eq!(sent_balances(&mut schedule, at(30_000)), [100]);
-        schedule.observe(wallet_balance(100), at(44_950));
+        schedule.observe(wallet_balance(&definitions, 100), at(44_950));
         assert_eq!(sent_balances(&mut schedule, at(45_000)), [100]);
     }
 
@@ -513,9 +520,12 @@ mod tests {
         let mut schedule = StateSchedule::new(&definitions);
         let now = Instant::now();
 
-        schedule.observe(wallet_balance(100), now);
+        schedule.observe(wallet_balance(&definitions, 100), now);
         schedule.observe(
-            content(StateValue::ShipStatus(ShipStatusValue { vehicle: None })),
+            content(
+                &definitions,
+                StateValue::ShipStatus(ShipStatusValue { vehicle: None }),
+            ),
             now,
         );
         let messages = schedule.take_due(now, any_capability);
