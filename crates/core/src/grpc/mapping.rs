@@ -1,7 +1,8 @@
-//! The values of version 1 of `player_vitals`, `ship_status` and
-//! `wallet_balance` from one frame (see the field map in
+//! The values of `player_vitals`, `ship_status` and `wallet_balance` from one
+//! frame, in the versions of the catalog (see the field map in
 //! `docs/remote-control-program/grpc-interface.md` of SAM). Each number is
-//! the exact value of the 32-bit float of the frame.
+//! the exact value of the 32-bit float of the frame. Each name is the text of
+//! the frame without a change, also with the entity id of the game.
 
 use super::telemetry::{Player, Stat, TelemetryFrame, Vehicle, Vitals, Weapons};
 use crate::protocol::{
@@ -73,23 +74,9 @@ fn map_stat(stat: Option<&Stat>) -> StatValue {
     )
 }
 
-/// The game adds the entity id to the seat, for example
-/// `AEGS_Tiburon_SeatDashboard_Pilot_942389233278`
-fn without_entity_id(name: &str) -> &str {
-    match name.rsplit_once('_') {
-        Some((base, entity_id))
-            if !entity_id.is_empty() && entity_id.bytes().all(|byte| byte.is_ascii_digit()) =>
-        {
-            base
-        }
-        _ => name,
-    }
-}
-
 fn map_player_vitals(player: &Player, vitals: &Vitals) -> PlayerVitalsValue {
     let status = player.status.clone().unwrap_or_default();
     let surroundings = player.surroundings.clone().unwrap_or_default();
-    let seat_name = without_entity_id(&status.seat_name);
 
     PlayerVitalsValue {
         health: map_stat(vitals.health.as_ref()),
@@ -105,7 +92,7 @@ fn map_player_vitals(player: &Player, vitals: &Vitals) -> PlayerVitalsValue {
         pressure: f64::from(vitals.pressure),
         locomotion: status.locomotion,
         crew_role: status.crew_role,
-        seat_name: (!seat_name.is_empty()).then(|| seat_name.to_owned()),
+        seat_name: (!status.seat_name.is_empty()).then_some(status.seat_name),
         outside_temperature: f64::from(surroundings.outside_temperature),
         has_breathable_air: surroundings.has_breathable_air,
     }
@@ -169,6 +156,8 @@ fn map_vehicle(vehicle: &Vehicle, weapons: Option<&Weapons>, crew_role: i32) -> 
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use base64::Engine as _;
     use prost::Message as _;
     use serde::Deserialize;
@@ -176,6 +165,7 @@ mod tests {
 
     use super::*;
     use crate::grpc::telemetry::PlayerStatus;
+    use crate::protocol::{ConnectorId, SharedDefinitions, StateCapabilityId};
     use crate::test_support::with_float_numbers;
 
     const GRPC_FRAME_CASES: &str =
@@ -183,6 +173,8 @@ mod tests {
 
     #[derive(Deserialize)]
     struct Cases {
+        connector_version: u32,
+        capability_versions: BTreeMap<String, u32>,
         cases: Vec<Case>,
     }
 
@@ -193,11 +185,31 @@ mod tests {
         expected: Value,
     }
 
-    /// The recorded frames of the shared test data of SAM
+    /// The recorded frames of the shared test data of SAM. The runtime sends
+    /// the values with the versions of the catalog, thus the expected values
+    /// must have these versions.
     #[test]
     fn maps_the_recorded_frames_to_the_values_of_the_capabilities() {
         let cases: Cases = serde_json::from_str(GRPC_FRAME_CASES).unwrap();
         assert!(!cases.cases.is_empty());
+
+        let definitions = SharedDefinitions::load().unwrap();
+        assert_eq!(
+            cases.connector_version,
+            definitions.connector(ConnectorId::Grpc).version
+        );
+        let catalog_versions: BTreeMap<String, u32> = StateCapabilityId::ALL
+            .iter()
+            .map(|capability_id| {
+                (
+                    capability_id.as_str().to_owned(),
+                    definitions
+                        .capability(capability_id.capability_id())
+                        .version,
+                )
+            })
+            .collect();
+        assert_eq!(cases.capability_versions, catalog_versions);
 
         for case in cases.cases {
             let bytes = base64::engine::general_purpose::STANDARD

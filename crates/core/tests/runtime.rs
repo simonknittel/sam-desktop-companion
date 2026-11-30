@@ -1096,9 +1096,8 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
     runtime.handle.quit().await;
 }
 
-/// The values of a state capability that is off never leave the computer,
-/// and the entity ids of the game never leave the computer. The gRPC
-/// connector is in the announcement only while the game runs.
+/// The values of a state capability that is off never leave the computer.
+/// The gRPC connector is in the announcement only while the game runs.
 #[tokio::test]
 async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
     let relay = FakeRelay::start().await;
@@ -1144,11 +1143,16 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         .await;
     let record = relay.record();
     let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
+    let cases: Value = serde_json::from_str(GRPC_FRAME_CASES).expect("the cases are JSON");
+    assert_eq!(
+        player_vitals["capability_version"],
+        cases["capability_versions"]["player_vitals"]
+    );
     assert_eq!(player_vitals["game_environment"], "LIVE");
     assert_eq!(player_vitals["game_build"], Value::Null);
     assert_eq!(
         player_vitals["value"]["seat_name"],
-        "AEGS_Tiburon_SeatDashboard_Pilot"
+        "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
     );
     assert_eq!(
         record.state_values_of(StateCapabilityId::ShipStatus)[0]["value"]["vehicle"]["class_name"],
@@ -1195,12 +1199,6 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
             .state_values_of(StateCapabilityId::WalletBalance)
             .is_empty()
     );
-    // The entity ids of the vehicle, of the seat and of the weapon
-    let uploads = serde_json::to_string(&record.state_values).expect("JSON");
-    for entity_id in ["942389233209", "942389233278", "942389233380"] {
-        assert!(!uploads.contains(entity_id), "{entity_id}");
-    }
-
     // The game stops
     drop(game);
     runtime
@@ -1235,7 +1233,9 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
             record
                 .state_values_of(StateCapabilityId::PlayerVitals)
                 .iter()
-                .any(|value| value["value"]["seat_name"] == "AEGS_Tiburon_SeatDashboard_Pilot")
+                .any(|value| {
+                    value["value"]["seat_name"] == "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
+                })
         })
         .await;
 

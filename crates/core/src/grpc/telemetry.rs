@@ -1,5 +1,5 @@
 //! Our own definitions of the messages of `TelemetryStream` of LIVE 4.10.3
-//! (build 13220821), only with the fields of version 1 of the capabilities.
+//! (build 13220821), only with the fields of the capabilities.
 //! The game has no reflection, thus the field numbers come from the
 //! recordings of 2026-11-29 (see the field map in
 //! `docs/remote-control-program/grpc-interface.md` of SAM). The names are our
@@ -7,9 +7,8 @@
 //! research of a different build.
 //!
 //! - The decode ignores the fields that these definitions do not have, for
-//!   example the vehicle name with its entity id (3.2.1), the weapon with
-//!   its entity id (4.4) and the events (5). Thus they never leave the
-//!   machine.
+//!   example the weapon (4.4) and the events (5). Thus they never leave the
+//!   computer.
 //! - Proto3 does not send a field with its default value: an absent number
 //!   is 0, an absent flag is false, and an absent text is empty.
 //! - The enums of the game stay numbers (`int32`): the recordings show the
@@ -137,7 +136,8 @@ pub(super) struct FlightInstruments {
     pub(super) altitude_above_ground: f32,
 }
 
-/// Field 3.2.8.3.4. Field 2 is the maximum, which version 1 does not use.
+/// Field 3.2.8.3.4. Field 2 is the maximum, which the capabilities do not
+/// use.
 #[derive(Clone, PartialEq, prost::Message)]
 pub(super) struct GLoad {
     #[prost(float, tag = "1")]
