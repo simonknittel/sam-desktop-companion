@@ -1154,10 +1154,9 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         player_vitals["value"]["seat_name"],
         "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
     );
-    assert_eq!(
-        record.state_values_of(StateCapabilityId::ShipStatus)[0]["value"]["vehicle"]["class_name"],
-        "AEGS_Tiburon"
-    );
+    let vehicle = &record.state_values_of(StateCapabilityId::ShipStatus)[0]["value"]["vehicle"];
+    assert_eq!(vehicle["name"], "AEGS_Tiburon_942389233209");
+    assert_eq!(vehicle["class_name"], "AEGS_Tiburon");
 
     // A capability that turns off stops its next values. The other
     // capability goes up after its minimum interval.

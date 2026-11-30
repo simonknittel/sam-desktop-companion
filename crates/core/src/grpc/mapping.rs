@@ -129,6 +129,7 @@ fn map_vehicle(vehicle: &Vehicle, weapons: Option<&Weapons>, crew_role: i32) -> 
     let power = details.power.unwrap_or_default();
 
     VehicleStatus {
+        name: details.name,
         class_name: details.class_name,
         speed: f64::from(instruments.speed),
         hydrogen_fuel: f64::from(instruments.hydrogen_fuel),

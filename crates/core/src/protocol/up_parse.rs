@@ -296,6 +296,7 @@ fn parse_power(value: &Value) -> FieldResult<VehiclePower> {
 fn parse_vehicle(value: &Value) -> FieldResult<VehicleStatus> {
     let vehicle = object(value)?;
     Ok(VehicleStatus {
+        name: text(field(vehicle, "name")?)?.to_owned(),
         class_name: text(field(vehicle, "class_name")?)?.to_owned(),
         speed: number(field(vehicle, "speed")?)?,
         hydrogen_fuel: number(field(vehicle, "hydrogen_fuel")?)?,

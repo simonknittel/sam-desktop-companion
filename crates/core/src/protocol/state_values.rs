@@ -169,6 +169,8 @@ pub(crate) const PLAYER_VITALS_NUMBERS: &[NumberField<PlayerVitalsValue>] = &[
 /// The powered vehicle in which the player sits
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VehicleStatus {
+    /// With the entity id of the game, for example `AEGS_Tiburon_942389233209`
+    pub name: String,
     /// For example `AEGS_Tiburon`
     pub class_name: String,
     /// In m/s
@@ -324,9 +326,11 @@ impl StateValue {
                         .then_some("seat_name")
                 }),
             Self::ShipStatus(ShipStatusValue { vehicle }) => vehicle.as_ref().and_then(|vehicle| {
-                first_number_out_of_range(vehicle, VEHICLE_NUMBERS).or_else(|| {
-                    (!is_game_text(&vehicle.class_name)).then_some("vehicle.class_name")
-                })
+                first_number_out_of_range(vehicle, VEHICLE_NUMBERS)
+                    .or_else(|| (!is_game_text(&vehicle.name)).then_some("vehicle.name"))
+                    .or_else(|| {
+                        (!is_game_text(&vehicle.class_name)).then_some("vehicle.class_name")
+                    })
             }),
             Self::WalletBalance(value) => first_number_out_of_range(value, WALLET_BALANCE_NUMBERS),
         }

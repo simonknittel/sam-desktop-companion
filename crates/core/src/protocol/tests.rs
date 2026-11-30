@@ -389,6 +389,7 @@ fn the_ranges_of_the_states_agree_with_the_json_schema() {
 
     for (capability_id, path) in [
         (StateCapabilityId::PlayerVitals, "seat_name"),
+        (StateCapabilityId::ShipStatus, "vehicle.name"),
         (StateCapabilityId::ShipStatus, "vehicle.class_name"),
     ] {
         let text = without_null(field_schema(
