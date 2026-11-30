@@ -17,10 +17,12 @@ use companion_core::channel::{
     PermittedUploads, RelayUrl,
 };
 use companion_core::protocol::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
-    ConnectionToken, ConnectorId, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysRequestContent, HelloContent, IsoDateTime, LocalAccessLayerSummary, LogEntry,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, StateCapabilityId,
+    AcknowledgementErrorCode, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
+    CapabilityId, CapabilityRule, ConnectionToken, ConnectorId, FeedEntriesContent,
+    FeedEntriesSource, FeedEntryKey, FeedEntryKeysRequestContent, HelloContent, IsoDateTime,
+    LocalAccessLayerSummary, LogEntry, ObservedStateValue, RelayCloseReason, RuntimeId,
+    RuntimeKind, RuntimeVersion, SharedDefinitions, StateCapabilityId, StateValue,
+    StateValuesContent, WalletBalanceValue,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -50,22 +52,31 @@ fn load_definitions() -> Arc<SharedDefinitions> {
     Arc::new(SharedDefinitions::load().expect("the definitions load"))
 }
 
+/// The log file connector, and the gRPC connector with `wallet_balance`
 fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
-    AnnounceContent {
-        connectors: vec![AnnouncedConnector {
-            id: ConnectorId::LogFile,
-            version: definitions.connector(ConnectorId::LogFile).version,
-            capabilities: vec![AnnouncedCapability {
-                id: CapabilityId::LogEntries,
-                version: definitions.capability(CapabilityId::LogEntries).version,
-            }],
+    let connector = |id, capability_id| AnnouncedConnector {
+        id,
+        version: definitions.connector(id).version,
+        capabilities: vec![AnnouncedCapability {
+            id: capability_id,
+            version: definitions.capability(capability_id).version,
         }],
+    };
+    let rule = |capability_id| CapabilityRule {
+        capability_id,
+        is_on: true,
+        is_filtered: false,
+    };
+    AnnounceContent {
+        connectors: vec![
+            connector(ConnectorId::LogFile, CapabilityId::LogEntries),
+            connector(ConnectorId::Grpc, CapabilityId::WalletBalance),
+        ],
         local_access_layer: LocalAccessLayerSummary {
-            capability_rules: vec![CapabilityRule {
-                capability_id: CapabilityId::LogEntries,
-                is_on: true,
-                is_filtered: false,
-            }],
+            capability_rules: vec![
+                rule(CapabilityId::LogEntries),
+                rule(CapabilityId::WalletBalance),
+            ],
         },
     }
 }
@@ -92,6 +103,20 @@ fn create_log_entries(
                 game_build: Some("10523456".to_owned()),
             })
             .collect(),
+    }
+}
+
+fn create_wallet_balance(definitions: &SharedDefinitions, balance: i64) -> StateValuesContent {
+    StateValuesContent {
+        connector_id: ConnectorId::Grpc,
+        connector_version: definitions.connector(ConnectorId::Grpc).version,
+        values: vec![ObservedStateValue {
+            value: StateValue::WalletBalance(WalletBalanceValue { balance }),
+            capability_version: definitions.capability(CapabilityId::WalletBalance).version,
+            observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").expect("a valid time"),
+            game_environment: Some("LIVE".to_owned()),
+            game_build: None,
+        }],
     }
 }
 
@@ -454,6 +479,57 @@ async fn sends_a_batch_without_an_ack_again_after_a_reconnect() {
         channel.next_event().await,
         ChannelEvent::EntriesAccepted { entry_count: 3 }
     );
+}
+
+/// A state value that the relay service refused with a temporary error, or
+/// did not answer before the end of the connection, goes up again at the
+/// rate of its capability. An accepted value does not.
+#[tokio::test]
+async fn sends_a_state_value_again_after_a_temporary_refusal_and_without_an_answer() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let minimum_interval = Duration::from_millis(
+        channel
+            .definitions
+            .capability(CapabilityId::WalletBalance)
+            .minimum_upload_interval_milliseconds,
+    );
+
+    let mut connection = channel.connect(&mut relay).await;
+    channel
+        .client
+        .observe_states(create_wallet_balance(&channel.definitions, 100))
+        .await
+        .expect("the channel runs");
+    let upload = connection.receive().await;
+    assert_eq!(upload.message_type, "state_values");
+    let sent_at = Instant::now();
+    connection
+        .send(common::refused(
+            &upload,
+            AcknowledgementErrorCode::InternalError,
+        ))
+        .await;
+
+    let first_resend = connection.receive().await;
+    assert_ne!(first_resend.id, upload.id);
+    assert_eq!(first_resend.content, upload.content);
+    // The send of the upload and the receipt of the resend have a delay
+    assert!(sent_at.elapsed() >= minimum_interval.mul_f32(0.9));
+
+    // A lost connection without a reason, before the `ack`
+    drop(connection);
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    let second_resend = second_connection.receive().await;
+    assert_eq!(second_resend.content, upload.content);
+
+    // An accepted value never goes up again
+    second_connection.acknowledge(&second_resend, None).await;
+    drop(second_connection);
+    let mut third_connection = relay.next_connection().await;
+    third_connection.welcome().await;
+    third_connection.assert_no_message(minimum_interval).await;
 }
 
 #[tokio::test]

@@ -36,8 +36,10 @@ use super::{
     PermittedUploads,
 };
 
-/// The `state_values` without an `ack` that the client remembers, for the
-/// log of a refusal. An older message without an answer drops out.
+/// The `state_values` without an `ack` that the client remembers, to tell
+/// their answers from the answers of the batches. An older message without
+/// an answer drops out: the client ignores its answer, and the end of the
+/// connection sends its values again.
 const MAXIMUM_STATE_MESSAGES_WITHOUT_ACK: usize = 16;
 
 type TokenRequestFuture =
@@ -613,21 +615,22 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 capability_id,
             )
         };
-        let contents = self.states.take_due(Instant::now(), can_send);
+        let messages = self.states.take_due(Instant::now(), can_send);
         self.state_upload_at = self.states.next_due_at(can_send);
-        for content in contents {
-            self.send_state_message(content);
+        for (message_id, content) in messages {
+            self.send_state_message(message_id, content);
         }
     }
 
-    fn send_state_message(&mut self, content: StateValuesContent) {
+    fn send_state_message(&mut self, message_id: MessageId, content: StateValuesContent) {
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
-        let message = UpMessage::new(
-            UpMessageBody::StateValues(content),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let message = UpMessage {
+            id: message_id,
+            protocol_version: CHANNEL_PROTOCOL_VERSION,
+            body: UpMessageBody::StateValues(content),
+        };
         connection.send(&message);
         connection.state_message_ids.push_back(message.id);
         if connection.state_message_ids.len() > MAXIMUM_STATE_MESSAGES_WITHOUT_ACK {
@@ -635,15 +638,32 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// The value does not go up again: the next newer value replaces it
-    fn handle_refused_state_values(&mut self, error_code: AcknowledgementErrorCode) {
+    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
+    /// batches. A value goes up again as soon as the minimum interval of its
+    /// capability permits, not after `retry_delay`: the relay service accepts
+    /// this rate also after a refusal.
+    fn handle_refused_state_values(
+        &mut self,
+        message_id: &MessageId,
+        error_code: AcknowledgementErrorCode,
+    ) {
         tracing::warn!(%error_code, "the relay service refused state values");
-        if error_code == AcknowledgementErrorCode::CapabilityNotAnnounced {
-            if let Some(connection) = self.connection.as_mut() {
-                connection.acknowledged_announcement = None;
+        match error_code {
+            AcknowledgementErrorCode::MessageNotValid
+            | AcknowledgementErrorCode::EntriesNotValid => self.states.settle(message_id),
+            // The values wait for the `ack` of a new `announce`
+            AcknowledgementErrorCode::CapabilityNotAnnounced => {
+                self.states.send_again(message_id);
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.acknowledged_announcement = None;
+                }
+                self.send_announcement();
             }
-            self.send_announcement();
+            AcknowledgementErrorCode::RateLimitExceeded
+            | AcknowledgementErrorCode::TokenNotValid
+            | AcknowledgementErrorCode::InternalError => self.states.send_again(message_id),
         }
+        self.send_state_values();
     }
 
     /// Removes the entries of a taken batch that the local access layer does
@@ -986,8 +1006,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             .position(|state_message_id| *state_message_id == message_id)
         {
             connection.state_message_ids.remove(position);
-            if let Some(error_code) = error_code {
-                self.handle_refused_state_values(error_code);
+            match error_code {
+                None => self.states.settle(&message_id),
+                Some(error_code) => self.handle_refused_state_values(&message_id, error_code),
             }
             return;
         }
@@ -1273,6 +1294,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // thus a resend is safe. The local access layer applies again before
         // it.
         self.queue.return_sent();
+        // The relay service ignores a value that is older than the current
+        // state of the runtime, thus a resend of the states is also safe
+        self.states.send_unanswered_again();
         for request in &mut self.key_requests {
             request.pending_message_id = None;
         }

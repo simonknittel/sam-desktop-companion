@@ -4,7 +4,12 @@
 //! and the newest value goes up at least once in the maximum interval, also
 //! without a change. Thus a consumer can tell a value without a change from a
 //! stale value. A value that did not go up is replaced by the next newer
-//! value, and a value that went up is never sent again.
+//! value.
+//!
+//! A value that the relay service accepted is never sent again. A value that
+//! it refused with a temporary error, or did not answer before the end of
+//! the connection, goes up again as soon as the minimum interval permits,
+//! when no newer value of its capability replaced it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -12,7 +17,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::protocol::{
-    ConnectorId, ObservedStateValue, SharedDefinitions, StateCapabilityId, StateValue,
+    ConnectorId, MessageId, ObservedStateValue, SharedDefinitions, StateCapabilityId, StateValue,
     StateValuesContent,
 };
 
@@ -24,16 +29,32 @@ struct WaitingValue {
     observed_at: Instant,
 }
 
+/// The last value of a capability that went up, until the relay service
+/// answers its message
+struct UnansweredValue {
+    message_id: MessageId,
+    value: WaitingValue,
+}
+
 struct Slot {
     minimum_interval: Duration,
     maximum_interval: Duration,
     waiting: Option<WaitingValue>,
-    /// None before the first upload, and after `forget_sent_values()`
+    unanswered: Option<UnansweredValue>,
+    /// None before the first upload, after `forget_sent_values()`, and after
+    /// a value that goes up again
     last_sent_value: Option<StateValue>,
     last_sent_at: Option<Instant>,
 }
 
 impl Slot {
+    /// The next value goes up as soon as the minimum interval permits: a
+    /// newer waiting value, else the unanswered value
+    fn send_again(&mut self, unanswered: UnansweredValue) {
+        self.last_sent_value = None;
+        self.waiting.get_or_insert(unanswered.value);
+    }
+
     /// None without a waiting value
     fn due_at(&self) -> Option<Instant> {
         let waiting = self.waiting.as_ref()?;
@@ -69,6 +90,7 @@ impl StateSchedule {
                         definitions.maximum_state_upload_interval_milliseconds(capability_id),
                     ),
                     waiting: None,
+                    unanswered: None,
                     last_sent_value: None,
                     last_sent_at: None,
                 })
@@ -146,14 +168,17 @@ impl StateSchedule {
             .min()
     }
 
-    /// Takes the due values that `can_send` accepts, one content for each
-    /// connector, and counts them as sent
+    /// Takes the due values that `can_send` accepts, one message for each
+    /// connector, and counts them as sent. Give each content to the relay
+    /// service with its message id, and each answer to `settle()` or
+    /// `send_again()`.
     pub(crate) fn take_due(
         &mut self,
         now: Instant,
         can_send: impl Fn(ConnectorId, u32, StateCapabilityId) -> bool,
-    ) -> Vec<StateValuesContent> {
-        let mut contents: BTreeMap<(ConnectorId, u32), Vec<ObservedStateValue>> = BTreeMap::new();
+    ) -> Vec<(MessageId, StateValuesContent)> {
+        let mut contents: BTreeMap<(ConnectorId, u32), (MessageId, Vec<ObservedStateValue>)> =
+            BTreeMap::new();
         for (slot, &capability_id) in self.slots.iter_mut().zip(StateCapabilityId::ALL) {
             let is_due = slot.due_at().is_some_and(|due_at| due_at <= now);
             let is_sendable = slot.waiting.as_ref().is_some_and(|waiting| {
@@ -172,22 +197,63 @@ impl StateSchedule {
 
             slot.last_sent_value = Some(waiting.value.value.clone());
             slot.last_sent_at = Some(now);
-            contents
+            let (message_id, values) = contents
                 .entry((waiting.connector_id, waiting.connector_version))
-                .or_default()
-                .push(waiting.value);
+                .or_insert_with(|| (MessageId::generate(), Vec::new()));
+            values.push(waiting.value.clone());
+            slot.unanswered = Some(UnansweredValue {
+                message_id: message_id.clone(),
+                value: waiting,
+            });
         }
 
         contents
             .into_iter()
             .map(
-                |((connector_id, connector_version), values)| StateValuesContent {
-                    connector_id,
-                    connector_version,
-                    values,
+                |((connector_id, connector_version), (message_id, values))| {
+                    (
+                        message_id,
+                        StateValuesContent {
+                            connector_id,
+                            connector_version,
+                            values,
+                        },
+                    )
                 },
             )
             .collect()
+    }
+
+    /// The relay service accepted the message, or refused it for good
+    pub(crate) fn settle(&mut self, message_id: &MessageId) {
+        for slot in &mut self.slots {
+            slot.unanswered
+                .take_if(|unanswered| unanswered.message_id == *message_id);
+        }
+    }
+
+    /// The relay service refused the message with a temporary error. A value
+    /// whose capability went up again after the message does not go up
+    /// again: the answer of the newer message counts.
+    pub(crate) fn send_again(&mut self, message_id: &MessageId) {
+        for slot in &mut self.slots {
+            if let Some(unanswered) = slot
+                .unanswered
+                .take_if(|unanswered| unanswered.message_id == *message_id)
+            {
+                slot.send_again(unanswered);
+            }
+        }
+    }
+
+    /// At the end of a connection: the relay service did not answer the
+    /// messages
+    pub(crate) fn send_unanswered_again(&mut self) {
+        for slot in &mut self.slots {
+            if let Some(unanswered) = slot.unanswered.take() {
+                slot.send_again(unanswered);
+            }
+        }
     }
 }
 
@@ -218,17 +284,47 @@ mod tests {
         true
     }
 
-    /// The balances that go up
-    fn sent_balances(schedule: &mut StateSchedule, now: Instant) -> Vec<i64> {
+    /// The balances that go up, with the id of their message
+    fn take_balances(schedule: &mut StateSchedule, now: Instant) -> Vec<(MessageId, i64)> {
         schedule
             .take_due(now, any_capability)
             .into_iter()
-            .flat_map(|content| content.values)
-            .filter_map(|value| match value.value {
-                StateValue::WalletBalance(value) => Some(value.balance),
-                _ => None,
+            .flat_map(|(message_id, content)| {
+                content
+                    .values
+                    .into_iter()
+                    .filter_map(move |value| match value.value {
+                        StateValue::WalletBalance(value) => {
+                            Some((message_id.clone(), value.balance))
+                        }
+                        _ => None,
+                    })
             })
             .collect()
+    }
+
+    /// The balances that go up. The relay service accepts them.
+    fn sent_balances(schedule: &mut StateSchedule, now: Instant) -> Vec<i64> {
+        take_balances(schedule, now)
+            .into_iter()
+            .map(|(message_id, balance)| {
+                schedule.settle(&message_id);
+                balance
+            })
+            .collect()
+    }
+
+    /// The id of the message of the only balance that goes up
+    fn take_balance(schedule: &mut StateSchedule, now: Instant, balance: i64) -> MessageId {
+        let mut balances = take_balances(schedule, now);
+        assert_eq!(
+            balances
+                .iter()
+                .map(|(_, balance)| *balance)
+                .collect::<Vec<_>>(),
+            [balance]
+        );
+        balances.remove(0).0
     }
 
     #[test]
@@ -267,6 +363,44 @@ mod tests {
     }
 
     #[test]
+    fn sends_a_value_again_after_a_temporary_refusal_only_without_a_newer_upload() {
+        let definitions = SharedDefinitions::load().unwrap();
+        let mut schedule = StateSchedule::new(&definitions);
+        let start = Instant::now();
+        let at = |milliseconds| start + Duration::from_millis(milliseconds);
+
+        // The refused value goes up again after the minimum interval, also
+        // without a change
+        schedule.observe(wallet_balance(100), start);
+        let refused = take_balance(&mut schedule, start, 100);
+        schedule.send_again(&refused);
+        assert_eq!(schedule.next_due_at(any_capability), Some(at(2_000)));
+        let refused = take_balance(&mut schedule, at(2_000), 100);
+
+        // A newer value replaces the refused value
+        schedule.observe(wallet_balance(90), at(3_000));
+        schedule.send_again(&refused);
+        let older = take_balance(&mut schedule, at(4_000), 90);
+
+        // The refusal of a message after a newer upload of its capability
+        schedule.observe(wallet_balance(80), at(6_000));
+        let newer = take_balance(&mut schedule, at(6_000), 80);
+        schedule.send_again(&older);
+        assert_eq!(schedule.next_due_at(any_capability), None);
+
+        // A refusal for good
+        schedule.settle(&newer);
+        schedule.send_unanswered_again();
+        assert_eq!(schedule.next_due_at(any_capability), None);
+
+        // No answer before the end of the connection
+        schedule.observe(wallet_balance(70), at(8_000));
+        take_balance(&mut schedule, at(8_000), 70);
+        schedule.send_unanswered_again();
+        assert_eq!(sent_balances(&mut schedule, at(10_000)), [70]);
+    }
+
+    #[test]
     fn sends_the_due_values_of_the_capabilities_in_one_content() {
         let definitions = SharedDefinitions::load().unwrap();
         let mut schedule = StateSchedule::new(&definitions);
@@ -277,8 +411,8 @@ mod tests {
             content(StateValue::ShipStatus(ShipStatusValue { vehicle: None })),
             now,
         );
-        let contents = schedule.take_due(now, any_capability);
-        assert_eq!(contents.len(), 1);
-        assert_eq!(contents[0].values.len(), 2);
+        let messages = schedule.take_due(now, any_capability);
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].1.values.len(), 2);
     }
 }
