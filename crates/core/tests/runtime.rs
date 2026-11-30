@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::future::pending;
 use std::io::Write;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -411,7 +411,18 @@ struct FakeGame {
 
 impl FakeGame {
     async fn start(frames: Vec<Bytes>, after_frames: AfterFrames) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        Self::start_on(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            frames,
+            after_frames,
+        )
+        .await
+    }
+
+    /// Port 0 gives a free port. The port of a stopped game starts the game
+    /// again.
+    async fn start_on(address: SocketAddr, frames: Vec<Bytes>, after_frames: AfterFrames) -> Self {
+        let listener = TcpListener::bind(address).await.expect("a free port");
         let address = listener.local_addr().expect("a local address");
         let stream_count = Arc::new(AtomicUsize::new(0));
         let not_valid_message = Arc::new(tokio::sync::Notify::new());
@@ -1187,6 +1198,69 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     relay.wait_for(|record| !record.is_grpc_announced()).await;
+    runtime.handle.quit().await;
+}
+
+/// The game stops, its port stays closed for some attempts of the connector,
+/// and the game starts again on the same port. Then the connector is
+/// connected again and uploads the values of the new frames.
+#[tokio::test]
+async fn the_connector_connects_again_after_a_restart_of_the_game() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame(
+            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
+        )],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let game_address = game.address;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game_address);
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: true,
+    });
+    relay
+        .wait_for(|record| {
+            record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .iter()
+                .any(|value| value["value"]["seat_name"] == "AEGS_Tiburon_SeatDashboard_Pilot")
+        })
+        .await;
+
+    drop(game);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
+    relay.wait_for(|record| !record.is_grpc_announced()).await;
+    // Longer than some reconnect delays of the test
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::GameNotFound
+    );
+
+    let game = FakeGame::start_on(
+        game_address,
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+    relay
+        .wait_for(|record| {
+            record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .last()
+                .is_some_and(|value| value["value"]["seat_name"].is_null())
+        })
+        .await;
+    assert_eq!(game.stream_count(), 1);
     runtime.handle.quit().await;
 }
 
