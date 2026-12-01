@@ -12,7 +12,8 @@ use companion_core::channel::{
     RelayUrl,
 };
 use companion_core::protocol::{
-    ConnectionToken, FeedEntryKey, MessageId, RelayCloseReason, SharedDefinitions,
+    AcknowledgementErrorCode, ConnectionToken, FeedEntryKey, MessageId, RelayCloseReason,
+    SharedDefinitions,
 };
 use futures_util::SinkExt;
 use serde_json::{Value, json};
@@ -106,6 +107,14 @@ pub fn accepted(message: &ReceivedMessage, new_entry_count: Option<u32>) -> Mess
         content["new_entry_count"] = json!(new_entry_count);
     }
     create_down_message("ack", content)
+}
+
+/// The `ack` of a refused message
+pub fn refused(message: &ReceivedMessage, error_code: AcknowledgementErrorCode) -> Message {
+    create_down_message(
+        "ack",
+        json!({ "message_id": message.id, "result": "refused", "error_code": error_code.as_str() }),
+    )
 }
 
 pub fn feed_entry_keys(

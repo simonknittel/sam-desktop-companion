@@ -9,6 +9,7 @@ use super::enums::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
     UpMessageType,
 };
+use super::state_values::StateValuesContent;
 use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
@@ -62,14 +63,39 @@ impl AnnounceContent {
     /// The relay service refuses a batch of a source that the runtime did
     /// not announce with the same versions
     pub fn is_feed_source_announced(&self, source: &FeedEntriesSource) -> bool {
+        self.is_announced(
+            source.connector_id,
+            source.connector_version,
+            source.capability_id,
+            source.capability_version,
+        )
+    }
+
+    /// The relay service refuses a value of a connector or a capability that
+    /// the runtime did not announce with the same versions
+    pub fn is_announced(
+        &self,
+        connector_id: ConnectorId,
+        connector_version: u32,
+        capability_id: CapabilityId,
+        capability_version: u32,
+    ) -> bool {
         self.connectors.iter().any(|connector| {
-            connector.id == source.connector_id
-                && connector.version == source.connector_version
+            connector.id == connector_id
+                && connector.version == connector_version
                 && connector.capabilities.iter().any(|capability| {
-                    capability.id == source.capability_id
-                        && capability.version == source.capability_version
+                    capability.id == capability_id && capability.version == capability_version
                 })
         })
+    }
+
+    /// The capability leaves the machine (principle 2: a capability without
+    /// a rule does not)
+    pub fn is_capability_on(&self, capability_id: CapabilityId) -> bool {
+        self.local_access_layer
+            .capability_rules
+            .iter()
+            .any(|rule| rule.capability_id == capability_id && rule.is_on)
     }
 }
 
@@ -132,7 +158,7 @@ pub struct FeedEntryKeysRequestContent {
     pub page_cursor: Option<FeedEntryKey>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum UpMessageBody {
     Hello(HelloContent),
     Announce(AnnounceContent),
@@ -140,6 +166,8 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
+    /// Protocol version 3
+    StateValues(StateValuesContent),
 }
 
 impl UpMessageBody {
@@ -151,12 +179,13 @@ impl UpMessageBody {
             Self::TokenRenewal(_) => UpMessageType::TokenRenewal,
             Self::FeedEntries(_) => UpMessageType::FeedEntries,
             Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
+            Self::StateValues(_) => UpMessageType::StateValues,
         }
     }
 }
 
 /// A message from a runtime to the relay service
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UpMessage {
     pub id: MessageId,
     /// The version of the sender, the same in each message of the connection
@@ -190,6 +219,7 @@ impl Serialize for UpMessage {
             UpMessageBody::FeedEntryKeysRequest(content) => {
                 envelope.serialize_field("content", content)?
             }
+            UpMessageBody::StateValues(content) => envelope.serialize_field("content", content)?,
         }
         envelope.end()
     }

@@ -7,7 +7,9 @@ use chrono::{DateTime, Utc};
 
 use super::commands::OlderEntriesRequestId;
 use crate::channel::ChannelState;
+use crate::grpc::GrpcConnection;
 use crate::log_file::EntryWindow;
+use crate::protocol::StateCapabilityId;
 
 /// The state that the UI shows. The runtime publishes a new snapshot only
 /// when a value changed. Do not write a snapshot into a log: it contains the
@@ -33,12 +35,32 @@ pub struct RuntimeSnapshot {
     /// The oldest session start in the names of the log files, for the date
     /// range of the older entries. None before the first read.
     pub oldest_session_start: Option<DateTime<Utc>>,
+    pub grpc: GrpcConnectorSnapshot,
+}
+
+/// The gRPC connector. The snapshot contains no value of the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrpcConnectorSnapshot {
+    pub connection: GrpcConnection,
+    /// In the order of the catalog
+    pub capabilities: Vec<StateCapabilityRule>,
+}
+
+/// The rule of one state capability
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StateCapabilityRule {
+    /// Give it to `RuntimeCommand::SetStateCapability`
+    pub capability_id: StateCapabilityId,
+    /// German, like the sharing popover
+    pub title: String,
+    pub is_on: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
-    /// The runtime has no installation folder, or it quit. It does not read
-    /// the log files and does not connect to SAM.
+    /// The runtime does not read the log files: it has no installation
+    /// folder, or it quit. Without an installation folder, the runtime still
+    /// connects to SAM and runs the gRPC connector.
     Stopped,
     /// The runtime runs, but its first read of the log files is not complete
     /// yet. The first read takes the files that can hold lines since the
@@ -51,11 +73,11 @@ pub enum RuntimeStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeProblem {
     /// The file of the local access layer was not readable or not valid at
-    /// the start of the program. All types are off. The next change of the
-    /// types replaces the file.
+    /// the start of the program. All types and all state capabilities are
+    /// off. The next change of a rule replaces the file.
     LocalAccessNotLoaded,
     /// A write of the file of the local access layer failed. The rules went
-    /// back to their default: all types are off.
+    /// back to their default: all types and all state capabilities are off.
     LocalAccessNotSaved,
 }
 
@@ -165,7 +187,7 @@ pub enum OlderEntriesState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderEntriesError {
     /// The runtime does not read the log files: it has no installation
-    /// folder
+    /// folder, or it quit
     NotRunning,
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)

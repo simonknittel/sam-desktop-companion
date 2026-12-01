@@ -14,18 +14,20 @@ use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{
     ChannelClient, ChannelCloseReason, ChannelConfiguration, ChannelEvent, ChannelEvents,
     ChannelState, ChannelStatus, ChannelTimings, FeedEntryKeysError, FeedEntryKeysQuery,
-    PermittedEntries, RelayUrl,
+    PermittedUploads, RelayUrl,
 };
 use companion_core::protocol::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
-    ConnectionToken, ConnectorId, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysRequestContent, HelloContent, IsoDateTime, LocalAccessLayerSummary, LogEntry,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    AcknowledgementErrorCode, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
+    CapabilityId, CapabilityRule, ConnectionToken, ConnectorId, FeedEntriesContent,
+    FeedEntriesSource, FeedEntryKey, FeedEntryKeysRequestContent, HelloContent, IsoDateTime,
+    LocalAccessLayerSummary, LogEntry, ObservedStateValue, RelayCloseReason, RuntimeId,
+    RuntimeKind, RuntimeVersion, SharedDefinitions, StateCapabilityId, StateValue,
+    StateValuesContent, WalletBalanceValue,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -50,22 +52,31 @@ fn load_definitions() -> Arc<SharedDefinitions> {
     Arc::new(SharedDefinitions::load().expect("the definitions load"))
 }
 
+/// The log file connector, and the gRPC connector with `wallet_balance`
 fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
-    AnnounceContent {
-        connectors: vec![AnnouncedConnector {
-            id: ConnectorId::LogFile,
-            version: definitions.connector(ConnectorId::LogFile).version,
-            capabilities: vec![AnnouncedCapability {
-                id: CapabilityId::LogEntries,
-                version: definitions.capability(CapabilityId::LogEntries).version,
-            }],
+    let connector = |id, capability_id| AnnouncedConnector {
+        id,
+        version: definitions.connector(id).version,
+        capabilities: vec![AnnouncedCapability {
+            id: capability_id,
+            version: definitions.capability(capability_id).version,
         }],
+    };
+    let rule = |capability_id| CapabilityRule {
+        capability_id,
+        is_on: true,
+        is_filtered: false,
+    };
+    AnnounceContent {
+        connectors: vec![
+            connector(ConnectorId::LogFile, CapabilityId::LogEntries),
+            connector(ConnectorId::Grpc, CapabilityId::WalletBalance),
+        ],
         local_access_layer: LocalAccessLayerSummary {
-            capability_rules: vec![CapabilityRule {
-                capability_id: CapabilityId::LogEntries,
-                is_on: true,
-                is_filtered: false,
-            }],
+            capability_rules: vec![
+                rule(CapabilityId::LogEntries),
+                rule(CapabilityId::WalletBalance),
+            ],
         },
     }
 }
@@ -95,6 +106,20 @@ fn create_log_entries(
     }
 }
 
+fn create_wallet_balance(definitions: &SharedDefinitions, balance: i64) -> StateValuesContent {
+    StateValuesContent {
+        connector_id: ConnectorId::Grpc,
+        connector_version: definitions.connector(ConnectorId::Grpc).version,
+        values: vec![ObservedStateValue {
+            value: StateValue::WalletBalance(WalletBalanceValue { balance }),
+            capability_version: definitions.capability(CapabilityId::WalletBalance).version,
+            observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").expect("a valid time"),
+            game_environment: Some("LIVE".to_owned()),
+            game_build: None,
+        }],
+    }
+}
+
 fn get_line_numbers(message: &ReceivedMessage) -> Vec<u64> {
     assert_eq!(message.message_type, "feed_entries");
     message.content["entries"]
@@ -118,12 +143,16 @@ fn create_key(character: char) -> FeedEntryKey {
     FeedEntryKey::parse(&character.to_string().repeat(64)).expect("a valid key")
 }
 
-/// The local access layer permits each entry
-struct PermitAllEntries;
+/// The local access layer permits each entry and each state
+struct PermitAll;
 
-impl PermittedEntries for PermitAllEntries {
+impl PermittedUploads for PermitAll {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry> {
         entries
+    }
+
+    fn permits_state(&self, _: StateCapabilityId) -> bool {
+        true
     }
 }
 
@@ -253,7 +282,7 @@ impl TestChannel {
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
             announcement: create_announcement(&definitions),
             timings,
-            permitted_entries: Arc::new(PermitAllEntries),
+            permitted_uploads: Arc::new(PermitAll),
         };
         let token_source = FakeTokenSource::new(relay.relay_url.clone());
         let (client, events) =
@@ -305,7 +334,8 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
 
     let hello = connection.receive().await;
     // The desktop companion gets the own entry keys from the relay service
-    assert_eq!(hello.protocol_version, 2);
+    // (version 2) and uploads the states (version 3)
+    assert_eq!(hello.protocol_version, 3);
     hello.assert_content(
         "hello",
         HelloContent {
@@ -449,6 +479,57 @@ async fn sends_a_batch_without_an_ack_again_after_a_reconnect() {
         channel.next_event().await,
         ChannelEvent::EntriesAccepted { entry_count: 3 }
     );
+}
+
+/// A state value that the relay service refused with a temporary error, or
+/// did not answer before the end of the connection, goes up again at the
+/// rate of its capability. An accepted value does not.
+#[tokio::test]
+async fn sends_a_state_value_again_after_a_temporary_refusal_and_without_an_answer() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let minimum_interval = Duration::from_millis(
+        channel
+            .definitions
+            .capability(CapabilityId::WalletBalance)
+            .minimum_upload_interval_milliseconds,
+    );
+
+    let mut connection = channel.connect(&mut relay).await;
+    channel
+        .client
+        .observe_states(create_wallet_balance(&channel.definitions, 100))
+        .await
+        .expect("the channel runs");
+    let upload = connection.receive().await;
+    assert_eq!(upload.message_type, "state_values");
+    let sent_at = Instant::now();
+    connection
+        .send(common::refused(
+            &upload,
+            AcknowledgementErrorCode::InternalError,
+        ))
+        .await;
+
+    let first_resend = connection.receive().await;
+    assert_ne!(first_resend.id, upload.id);
+    assert_eq!(first_resend.content, upload.content);
+    // The send of the upload and the receipt of the resend have a delay
+    assert!(sent_at.elapsed() >= minimum_interval.mul_f32(0.9));
+
+    // A lost connection without a reason, before the `ack`
+    drop(connection);
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    let second_resend = second_connection.receive().await;
+    assert_eq!(second_resend.content, upload.content);
+
+    // An accepted value never goes up again
+    second_connection.acknowledge(&second_resend, None).await;
+    drop(second_connection);
+    let mut third_connection = relay.next_connection().await;
+    third_connection.welcome().await;
+    third_connection.assert_no_message(minimum_interval).await;
 }
 
 #[tokio::test]
@@ -643,4 +724,42 @@ async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {
 
     assert!(!channel.state.borrow().is_program_turned_off());
     assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
+}
+
+/// The relay service accepts one `announce` each second with a burst of 5,
+/// and counts each refusal as an error
+#[tokio::test]
+async fn sends_the_announcements_at_most_at_the_rate_of_the_relay_service() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let mut connection = channel.connect(&mut relay).await;
+    let start = Instant::now();
+
+    // Each change comes after the `ack` of the previous announcement
+    let mut announcement_count = 0;
+    for change_number in 0..10 {
+        let mut announcement = create_announcement(&channel.definitions);
+        announcement.local_access_layer.capability_rules[0].is_on = change_number % 2 == 1;
+        channel
+            .client
+            .update_announcement(announcement)
+            .await
+            .expect("the channel runs");
+
+        let Ok(message) =
+            timeout_at(start + Duration::from_millis(1_500), connection.receive()).await
+        else {
+            break;
+        };
+        assert_eq!(message.message_type, "announce");
+        connection.acknowledge(&message, None).await;
+        announcement_count += 1;
+    }
+
+    // The first `announce` of the connection, 3 more of the burst, and one
+    // after one second
+    assert!(
+        (3..=4).contains(&announcement_count),
+        "{announcement_count} announcements"
+    );
 }

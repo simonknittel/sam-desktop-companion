@@ -5,12 +5,15 @@
 use std::path::Path;
 
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
+use companion_core::grpc::GrpcConnection;
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
     TokenRequestError,
 };
 use companion_core::protocol::RelayCloseReason;
-use companion_core::runtime::{LogEntryTypeCategory, OlderEntriesError, RuntimeProblem};
+use companion_core::runtime::{
+    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, StateCapabilityRule,
+};
 
 use crate::PROGRAM_NAME;
 use crate::companion::{ConnectionState, FolderSelectionProblem, PreparationProblem};
@@ -110,7 +113,7 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
 pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
     match problem {
         RuntimeProblem::LocalAccessNotLoaded => {
-            "Deine Einstellungen der Typen konnten nicht gelesen werden. Alle Typen sind aus. Die nächste Änderung speichert sie neu."
+            "Deine Einstellungen der Typen und Spieldaten konnten nicht gelesen werden. Alle Typen und Spieldaten sind aus. Die nächste Änderung speichert sie neu."
         }
         RuntimeProblem::LocalAccessNotSaved => {
             "Deine Einstellungen konnten nicht gespeichert werden. Die Änderung wurde zurückgenommen."
@@ -159,6 +162,42 @@ pub fn log_entry_type_count_text(categories: &[LogEntryTypeCategory]) -> String 
     let types = categories.iter().flat_map(|category| &category.types);
     let on_count = types.clone().filter(|rule| rule.is_on).count();
     format!("{} von {}", on_count, types.count())
+}
+
+/// The state capabilities that are on
+pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> String {
+    let on_count = capabilities.iter().filter(|rule| rule.is_on).count();
+    format!("{} von {}", on_count, capabilities.len())
+}
+
+pub fn grpc_connection_text(connection: GrpcConnection) -> &'static str {
+    match connection {
+        GrpcConnection::Stopped => "Gestoppt",
+        GrpcConnection::Connecting => "Verbindet …",
+        GrpcConnection::Connected => "Verbunden mit dem Spiel",
+        GrpcConnection::GameNotFound => "Spiel nicht gefunden",
+        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten",
+    }
+}
+
+/// The note under the connection. None when the text of the connection is
+/// enough.
+pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'static str)> {
+    match connection {
+        GrpcConnection::GameNotFound => Some((
+            NoteTone::Info,
+            "Starte Star Citizen mit der gRPC-Schnittstelle (siehe „Anleitung“). Der Connector verbindet sich dann automatisch.",
+        )),
+        GrpcConnection::MessageNotValid => Some((
+            NoteTone::Error,
+            "Eine Nachricht des Spiels passt nicht zu diesem Programm, zum Beispiel nach einem Update des Spiels. Der Connector liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
+        )),
+        GrpcConnection::Failed => Some((
+            NoteTone::Error,
+            "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
+        )),
+        GrpcConnection::Stopped | GrpcConnection::Connecting | GrpcConnection::Connected => None,
+    }
 }
 
 /// A count with the thousands separator of German

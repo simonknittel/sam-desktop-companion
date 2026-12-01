@@ -5,16 +5,21 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::state_values::{
+    MAXIMUM_GAME_TEXT_LENGTH, NumberField, PLAYER_VITALS_NUMBERS, VEHICLE_NUMBERS,
+    WALLET_BALANCE_NUMBERS,
+};
 use super::up_parse::{
     MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, parse_up_message,
 };
 use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
+    RuntimeKind, SharedDefinitions, StateCapabilityId, UpMessageType, parse_down_message,
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
+use crate::test_support::with_float_numbers;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
@@ -62,7 +67,12 @@ fn gives_the_validity_of_each_shared_protocol_message() {
             if let Some(content) = expected["content"].as_object_mut() {
                 content.remove("unknown_field");
             }
-            assert_eq!(serialized, expected, "{}", case.description);
+            assert_eq!(
+                with_float_numbers(serialized),
+                with_float_numbers(expected),
+                "{}",
+                case.description
+            );
         }
     }
 }
@@ -181,6 +191,22 @@ fn the_enums_agree_with_the_shared_definitions() {
         texts(CapabilityId::ALL.iter().map(|value| value.as_str())),
         schema_values(UP_MESSAGE_SCHEMA, "capability_id"),
     );
+    assert_eq!(
+        texts(StateCapabilityId::ALL.iter().map(|value| value.as_str())),
+        catalog["capabilities"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter(|capability| capability["kind"] == "state")
+            .map(|capability| capability["id"].as_str().expect("a text").to_owned())
+            .collect(),
+    );
+    for state_capability_id in StateCapabilityId::ALL {
+        assert_eq!(
+            state_capability_id.as_str(),
+            state_capability_id.capability_id().as_str()
+        );
+    }
 
     // The parser of the tests takes the log entry types from the patterns
     let pattern_types: BTreeSet<String> = rules()
@@ -279,5 +305,108 @@ fn the_limits_agree_with_the_json_schema() {
     assert_eq!(
         announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
         MAXIMUM_ANNOUNCED_CAPABILITIES
+    );
+    assert_eq!(
+        content_properties(&schema, "state_values")["values"]["maxItems"],
+        StateCapabilityId::COUNT
+    );
+}
+
+/// The schema of the value of the capability in `state_values`
+fn state_value_schema<'schema>(schema: &'schema Value, capability_id: &str) -> &'schema Value {
+    content_properties(schema, "state_values")["values"]["items"]["oneOf"]
+        .as_array()
+        .expect("a list of the capabilities")
+        .iter()
+        .find(|option| option["properties"]["capability_id"]["const"] == capability_id)
+        .map(|option| &option["properties"]["value"])
+        .expect("the capability")
+}
+
+/// The option that is not null of a nullable field
+fn without_null(schema: &Value) -> &Value {
+    schema["anyOf"]
+        .as_array()
+        .and_then(|options| options.iter().find(|option| option["type"] != "null"))
+        .unwrap_or(schema)
+}
+
+/// The schema of a field of a value, for example `vehicle.speed`
+fn field_schema<'schema>(value_schema: &'schema Value, path: &str) -> &'schema Value {
+    path.split('.').fold(value_schema, |schema, name| {
+        &without_null(schema)["properties"][name]
+    })
+}
+
+fn assert_number_ranges<Value>(
+    schema: &serde_json::Value,
+    capability_id: StateCapabilityId,
+    fields: &[NumberField<Value>],
+) {
+    let value_schema = state_value_schema(schema, capability_id.as_str());
+    for field in fields {
+        let number = without_null(field_schema(value_schema, field.name));
+        assert_eq!(
+            (number["minimum"].as_f64(), number["maximum"].as_f64()),
+            (Some(field.range.minimum), Some(field.range.maximum)),
+            "{}",
+            field.name
+        );
+    }
+}
+
+/// The numbers of the schema, also in the nested objects
+fn count_numbers(schema: &Value) -> usize {
+    let schema = without_null(schema);
+    match schema["type"].as_str() {
+        Some("number" | "integer") => 1,
+        Some("object") => schema["properties"]
+            .as_object()
+            .expect("the fields")
+            .values()
+            .map(count_numbers)
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// The ranges are copies of the Zod schemas of `stateValues.ts`
+#[test]
+fn the_ranges_of_the_states_agree_with_the_json_schema() {
+    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
+
+    assert_number_ranges(
+        &schema,
+        StateCapabilityId::PlayerVitals,
+        PLAYER_VITALS_NUMBERS,
+    );
+    assert_number_ranges(&schema, StateCapabilityId::ShipStatus, VEHICLE_NUMBERS);
+    assert_number_ranges(
+        &schema,
+        StateCapabilityId::WalletBalance,
+        WALLET_BALANCE_NUMBERS,
+    );
+
+    for (capability_id, path) in [
+        (StateCapabilityId::PlayerVitals, "seat_name"),
+        (StateCapabilityId::ShipStatus, "vehicle.name"),
+        (StateCapabilityId::ShipStatus, "vehicle.class_name"),
+    ] {
+        let text = without_null(field_schema(
+            state_value_schema(&schema, capability_id.as_str()),
+            path,
+        ));
+        assert_eq!(text["minLength"], 1, "{path}");
+        assert_eq!(text["maxLength"], MAXIMUM_GAME_TEXT_LENGTH, "{path}");
+    }
+
+    // Each number of the schema has its range
+    assert_eq!(
+        PLAYER_VITALS_NUMBERS.len(),
+        count_numbers(state_value_schema(&schema, "player_vitals"))
+    );
+    assert_eq!(
+        VEHICLE_NUMBERS.len(),
+        count_numbers(&state_value_schema(&schema, "ship_status")["properties"]["vehicle"])
     );
 }

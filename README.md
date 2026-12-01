@@ -10,7 +10,7 @@ The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
 | - | - |
 | `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
-| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions and the check of the dependency age. |
+| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions, the check of the dependency age, and the recorder of the gRPC interface of the game (`record-grpc-telemetry.py`). |
 | `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
 
 ## Set up WSL2
@@ -65,7 +65,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 
 ## Run in the background
 
-- After the setup (the sign-in and the Star Citizen folder), the runtime always runs, until a sign-out or the quit of the program. The title bar of the window and the tooltip of the tray icon show the state of the connection to SAM.
+- After the sign-in, the runtime always runs, until a sign-out or the quit of the program. Only the log file connector needs the Star Citizen folder: without it, the runtime connects to SAM and runs the gRPC connector. After the setup (the sign-in and the Star Citizen folder), the title bar of the window and the tooltip of the tray icon show the state of the connection to SAM.
 - The runtime uploads automatically only the entries from the start of its reading (also after a different Star Citizen folder) and from the end of a switch, of the types that are on. The entries that wait for a reconnect stay only in memory, up to 50,000 entries, and go up after the reconnect. A connection that ends without a reconnect (for example after a refused token) removes them, and a quit or a crash loses them: nothing of the live upload is on the disk. Older entries go up only with the request under "Ältere Game Logs hochladen". The days of its date range are days in Europe/Berlin, like in the Log Analyzer of SAM. A log file that cannot be read does not stop the count: the diagnostics log gets the number of these files.
 - While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
@@ -75,6 +75,22 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
   - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
   - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.
 - The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.
+
+## gRPC connector
+
+The sub-tab "Telemetry (gRPC)" of the tab "Connectors" shows the connector. It reads `TelemetryStream` of the gRPC interface of the game on `127.0.0.1:2942` (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/grpc-interface.md)), and supplies the states `player_vitals`, `ship_status` and `wallet_balance`.
+
+- The definitions of the messages are our own definitions of LIVE 4.10.3 (`crates/core/src/grpc/telemetry.rs`). The fields that they do not have, for example the weapon and the events, never leave the computer. The names of the seat and of the vehicle are the texts as the game gives them, with the entity ids of the game (for example `AEGS_Tiburon_942389233209`).
+- The connector runs while the runtime runs. It is connected to the game from the first valid frame. A stream without data for 5 seconds ends. When the game does not answer or the stream ends, the connector connects again after a delay of up to 1 second. The upper limit of the delay doubles with each attempt without a valid frame, up to 10 seconds. A message that does not match the definitions stops the connector until the next start of the program, and the sub-tab shows a note.
+- A frame without the part of the player gives no value, a frame without the vitals or with a maximum health of 0 gives no `player_vitals`, and a frame without the status of the player gives no `wallet_balance`.
+- The three capabilities are off by default. Their rules are in the file of the local access layer. The values of a capability that is off never leave the computer.
+- The runtime announces the connector only while it is connected to the game. The channel sends a maximum of one `announce` each second with a burst of 4, below the rate of the relay service.
+- The channel uploads a changed value at most once in the minimum interval of the catalog, and the newest value at least once in the maximum interval, also without a change. A consumer shows a value as current from its arrival at the relay service, thus a value without a change goes up only when its observation is younger than the minimum interval. While the game sends frames, each frame gives a new observation. A value that the frames do not contain any more thus becomes stale at the consumers.
+- A value that the relay service did not answer before the end of the connection, or refused with a temporary error (for example `internal_error` or `rate_limit_exceeded`), goes up again as soon as the minimum interval permits, when no newer value of its capability went up or replaces it. After `capability_not_announced`, it waits for the next `announce`. A value whose `ack` the channel got (accepted, or refused with `message_not_valid`) never goes up again. The relay service ignores a value whose observation is not newer than the observation that it stored, thus a value that it stored without an `ack` changes nothing when it goes up again.
+- A value whose observation is older than the stale time of its capability (`stale_after_milliseconds` of the catalog) does not go up, also not again: the relay service would move its time to the stale limit, and a consumer would show it as current. The next newer value of the game replaces it.
+- The connector does not detect the game: each value has the environment `LIVE` and no build number. Turn the capabilities off before playing a different environment, for example the PTU.
+- A value outside the range of its schema does not go up. The diagnostics log gets the capability, the name of the field and the count, never the value.
+- `cargo test --package companion-core reads_the_values_of_the_running_game -- --ignored` reads the running game, also from WSL2, and tells no value of the game.
 
 ## Assets
 
@@ -86,7 +102,7 @@ The Windows program contains the icon of SAM as the icon resource 1 (`crates/app
 
 Run the commands in the root of the repository.
 
-- `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg.
+- `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg. With the mirrored network mode, the gRPC connector reaches the game on Windows at `127.0.0.1:2942`. WSLg has no desktop portal and no credential store: the folder dialog does not open, and the program keeps the sign-in only in memory. For a test, quit the program and set `installation_folder` in `settings.json` of the settings folder (for example `/mnt/f/…/StarCitizen`) instead of the dialog.
 - `scripts/run-on-windows.sh [--release]`: copies the working tree to a folder on the Windows drive, builds the Windows program there and starts it. Set `SAM_BASE_URL` to connect to a different SAM, for example `SAM_BASE_URL=http://localhost:3000` for the local stack.
 - `scripts/build-release.ps1` (on Windows): the reproducible release build of the Windows program. See [Reproducible builds](./docs/reproducible-builds.md).
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`: the checks before a commit.

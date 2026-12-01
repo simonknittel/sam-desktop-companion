@@ -15,10 +15,11 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, AnnounceContent, CapabilityId,
-    ConnectionToken, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, MessageId,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
-    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
+    ConnectionToken, ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource,
+    FeedEntryKey, FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent,
+    HelloContent, MessageId, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
+    SharedDefinitions, StateCapabilityId, StateValuesContent, TokenRenewalContent, UpMessage,
+    UpMessageBody, parse_down_message,
 };
 
 use super::rate_limiter::RateLimiter;
@@ -26,13 +27,21 @@ use super::socket::{
     OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
     open_socket, split_socket,
 };
+use super::state_schedule::StateSchedule;
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
     CHANNEL_PROTOCOL_VERSION, ChannelCloseReason, ChannelCommand, ChannelConfiguration,
     ChannelEvent, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
     ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery,
-    PermittedEntries,
+    PermittedUploads,
 };
+
+/// The `state_values` without an `ack` that the client remembers, to tell
+/// their answers from the answers of the batches. An older message without
+/// an answer drops out: the client ignores its answer, and the end of the
+/// connection can send its values again. The relay service ignores a value
+/// whose observation it already stored.
+const MAXIMUM_STATE_MESSAGES_WITHOUT_ACK: usize = 16;
 
 type TokenRequestFuture =
     Pin<Box<dyn Future<Output = Result<ConnectionTokenGrant, ConnectionTokenError>> + Send>>;
@@ -75,8 +84,14 @@ struct Connection {
     /// The `announce` without an `ack`. The client sends one at a time, and
     /// after its `ack` the newest announcement when it is different.
     pending_announcement: Option<(MessageId, AnnounceContent)>,
-    /// The client sends batches only for the parts of this announcement
+    /// The client sends batches and states only for the parts of this
+    /// announcement
     acknowledged_announcement: Option<AnnounceContent>,
+    /// The `state_values` without an `ack`, the oldest first
+    state_message_ids: VecDeque<MessageId>,
+    /// Quick changes of the connectors or of the local access layer do not
+    /// send more `announce` messages than the relay service accepts
+    announce_rate_limiter: RateLimiter,
     handshake_deadline: Option<Instant>,
     heartbeat_at: Option<Instant>,
     token_renewal_at: Option<Instant>,
@@ -85,8 +100,14 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest) -> Self {
+    fn new(token_request: TokenRequest, timings: &ChannelTimings) -> Self {
         Self {
+            // One less of burst than the relay service accepts, like the
+            // uploads
+            announce_rate_limiter: RateLimiter::new(
+                timings.announce_interval,
+                timings.announce_burst_size.saturating_sub(1),
+            ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
             is_welcomed: false,
@@ -96,6 +117,7 @@ impl Connection {
             renewal: None,
             pending_announcement: None,
             acknowledged_announcement: None,
+            state_message_ids: VecDeque::new(),
             handshake_deadline: None,
             heartbeat_at: None,
             token_renewal_at: None,
@@ -144,6 +166,7 @@ struct KeyRequest {
 enum Timer {
     Reconnect,
     Upload,
+    StateUpload,
     KeyRequest,
     Handshake,
     Heartbeat,
@@ -219,6 +242,24 @@ fn close_reason_of_token_error(error: ConnectionTokenError) -> Option<ChannelClo
     }
 }
 
+/// The connector and the capability with the version of the catalog are in
+/// the announcement
+fn is_state_announced(
+    definitions: &SharedDefinitions,
+    announcement: &AnnounceContent,
+    connector_id: ConnectorId,
+    connector_version: u32,
+    capability_id: StateCapabilityId,
+) -> bool {
+    let capability_id = capability_id.capability_id();
+    announcement.is_announced(
+        connector_id,
+        connector_version,
+        capability_id,
+        definitions.capability(capability_id).version,
+    )
+}
+
 pub(super) struct ChannelTask<Source> {
     definitions: Arc<SharedDefinitions>,
     token_source: Arc<Source>,
@@ -226,7 +267,7 @@ pub(super) struct ChannelTask<Source> {
     runtime_id: RuntimeId,
     runtime_version: RuntimeVersion,
     timings: ChannelTimings,
-    permitted_entries: Arc<dyn PermittedEntries>,
+    permitted_uploads: Arc<dyn PermittedUploads>,
     commands: mpsc::Receiver<ChannelCommand>,
     state_sender: watch::Sender<ChannelState>,
     events: mpsc::UnboundedSender<ChannelEvent>,
@@ -236,6 +277,7 @@ pub(super) struct ChannelTask<Source> {
     /// `log_entries` is the only feed capability of the catalog
     upload_interval: Duration,
     upload_rate_limiter: RateLimiter,
+    states: StateSchedule,
     key_request_rate_limiter: RateLimiter,
     /// Only the first request has a `feed_entry_keys_request` on the
     /// connection, because the data lane of the relay service holds 8
@@ -245,6 +287,7 @@ pub(super) struct ChannelTask<Source> {
     failed_attempt_count: u32,
     reconnect_at: Option<Instant>,
     upload_at: Option<Instant>,
+    state_upload_at: Option<Instant>,
     key_request_at: Option<Instant>,
 }
 
@@ -262,7 +305,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             runtime_version,
             announcement,
             timings,
-            permitted_entries,
+            permitted_uploads,
         } = configuration;
         let relay_limits = definitions.relay_limits();
         // One batch less of burst than the relay service accepts, because the
@@ -287,13 +330,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         Self {
             queue: UploadQueue::new(Arc::clone(&definitions)),
+            states: StateSchedule::new(&definitions),
             definitions,
             token_source: Arc::new(token_source),
             tls_configuration: Arc::new(TlsConfiguration::default()),
             runtime_id,
             runtime_version,
             timings,
-            permitted_entries,
+            permitted_uploads,
             commands,
             state_sender,
             events,
@@ -307,6 +351,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             failed_attempt_count: 0,
             reconnect_at: None,
             upload_at: None,
+            state_upload_at: None,
             key_request_at: None,
         }
     }
@@ -337,6 +382,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let mut deadlines = vec![
             (Timer::Reconnect, &mut self.reconnect_at),
             (Timer::Upload, &mut self.upload_at),
+            (Timer::StateUpload, &mut self.state_upload_at),
             (Timer::KeyRequest, &mut self.key_request_at),
         ];
         if let Some(connection) = self.connection.as_mut() {
@@ -381,6 +427,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             match timer {
                 Timer::Reconnect => self.start_attempt(),
                 Timer::Upload => self.send_waiting_batches(),
+                Timer::StateUpload => self.send_state_values(),
                 Timer::KeyRequest => self.send_key_request_page(),
                 Timer::Handshake => self.end_connection(None),
                 Timer::Heartbeat => self.send_heartbeat(),
@@ -402,6 +449,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.update_announcement(announcement)
             }
             ChannelCommand::SendFeedEntries(content) => self.send_feed_entries(content),
+            ChannelCommand::ObserveStates(content) => self.observe_states(content),
             ChannelCommand::RequestFeedEntryKeys { query, answer } => {
                 self.request_feed_entry_keys(query, answer)
             }
@@ -457,6 +505,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // back into the waiting batches
         self.close_connection();
         self.drop_queue();
+        self.states.remove_waiting(|_, _, _| true);
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
         self.publish_state();
@@ -501,15 +550,121 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// upload after the program is on again would send entries of a time in
     /// which the program was off (decision 27 and "Switches" of the concept).
     fn is_upload_permitted(&self, source: &FeedEntriesSource) -> bool {
-        // All is off by default (principle 2): a capability without a rule
-        // does not upload
-        let is_capability_on = self
-            .announcement
-            .local_access_layer
-            .capability_rules
+        self.announcement.is_capability_on(source.capability_id)
+            && !self.state.is_program_turned_off()
+    }
+
+    /// Like `is_upload_permitted()`, with the local access layer at this time
+    fn is_state_permitted(&self, capability_id: StateCapabilityId) -> bool {
+        self.announcement
+            .is_capability_on(capability_id.capability_id())
+            && !self.state.is_program_turned_off()
+            && self.permitted_uploads.permits_state(capability_id)
+    }
+
+    /// A channel that does not connect keeps no value: the values of a
+    /// stopped runtime do not go up after its next start
+    fn observe_states(&mut self, mut content: StateValuesContent) {
+        if matches!(
+            self.state.status,
+            ChannelStatus::Idle | ChannelStatus::Ended
+        ) {
+            return;
+        }
+        content
+            .values
+            .retain(|value| self.is_state_permitted(value.value.capability_id()));
+        self.states.observe(content, Instant::now());
+        self.send_state_values();
+    }
+
+    /// Removes the waiting values that the local access layer, the switch of
+    /// the organization or the newest announcement do not permit now. Then
+    /// sends the due values of the parts of the acknowledged announcement,
+    /// and schedules the next values.
+    fn send_state_values(&mut self) {
+        self.state_upload_at = None;
+        let is_permitted: Vec<bool> = StateCapabilityId::ALL
             .iter()
-            .any(|rule| rule.capability_id == source.capability_id && rule.is_on);
-        is_capability_on && !self.state.is_program_turned_off()
+            .map(|&capability_id| self.is_state_permitted(capability_id))
+            .collect();
+        self.states
+            .remove_waiting(|connector_id, connector_version, capability_id| {
+                !is_permitted[capability_id.index()]
+                    || !is_state_announced(
+                        &self.definitions,
+                        &self.announcement,
+                        connector_id,
+                        connector_version,
+                        capability_id,
+                    )
+            });
+
+        let Some(announcement) = self
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.acknowledged_announcement.as_ref())
+        else {
+            return;
+        };
+        let can_send = |connector_id, connector_version, capability_id| {
+            is_state_announced(
+                &self.definitions,
+                announcement,
+                connector_id,
+                connector_version,
+                capability_id,
+            )
+        };
+        let messages = self.states.take_due(Instant::now(), can_send);
+        self.state_upload_at = self.states.next_due_at(can_send);
+        for (message_id, content) in messages {
+            self.send_state_message(message_id, content);
+        }
+    }
+
+    fn send_state_message(&mut self, message_id: MessageId, content: StateValuesContent) {
+        let Some(connection) = self.connection.as_mut() else {
+            return;
+        };
+        let message = UpMessage {
+            id: message_id,
+            protocol_version: CHANNEL_PROTOCOL_VERSION,
+            body: UpMessageBody::StateValues(content),
+        };
+        connection.send(&message);
+        connection.state_message_ids.push_back(message.id);
+        if connection.state_message_ids.len() > MAXIMUM_STATE_MESSAGES_WITHOUT_ACK {
+            connection.state_message_ids.pop_front();
+        }
+    }
+
+    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
+    /// batches. A value goes up again as soon as the minimum interval of its
+    /// capability permits, not after `retry_delay`: the relay service accepts
+    /// this rate also after a refusal.
+    fn handle_refused_state_values(
+        &mut self,
+        message_id: &MessageId,
+        error_code: AcknowledgementErrorCode,
+    ) {
+        tracing::warn!(%error_code, "the relay service refused state values");
+        match error_code {
+            AcknowledgementErrorCode::MessageNotValid
+            | AcknowledgementErrorCode::EntriesNotValid => self.states.settle(message_id),
+            // The values wait for the `ack` of a new `announce`
+            AcknowledgementErrorCode::CapabilityNotAnnounced => {
+                self.states.send_again(message_id);
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.acknowledged_announcement = None;
+                }
+                self.send_announcement();
+            }
+            AcknowledgementErrorCode::RateLimitExceeded
+            | AcknowledgementErrorCode::TokenNotValid
+            | AcknowledgementErrorCode::InternalError => self.states.send_again(message_id),
+        }
+        self.send_state_values();
     }
 
     /// Removes the entries of a taken batch that the local access layer does
@@ -517,7 +672,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     fn keep_permitted_entries(&self, batch: &mut QueuedBatch) -> bool {
         let entries = std::mem::take(&mut batch.entries);
         let entry_count = entries.len();
-        let permitted = self.permitted_entries.select_permitted_entries(entries);
+        let permitted = self.permitted_uploads.select_permitted_entries(entries);
         let removed_count = entry_count.saturating_sub(permitted.len());
         if removed_count > 0 {
             batch.keep_entries(permitted);
@@ -548,6 +703,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         self.queue.restore_waiting(permitted_batches);
         self.send_waiting_batches();
+        self.send_state_values();
     }
 
     fn request_token(&self) -> TokenRequest {
@@ -564,7 +720,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token()));
+        self.connection = Some(Connection::new(self.request_token(), &self.timings));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }
@@ -682,6 +838,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.state.status = ChannelStatus::Connected;
         self.state.close_reason = None;
         self.publish_state();
+        self.states.forget_sent_values();
         self.apply_access_change();
         self.send_key_request_page();
     }
@@ -751,18 +908,24 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     /// Sends the newest announcement. While an `announce` waits for its
-    /// `ack`, the `ack` sends the newest announcement. Thus many quick changes
-    /// send few messages, and the relay service does not count them as errors
-    /// of its rate limit.
+    /// `ack` or for the rate, the `ack` or the timer sends the newest
+    /// announcement. Thus many quick changes send few messages, and the relay
+    /// service does not count them as errors of its rate limit.
     fn send_announcement(&mut self) {
+        let now = Instant::now();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
         if connection.pending_announcement.is_some() {
             return;
         }
+        if let Some(allowed_at) = connection.announce_rate_limiter.next_allowed_after(now) {
+            connection.announce_retry_at = Some(allowed_at);
+            return;
+        }
 
         connection.announce_retry_at = None;
+        connection.announce_rate_limiter.record(now);
         let message = UpMessage::new(
             UpMessageBody::Announce(self.announcement.clone()),
             CHANNEL_PROTOCOL_VERSION,
@@ -819,6 +982,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                         self.send_announcement();
                     }
                     self.send_waiting_batches();
+                    self.send_state_values();
                 }
                 Some(AcknowledgementErrorCode::MessageNotValid) => {}
                 Some(_) => connection.announce_retry_at = Some(now + self.timings.retry_delay),
@@ -833,6 +997,19 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         {
             if let Some(error_code) = error_code {
                 self.handle_refused_key_request(error_code);
+            }
+            return;
+        }
+
+        if let Some(position) = connection
+            .state_message_ids
+            .iter()
+            .position(|state_message_id| *state_message_id == message_id)
+        {
+            connection.state_message_ids.remove(position);
+            match error_code {
+                None => self.states.settle(&message_id),
+                Some(error_code) => self.handle_refused_state_values(&message_id, error_code),
             }
             return;
         }
@@ -1112,11 +1289,16 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     fn close_connection(&mut self) {
         self.connection = None;
         self.upload_at = None;
+        self.state_upload_at = None;
         self.key_request_at = None;
         // The relay service removes the duplicates with the key of each entry,
         // thus a resend is safe. The local access layer applies again before
         // it.
         self.queue.return_sent();
+        // The relay service ignores a value whose observation is not newer
+        // than the observation that it stored, thus the resend of a value
+        // that it stored without an `ack` changes nothing
+        self.states.send_unanswered_again();
         for request in &mut self.key_requests {
             request.pending_message_id = None;
         }
@@ -1151,6 +1333,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         } else {
             self.drop_queue();
+            self.states.remove_waiting(|_, _, _| true);
             self.state.status = ChannelStatus::Ended;
             self.state.close_reason = reason;
             self.fail_key_requests(FeedEntryKeysError::Ended);

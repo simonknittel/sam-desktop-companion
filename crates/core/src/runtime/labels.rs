@@ -1,15 +1,20 @@
-//! The German labels of the log entry types in the order of the lists of the
-//! sharing popover (`shared/definitions/labels.json`)
+//! The German labels of the sharing popover (`shared/definitions/labels.json`):
+//! the log entry types in the order of its lists, and the capabilities
+
+use std::collections::BTreeMap;
 
 use serde::Deserialize;
+use serde::de::Error as _;
 
-use super::snapshot::{LogEntryTypeCategory, LogEntryTypeRule};
+use super::snapshot::{LogEntryTypeCategory, LogEntryTypeRule, StateCapabilityRule};
+use crate::protocol::StateCapabilityId;
 
 const LABELS_JSON: &str = include_str!("../../../../shared/definitions/labels.json");
 
 #[derive(Debug, Deserialize)]
 struct LabelsFile {
     log_entry_categories: Vec<CategoryLabel>,
+    capabilities: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -50,6 +55,29 @@ pub(crate) fn load_log_entry_type_categories()
                 .collect(),
         })
         .collect())
+}
+
+/// The state capabilities in the order of the catalog with all off. The
+/// snapshot sets the rules.
+pub(crate) fn load_state_capability_rules() -> Result<Vec<StateCapabilityRule>, serde_json::Error> {
+    let labels: LabelsFile = serde_json::from_str(LABELS_JSON)?;
+    StateCapabilityId::ALL
+        .iter()
+        .map(|&capability_id| {
+            let title = labels
+                .capabilities
+                .get(capability_id.as_str())
+                .cloned()
+                .ok_or_else(|| {
+                    serde_json::Error::custom(format!("no label for {}", capability_id.as_str()))
+                })?;
+            Ok(StateCapabilityRule {
+                capability_id,
+                title,
+                is_on: false,
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

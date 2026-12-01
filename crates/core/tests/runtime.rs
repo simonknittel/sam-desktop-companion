@@ -10,18 +10,23 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::future::pending;
 use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
+use base64::Engine as _;
+use bytes::Bytes;
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{ChannelStatus, RelayUrl};
+use companion_core::grpc::GrpcConnection;
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
+    FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions, StateCapabilityId,
 };
 use companion_core::runtime::{
     InstallationFolderState, OlderEntriesState, RuntimeCommand, RuntimeConfiguration,
@@ -31,6 +36,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -140,6 +146,14 @@ fn is_type_on(snapshot: &RuntimeSnapshot, entry_type: &str) -> bool {
         .any(|rule| rule.entry_type == entry_type && rule.is_on)
 }
 
+fn announces_grpc(announcement: &Value) -> bool {
+    announcement["connectors"]
+        .as_array()
+        .expect("a list of the connectors")
+        .iter()
+        .any(|connector| connector["id"] == "grpc")
+}
+
 #[derive(Clone, Debug, Default)]
 struct RelayRecord {
     /// The entries of all `feed_entries` messages, also of the messages
@@ -149,6 +163,10 @@ struct RelayRecord {
     /// the key
     stored: BTreeMap<String, (DateTime<Utc>, String)>,
     key_requests: Vec<KeyRequest>,
+    /// The content of each `announce`
+    announcements: Vec<Value>,
+    /// The values of all `state_values` messages
+    state_values: Vec<Value>,
     is_program_turned_off: bool,
     /// The relay service records the entries, but sends no `ack` and does
     /// not keep them
@@ -159,6 +177,19 @@ struct RelayRecord {
 }
 
 impl RelayRecord {
+    /// The state values of the capability
+    fn state_values_of(&self, capability_id: StateCapabilityId) -> Vec<&Value> {
+        self.state_values
+            .iter()
+            .filter(|value| value["capability_id"] == capability_id.as_str())
+            .collect()
+    }
+
+    /// The newest announcement has the gRPC connector
+    fn is_grpc_announced(&self) -> bool {
+        self.announcements.last().is_some_and(announces_grpc)
+    }
+
     fn received_count(&self, token: &str) -> usize {
         self.received
             .iter()
@@ -322,9 +353,198 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
                 common::feed_entry_keys(message, &keys, next_page_cursor.as_ref())
             })
         }
-        // `announce`, `heartbeat` and `token_renewal`
+        "announce" => {
+            record.send_modify(|record| record.announcements.push(message.content.clone()));
+            Some(common::accepted(message, None))
+        }
+        "state_values" => {
+            let values = message.content["values"]
+                .as_array()
+                .expect("a list of values")
+                .clone();
+            record.send_modify(|record| record.state_values.extend(values));
+            Some(common::accepted(message, None))
+        }
+        // `heartbeat` and `token_renewal`
         _ => Some(common::accepted(message, None)),
     }
+}
+
+const GRPC_FRAME_CASES: &str = include_str!("../../../shared/fixtures/grpc-frames/cases.json");
+
+/// The time between two frames of the fake game
+const FRAME_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The frame of the shared test data of SAM with the description
+fn recorded_frame(description: &str) -> Bytes {
+    let cases: Value = serde_json::from_str(GRPC_FRAME_CASES).expect("the cases are JSON");
+    let frame = cases["cases"]
+        .as_array()
+        .expect("a list of the cases")
+        .iter()
+        .find(|case| case["description"] == description)
+        .and_then(|case| case["frame"].as_str())
+        .expect("the case");
+    base64::engine::general_purpose::STANDARD
+        .decode(frame)
+        .expect("a frame in Base64")
+        .into()
+}
+
+/// What the fake game does after its frames
+#[derive(Clone, Copy)]
+enum AfterFrames {
+    /// Sends the frames again and again
+    Repeat,
+    /// Keeps the stream open without data
+    Stall,
+}
+
+/// The gRPC interface of the game. `TelemetryStream` sends the frames. The
+/// drop stops the game.
+struct FakeGame {
+    address: SocketAddr,
+    stream_count: Arc<AtomicUsize>,
+    not_valid_message: Arc<tokio::sync::Notify>,
+    task: JoinHandle<()>,
+}
+
+impl FakeGame {
+    async fn start(frames: Vec<Bytes>, after_frames: AfterFrames) -> Self {
+        Self::start_on(
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            frames,
+            after_frames,
+        )
+        .await
+    }
+
+    /// Port 0 gives a free port. The port of a stopped game starts the game
+    /// again.
+    async fn start_on(address: SocketAddr, frames: Vec<Bytes>, after_frames: AfterFrames) -> Self {
+        let listener = TcpListener::bind(address).await.expect("a free port");
+        let address = listener.local_addr().expect("a local address");
+        let stream_count = Arc::new(AtomicUsize::new(0));
+        let not_valid_message = Arc::new(tokio::sync::Notify::new());
+
+        let game_stream_count = Arc::clone(&stream_count);
+        let game_not_valid_message = Arc::clone(&not_valid_message);
+        let task = tokio::spawn(async move {
+            let mut streams = tokio::task::JoinSet::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                game_stream_count.fetch_add(1, Ordering::SeqCst);
+                streams.spawn(serve_telemetry_stream(
+                    socket,
+                    frames.clone(),
+                    after_frames,
+                    Arc::clone(&game_not_valid_message),
+                ));
+            }
+        });
+        Self {
+            address,
+            stream_count,
+            not_valid_message,
+            task,
+        }
+    }
+
+    fn stream_count(&self) -> usize {
+        self.stream_count.load(Ordering::SeqCst)
+    }
+
+    /// The next message of the open stream does not match the definitions:
+    /// field 6 is a number and not a message
+    fn send_not_valid_message(&self) {
+        self.not_valid_message.notify_one();
+    }
+
+    async fn wait_for_streams(&self, stream_count: usize) {
+        timeout(WAIT_TIMEOUT, async {
+            while self.stream_count() < stream_count {
+                tokio::time::sleep(FRAME_INTERVAL).await;
+            }
+        })
+        .await
+        .expect("the streams in time");
+    }
+}
+
+impl Drop for FakeGame {
+    fn drop(&mut self) {
+        // The drop of the set of the streams closes their connections
+        self.task.abort();
+    }
+}
+
+/// One message with the framing of gRPC
+fn framed(message: &[u8]) -> Bytes {
+    let mut bytes = vec![0];
+    bytes.extend_from_slice(
+        &u32::try_from(message.len())
+            .expect("a short message")
+            .to_be_bytes(),
+    );
+    bytes.extend_from_slice(message);
+    bytes.into()
+}
+
+async fn serve_telemetry_stream(
+    socket: TcpStream,
+    frames: Vec<Bytes>,
+    after_frames: AfterFrames,
+    not_valid_message: Arc<tokio::sync::Notify>,
+) {
+    let mut connection = h2::server::handshake(socket)
+        .await
+        .expect("an HTTP/2 client");
+    let Some(Ok((request, mut respond))) = connection.accept().await else {
+        return;
+    };
+    assert_eq!(
+        request.uri().path(),
+        "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
+    );
+    let response = http::Response::builder()
+        .status(200)
+        .header("content-type", "application/grpc")
+        .body(())
+        .expect("a valid response");
+    let mut stream = respond
+        .send_response(response, false)
+        .expect("the response is sent");
+
+    let send_frames = async {
+        loop {
+            for frame in &frames {
+                if stream.send_data(framed(frame), false).is_err() {
+                    return;
+                }
+                tokio::time::sleep(FRAME_INTERVAL).await;
+            }
+            if frames.is_empty() || matches!(after_frames, AfterFrames::Stall) {
+                break;
+            }
+        }
+        pending::<()>().await;
+    };
+    // The connection sends the data while it waits for a next request
+    tokio::select! {
+        () = send_frames => {}
+        () = not_valid_message.notified() => {
+            let _ = stream.send_data(framed(&[0x30, 0x01]), false);
+            let _ = connection.accept().await;
+        }
+        _ = connection.accept() => {}
+    }
+}
+
+/// No game: nothing listens on the port
+fn address_without_game() -> SocketAddr {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("a free port")
+        .local_addr()
+        .expect("a local address")
 }
 
 /// Also makes the folder of the file
@@ -432,11 +652,27 @@ impl TestComputer {
     }
 
     fn spawn_runtime(&self, relay: &FakeRelay) -> TestRuntime {
+        self.spawn_runtime_with_game(relay, address_without_game())
+    }
+
+    fn spawn_runtime_with_game(&self, relay: &FakeRelay, grpc_address: SocketAddr) -> TestRuntime {
+        self.spawn_runtime_with_folder(relay, grpc_address, Some(self.installation_folder()))
+    }
+
+    fn spawn_runtime_with_folder(
+        &self,
+        relay: &FakeRelay,
+        grpc_address: SocketAddr,
+        installation_folder: Option<PathBuf>,
+    ) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
         timings.channel.key_page_timeout = Duration::from_secs(5);
         timings.channel.first_reconnect_delay = Duration::from_millis(100);
         timings.channel.maximum_reconnect_delay = Duration::from_millis(200);
+        timings.grpc.idle_timeout = Duration::from_millis(300);
+        timings.grpc.first_reconnect_delay = Duration::from_millis(100);
+        timings.grpc.maximum_reconnect_delay = Duration::from_millis(200);
 
         let handle = RuntimeHandle::spawn(
             RuntimeConfiguration {
@@ -444,7 +680,8 @@ impl TestComputer {
                 citizen_id: CITIZEN_ID.to_owned(),
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
-                installation_folder: Some(self.installation_folder()),
+                installation_folder,
+                grpc_address,
                 timings: Some(timings),
             },
             FakeTokenSource::new(relay.relay_url.clone()),
@@ -856,5 +1093,311 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
             )
         })
         .await;
+    runtime.handle.quit().await;
+}
+
+/// The values of a state capability that is off never leave the computer,
+/// and the fields of the frame that no state contains never leave the
+/// computer. The gRPC connector is in the announcement only while the game
+/// runs.
+#[tokio::test]
+async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    // The values change at each frame
+    let game = FakeGame::start(
+        vec![
+            recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar"),
+            recorded_frame("Flight in space with boost: the altitude above the ground is null"),
+        ],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.grpc.connection == GrpcConnection::Connected
+                && snapshot.channel.status == ChannelStatus::Connected
+        })
+        .await;
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert!(relay.record().state_values.is_empty());
+
+    for capability_id in [
+        StateCapabilityId::PlayerVitals,
+        StateCapabilityId::ShipStatus,
+    ] {
+        runtime.send(RuntimeCommand::SetStateCapability {
+            capability_id,
+            is_on: true,
+        });
+    }
+    relay
+        .wait_for(|record| {
+            !record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .is_empty()
+                && !record
+                    .state_values_of(StateCapabilityId::ShipStatus)
+                    .is_empty()
+        })
+        .await;
+    let record = relay.record();
+    for capability_id in [
+        StateCapabilityId::PlayerVitals,
+        StateCapabilityId::ShipStatus,
+    ] {
+        assert_eq!(
+            record.state_values_of(capability_id)[0]["capability_version"],
+            DEFINITIONS
+                .capability(capability_id.capability_id())
+                .version
+        );
+    }
+    let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
+    assert_eq!(player_vitals["game_environment"], "LIVE");
+    assert_eq!(player_vitals["game_build"], Value::Null);
+    assert_eq!(
+        player_vitals["value"]["seat_name"],
+        "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
+    );
+    let vehicle = &record.state_values_of(StateCapabilityId::ShipStatus)[0]["value"]["vehicle"];
+    assert_eq!(vehicle["name"], "AEGS_Tiburon_942389233209");
+    assert_eq!(vehicle["class_name"], "AEGS_Tiburon");
+
+    // A capability that turns off stops its next values. The other
+    // capability goes up after its minimum interval.
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: false,
+    });
+    runtime
+        .wait_for(|snapshot| {
+            snapshot
+                .grpc
+                .capabilities
+                .iter()
+                .all(|rule| rule.capability_id != StateCapabilityId::PlayerVitals || !rule.is_on)
+        })
+        .await;
+    let player_vitals_count = relay
+        .record()
+        .state_values_of(StateCapabilityId::PlayerVitals)
+        .len();
+    let ship_status_count = relay
+        .record()
+        .state_values_of(StateCapabilityId::ShipStatus)
+        .len();
+    relay
+        .wait_for(|record| {
+            record.state_values_of(StateCapabilityId::ShipStatus).len() > ship_status_count
+        })
+        .await;
+    let record = relay.record();
+    assert_eq!(
+        record
+            .state_values_of(StateCapabilityId::PlayerVitals)
+            .len(),
+        player_vitals_count
+    );
+    assert!(
+        record
+            .state_values_of(StateCapabilityId::WalletBalance)
+            .is_empty()
+    );
+    // No state contains the weapons of the seat (field 4.4), because the
+    // meaning of some of their fields is not known. Thus the weapon
+    // `HRST_LaserBeam_Tiburon_942389233380` of the frames stays on the
+    // computer.
+    let weapon_entity_id = "942389233380";
+    let uploads = serde_json::to_string(&record.state_values).expect("JSON");
+    assert!(!uploads.contains(weapon_entity_id));
+
+    // The game stops
+    drop(game);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
+    relay.wait_for(|record| !record.is_grpc_announced()).await;
+    runtime.handle.quit().await;
+}
+
+/// The game stops, its port stays closed for some attempts of the connector,
+/// and the game starts again on the same port. Then the connector is
+/// connected again and uploads the values of the new frames.
+#[tokio::test]
+async fn the_connector_connects_again_after_a_restart_of_the_game() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame(
+            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
+        )],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let game_address = game.address;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game_address);
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: true,
+    });
+    relay
+        .wait_for(|record| {
+            record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .iter()
+                .any(|value| {
+                    value["value"]["seat_name"] == "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
+                })
+        })
+        .await;
+
+    drop(game);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
+    relay.wait_for(|record| !record.is_grpc_announced()).await;
+    // Longer than some reconnect delays of the test
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::GameNotFound
+    );
+
+    let game = FakeGame::start_on(
+        game_address,
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+    relay
+        .wait_for(|record| {
+            record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .last()
+                .is_some_and(|value| value["value"]["seat_name"].is_null())
+        })
+        .await;
+    assert_eq!(game.stream_count(), 1);
+    runtime.handle.quit().await;
+}
+
+/// The gRPC connector needs only the port of the game. Without the Star
+/// Citizen folder, the runtime connects to SAM and uploads the values of the
+/// game, and only the log file connector waits for the folder.
+#[tokio::test]
+async fn the_grpc_connector_runs_without_the_installation_folder() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let mut runtime = computer.spawn_runtime_with_folder(&relay, game.address, None);
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: true,
+    });
+    let snapshot = runtime
+        .wait_for(|snapshot| {
+            snapshot.grpc.connection == GrpcConnection::Connected
+                && snapshot.channel.status == ChannelStatus::Connected
+        })
+        .await;
+    assert_eq!(snapshot.status, RuntimeStatus::Stopped);
+    assert_eq!(
+        snapshot.installation_folder,
+        InstallationFolderState::NotSelected
+    );
+    relay
+        .wait_for(|record| {
+            !record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .is_empty()
+        })
+        .await;
+    let announced_connectors = |record: &RelayRecord| -> Vec<String> {
+        record.announcements.last().expect("an announcement")["connectors"]
+            .as_array()
+            .expect("a list of the connectors")
+            .iter()
+            .map(|connector| connector["id"].as_str().expect("an id").to_owned())
+            .collect()
+    };
+    assert_eq!(announced_connectors(&relay.record()), ["grpc"]);
+
+    runtime.send(RuntimeCommand::SelectInstallationFolder(
+        computer.installation_folder(),
+    ));
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.status == RuntimeStatus::Reading
+                && snapshot.grpc.connection == GrpcConnection::Connected
+        })
+        .await;
+    relay
+        .wait_for(|record| announced_connectors(record) == ["log_file", "grpc"])
+        .await;
+    runtime.handle.quit().await;
+}
+
+/// The connector is connected only with the first valid frame. The idle
+/// timeout ends a stream without data, and the connector tries again.
+#[tokio::test]
+async fn a_stream_without_frames_does_not_announce_the_connector() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(Vec::new(), AfterFrames::Stall).await;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime
+        .wait_for(|snapshot| snapshot.channel.status == ChannelStatus::Connected)
+        .await;
+
+    game.wait_for_streams(3).await;
+    assert!(!relay.record().announcements.iter().any(announces_grpc));
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::GameNotFound
+    );
+    runtime.handle.quit().await;
+}
+
+/// The connector stops at a message that does not match the definitions,
+/// and leaves the announcement
+#[tokio::test]
+async fn a_message_that_does_not_match_the_definitions_stops_the_connector() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+
+    game.send_not_valid_message();
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::MessageNotValid)
+        .await;
+    relay.wait_for(|record| !record.is_grpc_announced()).await;
+
+    // The connector task ended, and it does not connect again
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::MessageNotValid
+    );
+    assert_eq!(game.stream_count(), 1);
     runtime.handle.quit().await;
 }

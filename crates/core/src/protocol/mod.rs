@@ -11,6 +11,7 @@ mod definitions;
 mod enums;
 mod messages;
 mod parse;
+mod state_values;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -18,11 +19,12 @@ mod up_parse;
 mod values;
 
 pub use definitions::{
-    CapabilityDefinition, ConnectorDefinition, DefinitionsError, RelayLimits, SharedDefinitions,
+    CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits, RelayLimits,
+    SharedDefinitions, StateLimits,
 };
 pub use enums::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, UpMessageType,
+    RuntimeKind, StateCapabilityId, UpMessageType,
 };
 pub use messages::{
     AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
@@ -32,6 +34,10 @@ pub use messages::{
     WelcomeContent,
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
+pub use state_values::{
+    CountermeasureCounts, ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue,
+    StateValue, StateValuesContent, VehiclePower, VehicleStatus, WalletBalanceValue,
+};
 pub(crate) use values::utf16_length;
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
