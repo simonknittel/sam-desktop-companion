@@ -6,14 +6,23 @@
 
 mod connector;
 mod framing;
+mod game_detection;
 mod mapping;
 mod telemetry;
+mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
 pub(crate) use connector::GrpcConnector;
+pub use game_detection::DetectedGame;
+pub(crate) use game_detection::GameFinder;
+pub use user_configuration::{GrpcServerLines, PortLine, SwitchLine, UserConfigurationState};
+pub(crate) use user_configuration::{
+    DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
+    check_environment_folders, enable_grpc_server,
+};
 
 use crate::protocol::{IsoDateTime, StateValue};
 

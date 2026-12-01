@@ -19,7 +19,7 @@ const LOG_FILE_EXTENSION: &str = ".log";
 
 /// The launcher writes this file into each environment folder. An
 /// environment folder of a game that never started has no `Game.log` yet.
-const BUILD_MANIFEST_FILE_NAME: &str = "build_manifest.id";
+pub(crate) const BUILD_MANIFEST_FILE_NAME: &str = "build_manifest.id";
 
 /// The name of the installation folder in the folder of the launcher
 /// (`Roberts Space Industries`)

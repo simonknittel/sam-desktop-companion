@@ -31,7 +31,9 @@ pub use log_entry_hash::create_log_entry_hash;
 pub use selection::EntryWindow;
 
 pub(crate) use file_system::{
-    FileSystemLogFile, LOG_FOLDER_READ_INTERVAL, LogFileListing, list_log_files,
+    BUILD_MANIFEST_FILE_NAME, FileSystemLogFile, LIVE_LOG_FILE_NAME, LOG_FOLDER_READ_INTERVAL,
+    LogFileListing, list_environment_folders, list_log_files,
 };
+pub(crate) use header::LogFileHeaderRule;
 pub(crate) use reader::{LogFile, LogFileReader, RawMatch};
 pub(crate) use selection::{find_oldest_session_start, local_time_to_utc, select_log_files};
