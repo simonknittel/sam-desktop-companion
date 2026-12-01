@@ -393,16 +393,117 @@ impl OutOfRangeCounts {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
-    use tokio::sync::watch;
-
     use bytes::Bytes;
-    use tokio::time::Instant;
+    use tokio::net::TcpListener;
+    use tokio::sync::watch;
+    use tokio::time::{Instant, timeout};
 
-    use super::{GrpcConnector, RepeatedFrames};
-    use crate::grpc::{DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GrpcConnectorState, GrpcTimings};
+    use super::{AbortOnDrop, GRPC_CONTENT_TYPE, GrpcConnector, RepeatedFrames};
+    use crate::grpc::{
+        DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GrpcConnection, GrpcConnectorState, GrpcTimings,
+    };
     use crate::log_file::LogFileHeaderRule;
+
+    /// Two frames with a field that the definitions do not have
+    const FRAME: &[u8] = &[0x08, 0x01];
+    const OTHER_FRAME: &[u8] = &[0x08, 0x02];
+
+    /// A game on a free port with one stream: it sends the current frame of
+    /// `frame` every 20 milliseconds
+    async fn serve_frames(listener: TcpListener, frame: watch::Receiver<Bytes>) {
+        let (socket, _) = listener.accept().await.expect("a client");
+        let mut connection = h2::server::handshake(socket)
+            .await
+            .expect("an HTTP/2 client");
+        let Some(Ok((_, mut respond))) = connection.accept().await else {
+            return;
+        };
+        let response = http::Response::builder()
+            .status(200)
+            .header(http::header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
+            .body(())
+            .expect("a valid response");
+        let mut stream = respond
+            .send_response(response, false)
+            .expect("the response is sent");
+        let send_frames = async {
+            loop {
+                let message = frame.borrow().clone();
+                let mut framed = vec![0];
+                framed.extend_from_slice(
+                    &u32::try_from(message.len())
+                        .expect("a short message")
+                        .to_be_bytes(),
+                );
+                framed.extend_from_slice(&message);
+                if stream.send_data(framed.into(), false).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        // The connection sends the data while it waits for a next request
+        tokio::select! {
+            () = send_frames => {}
+            _ = connection.accept() => {}
+        }
+    }
+
+    /// During the pause, the state of the connector does not change: the
+    /// runtime gets no new observation, and the connection stays
+    #[tokio::test]
+    async fn identical_frames_give_no_new_observation_until_a_frame_differs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let address = listener.local_addr().expect("a local address");
+        let (frame, frame_receiver) = watch::channel(Bytes::from_static(FRAME));
+        let _game = AbortOnDrop(tokio::spawn(serve_frames(listener, frame_receiver)));
+
+        let (sender, mut state) = watch::channel(GrpcConnectorState::default());
+        let finder = GameFinder {
+            installation_folder: None,
+            default_address: address,
+            header_rule: LogFileHeaderRule::load().expect("the header rule"),
+        };
+        let repeated_frame_limit = Duration::from_millis(200);
+        let timings = GrpcTimings {
+            start_delay: Duration::from_millis(10),
+            repeated_frame_limit,
+            ..GrpcTimings::new()
+        };
+        let _connector = GrpcConnector::spawn(finder, timings, sender);
+
+        let wait = Duration::from_secs(5);
+        timeout(wait, state.wait_for(|state| state.observation.is_some()))
+            .await
+            .expect("an observation in time")
+            .expect("the connector runs");
+        tokio::time::sleep(repeated_frame_limit * 2).await;
+        let paused = state
+            .borrow_and_update()
+            .observation
+            .clone()
+            .expect("an observation");
+        tokio::time::sleep(repeated_frame_limit * 2).await;
+        assert!(!state.has_changed().expect("the connector runs"));
+        assert_eq!(state.borrow().connection, GrpcConnection::Connected);
+
+        frame.send_replace(Bytes::from_static(OTHER_FRAME));
+        timeout(
+            wait,
+            state.wait_for(|state| {
+                state
+                    .observation
+                    .as_ref()
+                    .is_some_and(|observation| !Arc::ptr_eq(observation, &paused))
+            }),
+        )
+        .await
+        .expect("a new observation in time")
+        .expect("the connector runs");
+    }
 
     /// Like the main menu of the game: the same frame for longer than the
     /// limit, then a different frame

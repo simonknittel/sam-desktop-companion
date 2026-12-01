@@ -1825,11 +1825,14 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
 async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
+    // Only folders without `Game.log`: the connector takes LIVE (see
+    // `set_grpc_server_turns_the_lines_of_user_cfg_on_and_off`)
     let previous_file = "g_language = english\r\n";
-    computer.write_file_of_environment("LIVE", "USER.cfg", previous_file);
-    let live_folder = computer.environment_folder("LIVE");
+    computer.write_build_manifest("HOTFIX", "13300002");
+    computer.write_file_of_environment("HOTFIX", "USER.cfg", previous_file);
+    let hotfix_folder = computer.environment_folder("HOTFIX");
     // A folder with the name of the temporary file of the atomic write
-    fs::create_dir(live_folder.join("USER.cfg.tmp")).expect("a folder");
+    fs::create_dir(hotfix_folder.join("USER.cfg.tmp")).expect("a folder");
     // A line in the style of the console of the game
     let console_file = "grpc.client.server.port 2943\r\n";
     computer.write_build_manifest("PTU", "13248297");
@@ -1838,12 +1841,12 @@ async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
 
     let mut runtime = computer.spawn_runtime(&relay);
     runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
+        .wait_for(|snapshot| environment_names(snapshot) == ["HOTFIX", "LIVE", "PTU"])
         .await;
-    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &live_folder, true).await;
+    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &hotfix_folder, true).await;
     assert_eq!(write, UserConfigurationWrite::Failed);
     assert_eq!(
-        environment(&snapshot, "LIVE").user_configuration,
+        environment(&snapshot, "HOTFIX").user_configuration,
         UserConfigurationState::Read(GrpcServerLines {
             server_enabled: SwitchLine::Missing,
             port: PortLine::Missing,
@@ -1851,13 +1854,13 @@ async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
         })
     );
     assert_eq!(
-        fs::read_to_string(live_folder.join("USER.cfg")).expect("the file"),
+        fs::read_to_string(hotfix_folder.join("USER.cfg")).expect("the file"),
         previous_file
     );
-    let backups = backup_copies(&live_folder);
+    let backups = backup_copies(&hotfix_folder);
     assert_eq!(backups.len(), 1);
     assert_eq!(
-        fs::read_to_string(live_folder.join(&backups[0])).expect("the backup copy"),
+        fs::read_to_string(hotfix_folder.join(&backups[0])).expect("the backup copy"),
         previous_file
     );
 
