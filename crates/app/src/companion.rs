@@ -15,7 +15,7 @@ use companion_core::login::{
 use companion_core::protocol::{RuntimeVersion, StateCapabilityId};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
-    UserConfigurationRequestId,
+    UserConfigurationRequestId, UserConfigurationWrite,
 };
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
@@ -104,7 +104,20 @@ struct ActiveRuntime {
     citizen_id: String,
     handle: RuntimeHandle,
     snapshot: RuntimeSnapshot,
+    /// `Companion::last_user_configuration_request` at the start: the
+    /// requests up to this number went to an earlier runtime
+    last_request_before_start: u64,
     _snapshot_task: Task<()>,
+}
+
+/// A request of `Companion::set_grpc_server`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserConfigurationRequestState {
+    Waiting,
+    Done(UserConfigurationWrite),
+    /// The runtime that got the request stopped. It possibly changed the
+    /// file.
+    Lost,
 }
 
 /// A login that waits for the browser. Its task ends by itself, also after
@@ -462,6 +475,7 @@ impl Companion {
             citizen_id,
             handle,
             snapshot,
+            last_request_before_start: self.last_user_configuration_request,
             _snapshot_task: snapshot_task,
         }));
     }
@@ -562,21 +576,45 @@ impl Companion {
 
     /// Turns the telemetry of the environment folder on or off.
     /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot.
-    /// `GrpcConnectorSnapshot::user_configuration_write` gets the result
-    /// with the returned id.
+    /// Give the returned id to [`Self::user_configuration_request_state`].
+    /// None without a running runtime.
     pub fn set_grpc_server(
         &mut self,
         environment_folder: PathBuf,
         is_on: bool,
-    ) -> UserConfigurationRequestId {
+    ) -> Option<UserConfigurationRequestId> {
+        let RuntimeSlot::Ready(runtime) = &self.runtime else {
+            return None;
+        };
         self.last_user_configuration_request += 1;
         let request_id = UserConfigurationRequestId(self.last_user_configuration_request);
-        self.send(RuntimeCommand::SetGrpcServer {
-            request_id,
-            environment_folder,
-            is_on,
-        });
-        request_id
+        runtime
+            .handle
+            .send(RuntimeCommand::SetGrpcServer {
+                request_id,
+                environment_folder,
+                is_on,
+            })
+            .ok()?;
+        Some(request_id)
+    }
+
+    pub fn user_configuration_request_state(
+        &self,
+        request_id: UserConfigurationRequestId,
+    ) -> UserConfigurationRequestState {
+        let RuntimeSlot::Ready(runtime) = &self.runtime else {
+            return UserConfigurationRequestState::Lost;
+        };
+        if request_id.0 <= runtime.last_request_before_start {
+            return UserConfigurationRequestState::Lost;
+        }
+        match runtime.snapshot.grpc.user_configuration_write {
+            Some(result) if result.request_id == request_id => {
+                UserConfigurationRequestState::Done(result.write)
+            }
+            Some(_) | None => UserConfigurationRequestState::Waiting,
+        }
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {

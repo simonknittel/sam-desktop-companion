@@ -18,6 +18,7 @@ use gpui_kit::{
 
 use super::components::{ButtonKind, button, collapsible, note, secondary_text, status_indicator};
 use super::{MainWindow, Part};
+use crate::companion::UserConfigurationRequestState;
 use crate::texts::NoteTone;
 
 /// The telemetry of one environment folder
@@ -250,12 +251,16 @@ impl MainWindow {
         let request_id = self.companion.update(cx, |companion, _| {
             companion.set_grpc_server(change.environment_folder.clone(), change.is_on)
         });
-        change.stage = TelemetryChangeStage::Writing(request_id);
+        change.stage = match request_id {
+            Some(request_id) => TelemetryChangeStage::Writing(request_id),
+            None => TelemetryChangeStage::Failed,
+        };
         cx.notify();
     }
 
     /// At each change of the companion: a successful write closes the
-    /// dialog, and the row shows the new state
+    /// dialog, and the row shows the new state. A stop of the runtime
+    /// before the result is an error.
     pub(super) fn handle_telemetry_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(TelemetryChange {
             stage: TelemetryChangeStage::Writing(request_id),
@@ -264,24 +269,23 @@ impl MainWindow {
         else {
             return;
         };
-        let Some(result) = self
+
+        let stage = match self
             .companion
             .read(cx)
-            .snapshot()
-            .and_then(|snapshot| snapshot.grpc.user_configuration_write)
-            .filter(|result| result.request_id == request_id)
-        else {
-            return;
-        };
-
-        let stage = match result.write {
-            UserConfigurationWrite::Done => {
+            .user_configuration_request_state(request_id)
+        {
+            UserConfigurationRequestState::Waiting => return,
+            UserConfigurationRequestState::Done(UserConfigurationWrite::Done) => {
                 self.telemetry_change = None;
                 window.close_dialog(cx);
                 return;
             }
-            UserConfigurationWrite::NotChangeable => TelemetryChangeStage::NotChangeable,
-            UserConfigurationWrite::Failed => TelemetryChangeStage::Failed,
+            UserConfigurationRequestState::Done(UserConfigurationWrite::NotChangeable) => {
+                TelemetryChangeStage::NotChangeable
+            }
+            UserConfigurationRequestState::Done(UserConfigurationWrite::Failed)
+            | UserConfigurationRequestState::Lost => TelemetryChangeStage::Failed,
         };
         if let Some(change) = &mut self.telemetry_change {
             change.stage = stage;
