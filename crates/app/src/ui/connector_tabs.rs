@@ -86,8 +86,8 @@ impl MainWindow {
 
     pub(super) fn render_connectors_tab(&self, cx: &Context<Self>) -> AnyElement {
         let content = match self.connector_tab {
-            ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
             ConnectorTab::Grpc => self.render_grpc_tab(cx),
+            ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
         };
         v_flex()
             .gap_4()

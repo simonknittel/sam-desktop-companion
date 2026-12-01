@@ -114,18 +114,19 @@ impl MainTab {
 /// sub-tabs of the runtimes in the sharing popover of SAM
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectorTab {
-    GameLogs,
     Grpc,
+    GameLogs,
 }
 
 impl ConnectorTab {
-    const ALL: [Self; 2] = [Self::GameLogs, Self::Grpc];
+    /// The gRPC connector is the main feature of the program
+    const ALL: [Self; 2] = [Self::Grpc, Self::GameLogs];
 
     /// The labels of the connectors of the sharing popover
     fn label(self) -> &'static str {
         match self {
-            Self::GameLogs => "Game Logs",
             Self::Grpc => "Telemetry (gRPC)",
+            Self::GameLogs => "Game Logs",
         }
     }
 }
@@ -216,7 +217,7 @@ impl MainWindow {
         Self {
             companion,
             tab: MainTab::Connectors,
-            connector_tab: ConnectorTab::GameLogs,
+            connector_tab: ConnectorTab::Grpc,
             open_parts: HashSet::new(),
             scroll_handle,
             part_anchors,
