@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -15,6 +16,7 @@ use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
@@ -235,6 +237,7 @@ async fn read_stream(
     // The connector is connected to the game only with the first valid frame
     let mut has_frames = false;
     let mut decoder = MessageDecoder::default();
+    let mut repeated_frames = RepeatedFrames::default();
     loop {
         let chunk = match tokio::time::timeout(timings.idle_timeout, stream.body.data()).await {
             Ok(Some(Ok(chunk))) => chunk,
@@ -272,6 +275,9 @@ async fn read_stream(
                     return StreamEnd::MessageNotValid;
                 }
             };
+            if repeated_frames.is_paused(&message, Instant::now(), timings.repeated_frame_limit) {
+                continue;
+            }
             let frame = match TelemetryFrame::decode(message) {
                 Ok(frame) => frame,
                 // The error names the message and the field, but no value
@@ -304,6 +310,42 @@ async fn read_stream(
         StreamEnd::Ended
     } else {
         StreamEnd::NotReached
+    }
+}
+
+/// The byte-identical frames of a stream. In the main menu, the game repeats
+/// the last frame of the universe until it quits. Thus the frames show a
+/// player in the universe. After `GrpcTimings::repeated_frame_limit`, the
+/// frames give no values until a frame differs: the values at the consumers
+/// become stale.
+#[derive(Default)]
+struct RepeatedFrames {
+    /// The last message, and the arrival of its first copy
+    last: Option<(Bytes, Instant)>,
+    is_paused: bool,
+}
+
+impl RepeatedFrames {
+    /// True when the message gives no values
+    fn is_paused(&mut self, message: &Bytes, now: Instant, limit: Duration) -> bool {
+        match &self.last {
+            Some((last_message, first_arrival)) if last_message == message => {
+                if !self.is_paused && now.saturating_duration_since(*first_arrival) >= limit {
+                    self.is_paused = true;
+                    tracing::info!(
+                        "the frames of the game stay the same: the gRPC connector gives no values"
+                    );
+                }
+            }
+            _ => {
+                if self.is_paused {
+                    self.is_paused = false;
+                    tracing::info!("the frames of the game change again");
+                }
+                self.last = Some((message.clone(), now));
+            }
+        }
+        self.is_paused
     }
 }
 
@@ -355,9 +397,44 @@ mod tests {
 
     use tokio::sync::watch;
 
-    use super::GrpcConnector;
+    use bytes::Bytes;
+    use tokio::time::Instant;
+
+    use super::{GrpcConnector, RepeatedFrames};
     use crate::grpc::{DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GrpcConnectorState, GrpcTimings};
     use crate::log_file::LogFileHeaderRule;
+
+    /// Like the main menu of the game: the same frame for longer than the
+    /// limit, then a different frame
+    #[test]
+    fn identical_frames_give_no_values_after_the_limit_until_a_frame_differs() {
+        let limit = Duration::from_secs(10);
+        let start = Instant::now();
+        let mut frames = RepeatedFrames::default();
+        let mut is_paused = |frame: &Bytes, milliseconds: u64| {
+            frames.is_paused(frame, start + Duration::from_millis(milliseconds), limit)
+        };
+        let universe = Bytes::from_static(&[0x0a, 0x02, 0x08, 0x01]);
+        let other = Bytes::from_static(&[0x0a, 0x02, 0x08, 0x02]);
+
+        // In the universe, a frame repeats for a short time
+        for second in 0..20 {
+            let frame = if second % 2 == 0 { &universe } else { &other };
+            assert!(!is_paused(frame, second * 1_000));
+            assert!(!is_paused(frame, second * 1_000 + 999));
+        }
+
+        assert!(!is_paused(&universe, 20_000));
+        assert!(!is_paused(&universe, 29_999));
+        assert!(is_paused(&universe, 30_000));
+        assert!(is_paused(&universe, 90_000));
+
+        // A different frame gives values again, and starts the time again
+        assert!(!is_paused(&other, 90_066));
+        assert!(!is_paused(&universe, 90_133));
+        assert!(!is_paused(&universe, 100_132));
+        assert!(is_paused(&universe, 100_133));
+    }
 
     /// A smoke test against the running game on the default port, also from
     /// WSL2. It tells no value of the game.

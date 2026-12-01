@@ -408,6 +408,8 @@ enum AfterFrames {
 /// drop stops the game.
 struct FakeGame {
     address: SocketAddr,
+    /// The frames that each stream sends from its next round
+    frames: watch::Sender<Vec<Bytes>>,
     stream_count: Arc<AtomicUsize>,
     not_valid_message: Arc<tokio::sync::Notify>,
     task: JoinHandle<()>,
@@ -428,6 +430,7 @@ impl FakeGame {
     async fn start_on(address: SocketAddr, frames: Vec<Bytes>, after_frames: AfterFrames) -> Self {
         let listener = TcpListener::bind(address).await.expect("a free port");
         let address = listener.local_addr().expect("a local address");
+        let (frames, frames_receiver) = watch::channel(frames);
         let stream_count = Arc::new(AtomicUsize::new(0));
         let not_valid_message = Arc::new(tokio::sync::Notify::new());
 
@@ -439,7 +442,7 @@ impl FakeGame {
                 game_stream_count.fetch_add(1, Ordering::SeqCst);
                 streams.spawn(serve_telemetry_stream(
                     socket,
-                    frames.clone(),
+                    frames_receiver.clone(),
                     after_frames,
                     Arc::clone(&game_not_valid_message),
                 ));
@@ -447,10 +450,16 @@ impl FakeGame {
         });
         Self {
             address,
+            frames,
             stream_count,
             not_valid_message,
             task,
         }
+    }
+
+    /// The streams send these frames after the frames of their round
+    fn change_frames(&self, frames: Vec<Bytes>) {
+        self.frames.send_replace(frames);
     }
 
     fn stream_count(&self) -> usize {
@@ -495,7 +504,7 @@ fn framed(message: &[u8]) -> Bytes {
 
 async fn serve_telemetry_stream(
     socket: TcpStream,
-    frames: Vec<Bytes>,
+    frames: watch::Receiver<Vec<Bytes>>,
     after_frames: AfterFrames,
     not_valid_message: Arc<tokio::sync::Notify>,
 ) {
@@ -520,6 +529,7 @@ async fn serve_telemetry_stream(
 
     let send_frames = async {
         loop {
+            let frames = frames.borrow().clone();
             for frame in &frames {
                 if stream.send_data(framed(frame), false).is_err() {
                     return;
@@ -1268,6 +1278,60 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     relay.wait_for(|record| !record.is_grpc_announced()).await;
+    runtime.handle.quit().await;
+}
+
+/// In the main menu, the game repeats the last frame of the universe. After
+/// the limit, the frames give no values, and the connection stays open. The
+/// first different frame gives values again. Without new values, the
+/// channel sends no value without a change (see `state_schedule`).
+#[tokio::test]
+async fn identical_frames_give_no_values_until_a_frame_differs() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame(
+            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
+        )],
+        AfterFrames::Repeat,
+    )
+    .await;
+    let repeated_frame_limit = Duration::from_millis(300);
+    let grpc_timings = GrpcTimings {
+        idle_timeout: Duration::from_millis(300),
+        repeated_frame_limit,
+        ..GrpcTimings::new()
+    };
+    let runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game.address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::ShipStatus,
+        is_on: true,
+    });
+    relay
+        .wait_for(|record| record.state_values_of(StateCapabilityId::ShipStatus).len() == 1)
+        .await;
+
+    tokio::time::sleep(repeated_frame_limit * 3).await;
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::Connected
+    );
+
+    game.change_frames(vec![recorded_frame(
+        "Flight in space with boost: the altitude above the ground is null",
+    )]);
+    relay
+        .wait_for(|record| record.state_values_of(StateCapabilityId::ShipStatus).len() == 2)
+        .await;
+    let record = relay.record();
+    let values = record.state_values_of(StateCapabilityId::ShipStatus);
+    assert_ne!(values[0]["value"], values[1]["value"]);
+    assert_eq!(game.stream_count(), 1);
     runtime.handle.quit().await;
 }
 

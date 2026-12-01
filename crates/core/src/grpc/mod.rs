@@ -48,6 +48,11 @@ pub struct GrpcTimings {
     /// ended. The recordings have gaps of a maximum of 292 milliseconds
     /// between two frames.
     pub idle_timeout: Duration,
+    /// The longest time of byte-identical frames that give values. After
+    /// it, the frames give no values until a frame differs, and the
+    /// connection stays open. In the main menu, the game repeats the last
+    /// frame of the universe until it quits.
+    pub repeated_frame_limit: Duration,
     /// The delay before the first try after the start of the connector
     pub start_delay: Duration,
     /// The delays before the first tries of a cycle. A cycle starts after
@@ -62,6 +67,10 @@ impl GrpcTimings {
         Self {
             connect_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
+            // In the recordings of the universe, identical frames lasted
+            // approximately 1 second, once 43 seconds at the end of an EVA
+            // (decision of the owner on 2026-12-01, issue #2275 of SAM)
+            repeated_frame_limit: Duration::from_secs(10),
             start_delay: Duration::from_secs(1),
             // The program does not detect the process of the game. Thus it
             // finds a started game at the next try.

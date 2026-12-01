@@ -20,7 +20,8 @@
 //! - A value without a change goes up only when its observation is younger
 //!   than the minimum interval. While the game sends frames, each frame
 //!   gives a new observation. A value that the frames do not contain any
-//!   more thus becomes stale at the consumers.
+//!   more thus becomes stale at the consumers, also a value of the frames
+//!   that the connector ignores because they stay the same.
 //! - No value goes up when its observation is older than the stale time of
 //!   its capability: the relay service would also move its time to the stale
 //!   limit, and the history would get a wrong time.
@@ -489,8 +490,9 @@ mod tests {
         assert_eq!(sent_balances(&mut schedule, at(80_000)), [90]);
     }
 
-    /// The game sends frames, but the frames do not contain the capability
-    /// any more after 100 milliseconds
+    /// After 100 milliseconds, the frames of the game do not contain the
+    /// capability any more, or the connector gives no values because the
+    /// frames stay the same (the main menu of the game)
     #[test]
     fn sends_a_value_without_a_change_only_with_a_recent_observation() {
         let definitions = SharedDefinitions::load().unwrap();
