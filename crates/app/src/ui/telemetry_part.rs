@@ -13,14 +13,20 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    px,
 };
 
 use super::components::{
-    ButtonKind, button, collapsible, definition_row, note, secondary_text, status_indicator,
+    ButtonKind, button, collapsible, note, secondary_text, status_indicator, truncated_text,
 };
 use super::{MainWindow, Part};
 use crate::texts::NoteTone;
+
+/// Wide enough for the names of the environment folders of the launcher,
+/// for example LIVE, PTU and HOTFIX. A longer name ends with an ellipsis,
+/// and its tooltip shows the full name.
+const ENVIRONMENT_NAME_WIDTH: Pixels = px(72.);
 
 /// The telemetry of one environment folder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,11 +196,26 @@ impl MainWindow {
             .gap_2()
             .items_center()
             .justify_between()
-            .child(div().flex_1().min_w_0().child(definition_row(
-                &environment.name,
-                status_indicator(color, state.text()),
-                cx,
-            )))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_3()
+                    .items_center()
+                    .text_sm()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .w(ENVIRONMENT_NAME_WIDTH)
+                            .text_color(theme.muted_foreground)
+                            .child(truncated_text(
+                                ElementId::from((id.clone(), "name")),
+                                environment.name.clone().into(),
+                            )),
+                    )
+                    .child(status_indicator(color, state.text())),
+            )
             .child(button(id, None, label, kind, cx).on_click(cx.listener(
                 move |view, _, window, cx| {
                     view.open_telemetry_dialog(change.clone(), window, cx);
