@@ -45,7 +45,7 @@ fn guide_topics() -> Vec<AnyElement> {
         ),
         guide_topic(
             "Upload",
-            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen auswählen“ auswählst.",
+            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen hochladen“ auswählst.",
         ),
         guide_topic(
             "Ältere Einträge",
@@ -70,7 +70,7 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
         ),
         guide_topic(
             "Upload",
-            "Hochgeladen werden nur die Daten, die du unter „Daten auswählen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Namen deines Schiffs und deines Sitzes werden so hochgeladen, wie das Spiel sie liefert, also mit den Kennungen, die das Spiel an sie hängt.",
+            "Hochgeladen werden nur die Daten, die du unter „Daten hochladen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Namen deines Schiffs und deines Sitzes werden so hochgeladen, wie das Spiel sie liefert, also mit den Kennungen, die das Spiel an sie hängt.",
         ),
     ]
 }
@@ -295,7 +295,7 @@ impl MainWindow {
         };
         collapsible(
             "grpc-capabilities",
-            "Daten auswählen",
+            "Daten hochladen",
             Some(summary.into()),
             is_open,
             toggle,
@@ -371,7 +371,7 @@ impl MainWindow {
         };
         collapsible(
             "types",
-            "Typen auswählen",
+            "Typen hochladen",
             Some(summary.into()),
             is_open,
             toggle,
