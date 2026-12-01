@@ -234,7 +234,7 @@ impl MainWindow {
         tabs: &[Kind],
         selected: Kind,
         label: fn(Kind) -> &'static str,
-        select: fn(&mut Self, Kind),
+        select: fn(&mut Self, Kind, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Tabs {
         Tabs::new(id)
@@ -249,7 +249,7 @@ impl MainWindow {
                     cx,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    select(view, tab);
+                    select(view, tab, cx);
                     cx.notify();
                 }))
             }))
@@ -272,7 +272,7 @@ impl MainWindow {
                 &MainTab::ALL,
                 self.tab,
                 MainTab::label,
-                |view, tab| view.tab = tab,
+                |view, tab, _| view.tab = tab,
                 cx,
             ))
             .child(tab_content)

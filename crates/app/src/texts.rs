@@ -4,15 +4,17 @@
 
 use std::path::Path;
 
+use chrono::Local;
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
-use companion_core::grpc::GrpcConnection;
+use companion_core::grpc::{DetectedGame, GrpcConnection, UserConfigurationState};
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
     TokenRequestError,
 };
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{
-    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, StateCapabilityRule,
+    GrpcConnectorSnapshot, LogEntryTypeCategory, OlderEntriesError, RuntimeProblem,
+    StateCapabilityRule, UserConfigurationWrite,
 };
 
 use crate::PROGRAM_NAME;
@@ -170,13 +172,33 @@ pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> Stri
     format!("{} von {}", on_count, capabilities.len())
 }
 
-pub fn grpc_connection_text(connection: GrpcConnection) -> &'static str {
-    match connection {
-        GrpcConnection::Stopped => "Gestoppt",
-        GrpcConnection::Connecting => "Verbindet …",
-        GrpcConnection::Connected => "Verbunden mit dem Spiel",
-        GrpcConnection::GameNotFound => "Spiel nicht gefunden",
-        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten",
+/// For example "Verbunden mit LIVE, Build 13220821", or "Spiel nicht
+/// gefunden. Nächster Versuch um 18:35" in the time of the computer
+pub fn grpc_connection_text(grpc: &GrpcConnectorSnapshot) -> String {
+    match grpc.connection {
+        GrpcConnection::Stopped => "Gestoppt".to_owned(),
+        GrpcConnection::Connecting => "Verbindet …".to_owned(),
+        GrpcConnection::Connected => connected_game_text(grpc.game.as_ref()),
+        GrpcConnection::GameNotFound => match grpc.next_attempt_at {
+            Some(next_attempt_at) => format!(
+                "Spiel nicht gefunden. Nächster Versuch um {}",
+                next_attempt_at.with_timezone(&Local).format("%H:%M")
+            ),
+            None => "Spiel nicht gefunden".to_owned(),
+        },
+        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten".to_owned(),
+    }
+}
+
+/// The environment and the build that the values of the connection get
+fn connected_game_text(game: Option<&DetectedGame>) -> String {
+    let environment = game.and_then(|game| game.game_environment.as_deref());
+    let build = game.and_then(|game| game.game_build.as_deref());
+    match (environment, build) {
+        (Some(environment), Some(build)) => format!("Verbunden mit {environment}, Build {build}"),
+        (Some(environment), None) => format!("Verbunden mit {environment}"),
+        (None, Some(build)) => format!("Verbunden mit dem Spiel, Build {build}"),
+        (None, None) => "Verbunden mit dem Spiel".to_owned(),
     }
 }
 
@@ -186,7 +208,7 @@ pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'s
     match connection {
         GrpcConnection::GameNotFound => Some((
             NoteTone::Info,
-            "Starte Star Citizen mit der gRPC-Schnittstelle (siehe „Anleitung“). Der Connector verbindet sich dann automatisch.",
+            "Starte Star Citizen mit der gRPC-Schnittstelle (siehe „USER.cfg“). Der Connector versucht es alle 5 Minuten. Nach dem Start des Spiels verbindet „Jetzt verbinden“ sofort.",
         )),
         GrpcConnection::MessageNotValid => Some((
             NoteTone::Error,
@@ -197,6 +219,46 @@ pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'s
             "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
         )),
         GrpcConnection::Stopped | GrpcConnection::Connecting | GrpcConnection::Connected => None,
+    }
+}
+
+/// The state of `USER.cfg` of one environment folder
+pub fn user_configuration_text(state: &UserConfigurationState) -> String {
+    let missing_lines = state.missing_lines();
+    match state {
+        UserConfigurationState::Missing => "USER.cfg fehlt".to_owned(),
+        UserConfigurationState::NotReadable => "USER.cfg kann nicht gelesen werden".to_owned(),
+        UserConfigurationState::Read(lines) => match (lines.port(), missing_lines.as_slice()) {
+            (Some(port), []) => format!("Server an, Port {port}"),
+            (_, [line]) => format!("Es fehlt: {line}"),
+            (_, missing_lines) => format!("Es fehlen: {}", missing_lines.join(", ")),
+        },
+    }
+}
+
+/// The note after "Telemetrie aktivieren"
+pub fn user_configuration_write_note(write: &UserConfigurationWrite) -> (NoteTone, String) {
+    match write {
+        UserConfigurationWrite::Written {
+            backup_file_name: Some(backup_file_name),
+        } => (
+            NoteTone::Success,
+            format!(
+                "Die Zeilen stehen jetzt in USER.cfg. Die vorherige Datei liegt als {backup_file_name} daneben. Starte Star Citizen neu, damit das Spiel sie liest."
+            ),
+        ),
+        UserConfigurationWrite::Written {
+            backup_file_name: None,
+        } => (
+            NoteTone::Success,
+            "USER.cfg ist angelegt. Starte Star Citizen neu, damit das Spiel die Datei liest."
+                .to_owned(),
+        ),
+        UserConfigurationWrite::Failed => (
+            NoteTone::Error,
+            "USER.cfg konnte nicht geschrieben werden. Prüfe, ob du die Datei ändern darfst."
+                .to_owned(),
+        ),
     }
 }
 
@@ -315,6 +377,63 @@ mod tests {
         // connection does not show while the channel is connected
         let connected = channel(ChannelStatus::Connected, Some(update));
         assert_eq!(shown_close_reason(&connected), None);
+    }
+
+    #[test]
+    fn the_connection_names_the_game_of_its_values() {
+        let grpc = |game: Option<DetectedGame>| GrpcConnectorSnapshot {
+            connection: GrpcConnection::Connected,
+            game,
+            next_attempt_at: None,
+            environments: Vec::new(),
+            capabilities: Vec::new(),
+        };
+        let game = |environment: Option<&str>, build: Option<&str>| DetectedGame {
+            address: companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS,
+            game_environment: environment.map(str::to_owned),
+            game_build: build.map(str::to_owned),
+        };
+        assert_eq!(
+            grpc_connection_text(&grpc(Some(game(Some("LIVE"), Some("13220821"))))),
+            "Verbunden mit LIVE, Build 13220821"
+        );
+        assert_eq!(
+            grpc_connection_text(&grpc(Some(game(None, None)))),
+            "Verbunden mit dem Spiel"
+        );
+        assert_eq!(
+            grpc_connection_text(&GrpcConnectorSnapshot {
+                connection: GrpcConnection::GameNotFound,
+                ..grpc(None)
+            }),
+            "Spiel nicht gefunden"
+        );
+    }
+
+    #[test]
+    fn the_row_of_an_environment_names_the_missing_lines() {
+        use companion_core::grpc::{GrpcServerLines, PortLine, SwitchLine};
+
+        let lines = |port| GrpcServerLines {
+            server_enabled: SwitchLine::On,
+            port,
+            telemetry_enabled: SwitchLine::On,
+        };
+        assert_eq!(
+            user_configuration_text(&UserConfigurationState::Read(lines(PortLine::Valid(2943)))),
+            "Server an, Port 2943"
+        );
+        assert_eq!(
+            user_configuration_text(&UserConfigurationState::Read(lines(PortLine::NotValid))),
+            "Es fehlt: grpc.client.server.port=2942"
+        );
+        assert_eq!(
+            user_configuration_text(&UserConfigurationState::Read(GrpcServerLines {
+                server_enabled: SwitchLine::Off,
+                ..lines(PortLine::Missing)
+            })),
+            "Es fehlen: grpc.client.server.enabled=true, grpc.client.server.port=2942"
+        );
     }
 
     #[test]

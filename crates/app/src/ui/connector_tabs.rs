@@ -4,25 +4,27 @@
 
 use std::path::PathBuf;
 
+use companion_core::grpc::{GrpcConnection, UserConfigurationState};
 use companion_core::runtime::{
-    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
-    RuntimeStatus,
+    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
+    RuntimeSnapshot, RuntimeStatus,
 };
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
     Styled as _, div,
 };
 
 use super::components::{
-    collapsible, definition_row, note, secondary_text, switch_row, truncated_text,
+    ButtonKind, button, collapsible, definition_row, note, secondary_text, switch_row,
+    truncated_text,
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{
     NoteTone, folder_text, grpc_connection_note, grpc_connection_text, log_entry_type_count_text,
-    state_capability_count_text,
+    state_capability_count_text, user_configuration_text, user_configuration_write_note,
 };
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
@@ -55,7 +57,15 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Schnittstelle",
-            "Star Citizen öffnet die gRPC-Schnittstelle nur mit diesen drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg: grpc.client.server.enabled=true, grpc.client.server.port=2942 und server.game.telemetry.enabled=true. Starte das Spiel danach neu.",
+            "Star Citizen öffnet die gRPC-Schnittstelle nur mit drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg. Unter „USER.cfg“ siehst du für jedes Environment, ob sie da sind. „Telemetrie aktivieren“ legt eine Kopie der Datei an und trägt die fehlenden Zeilen ein. Ein eigener Port bleibt, ohne Port kommt 2942 dazu. Starte das Spiel danach neu.",
+        ),
+        guide_topic(
+            "Environment",
+            "Vor jedem Versuch nimmt der Connector das Environment, dessen Game.log sich zuletzt geändert hat, und den Port aus dessen USER.cfg. Die Werte bekommen den Namen des Environments, zum Beispiel LIVE, und den Build aus der Datei build_manifest.id.",
+        ),
+        guide_topic(
+            "Verbindung",
+            "Nach dem Start des SAM Desktop Companions und nach dem Ende einer Verbindung versucht der Connector es dreimal kurz hintereinander, danach alle 5 Minuten. „Jetzt verbinden“ versucht es sofort.",
         ),
         guide_topic(
             "Upload",
@@ -77,7 +87,13 @@ impl MainWindow {
                 &ConnectorTab::ALL,
                 self.connector_tab,
                 ConnectorTab::label,
-                |view, tab| view.connector_tab = tab,
+                |view, tab, cx| {
+                    view.connector_tab = tab;
+                    // The owner can have changed `USER.cfg` in the meantime
+                    if tab == ConnectorTab::Grpc {
+                        view.companion.read(cx).check_user_configurations();
+                    }
+                },
                 cx,
             ))
             .child(content)
@@ -121,22 +137,113 @@ impl MainWindow {
                 cx,
             )
             .into_any_element(),
-            definition_row("Verbindung", grpc_connection_text(grpc.connection), cx)
-                .into_any_element(),
+            self.render_grpc_connection_row(grpc, cx),
         ];
         if let Some((tone, text)) = grpc_connection_note(grpc.connection) {
             content.push(note(tone, text, cx).into_any_element());
         }
-        content.push(
-            note(
-                NoteTone::Warning,
-                "Schalte alle Daten aus, bevor du auf dem PTU spielst. Der SAM Desktop Companion erkennt das Environment noch nicht und markiert alle Werte als LIVE.",
-                cx,
-            )
-            .into_any_element(),
-        );
+        content.extend(self.render_user_configuration_rows(grpc, cx));
         content.push(self.render_grpc_capabilities_part(grpc, cx));
         v_flex().gap_3().children(content).into_any_element()
+    }
+
+    /// The connection with the game, and "Jetzt verbinden" while the game is
+    /// not found
+    fn render_grpc_connection_row(&self, grpc: &GrpcConnectorSnapshot, cx: &App) -> AnyElement {
+        let mut row = h_flex().gap_2().items_center().justify_between().child(
+            div().flex_1().min_w_0().child(definition_row(
+                "Verbindung",
+                truncated_text("grpc-connection", grpc_connection_text(grpc).into()),
+                cx,
+            )),
+        );
+        if grpc.connection == GrpcConnection::GameNotFound {
+            let entity = self.companion.clone();
+            row = row.child(
+                button(
+                    "connect-to-game-now",
+                    Some(IconName::RefreshCw),
+                    "Jetzt verbinden",
+                    ButtonKind::Secondary,
+                    cx,
+                )
+                .on_click(move |_, _, cx| entity.read(cx).connect_to_game_now()),
+            );
+        }
+        row.into_any_element()
+    }
+
+    /// One row for each environment folder: the server of `USER.cfg`, or
+    /// the missing lines with "Telemetrie aktivieren"
+    fn render_user_configuration_rows(
+        &self,
+        grpc: &GrpcConnectorSnapshot,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        let mut content = vec![
+            div()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("USER.cfg")
+                .into_any_element(),
+        ];
+        if grpc.environments.is_empty() {
+            content.push(
+                note(
+                    NoteTone::Info,
+                    "Der Connector findet kein Environment im Star-Citizen-Ordner (siehe „Game Logs“). Er verbindet sich deshalb mit Port 2942, und die Werte haben kein Environment und keinen Build.",
+                    cx,
+                )
+                .into_any_element(),
+            );
+            return content;
+        }
+
+        for environment in &grpc.environments {
+            content.push(self.render_user_configuration_row(environment, cx));
+            if let Some(write) = &environment.write {
+                let (tone, text) = user_configuration_write_note(write);
+                content.push(note(tone, text, cx).into_any_element());
+            }
+        }
+        content
+    }
+
+    fn render_user_configuration_row(&self, environment: &GrpcEnvironment, cx: &App) -> AnyElement {
+        let state = &environment.user_configuration;
+        let id = ElementId::from(SharedString::from(format!(
+            "user-configuration-{}",
+            environment.name
+        )));
+        let mut row = h_flex().gap_2().items_center().justify_between().child(
+            div().flex_1().min_w_0().child(definition_row(
+                &environment.name,
+                truncated_text(
+                    ElementId::from((id.clone(), "state")),
+                    user_configuration_text(state).into(),
+                ),
+                cx,
+            )),
+        );
+        // The program does not write a file that it cannot read
+        if *state != UserConfigurationState::NotReadable && !state.missing_lines().is_empty() {
+            let entity = self.companion.clone();
+            let folder = environment.folder.clone();
+            row = row.child(
+                button(
+                    ElementId::from((id, "enable")),
+                    Some(IconName::FileText),
+                    "Telemetrie aktivieren",
+                    ButtonKind::Primary,
+                    cx,
+                )
+                .on_click(move |_, _, cx| {
+                    entity.read(cx).enable_grpc_server(folder.clone());
+                }),
+            );
+        }
+        row.into_any_element()
     }
 
     fn render_grpc_capabilities_part(

@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::Utc;
 
 use companion_core::channel::{ChannelStatus, ConnectionTokenError};
-use companion_core::grpc::GAME_GRPC_ADDRESS;
+use companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS;
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
@@ -349,7 +349,7 @@ impl Companion {
                 runtime_id,
                 runtime_version,
                 installation_folder,
-                grpc_address: GAME_GRPC_ADDRESS,
+                default_grpc_address: DEFAULT_GAME_GRPC_ADDRESS,
                 timings: None,
             };
             // The load of the patterns and the check of the installation
@@ -550,6 +550,19 @@ impl Companion {
             capability_id,
             is_on,
         });
+    }
+
+    pub fn connect_to_game_now(&self) {
+        self.send(RuntimeCommand::ConnectToGameNow);
+    }
+
+    pub fn check_user_configurations(&self) {
+        self.send(RuntimeCommand::CheckUserConfigurations);
+    }
+
+    /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot
+    pub fn enable_grpc_server(&self, environment_folder: PathBuf) {
+        self.send(RuntimeCommand::EnableGrpcServer(environment_folder));
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {
