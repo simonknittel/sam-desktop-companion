@@ -174,7 +174,7 @@ pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> Stri
 pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'static str> {
     match connection {
         GrpcConnection::MessageNotValid => Some(
-            "Die Daten von Star Citizen passen nicht zu dieser Version des SAM Desktop Companions. Starte ihn neu.",
+            "Diese Version des SAM Desktop Companions kann die Daten von Star Citizen nicht lesen. Hole dir eine neue Version.",
         ),
         GrpcConnection::Failed => Some(
             "Beim Lesen der Live-Daten ist ein Fehler passiert. Starte den SAM Desktop Companion neu.",

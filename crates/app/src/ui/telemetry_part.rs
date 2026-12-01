@@ -105,9 +105,9 @@ impl TelemetryChange {
     fn error_text(&self) -> Option<&'static str> {
         match self.stage {
             TelemetryChangeStage::Failed => Some("Das hat nicht geklappt. Versuche es erneut."),
-            TelemetryChangeStage::NotChangeable => Some(
-                "Der SAM Desktop Companion kann diese Einstellung von Star Citizen nicht sicher ändern.",
-            ),
+            TelemetryChangeStage::NotChangeable => {
+                Some("Diese Datei kann der SAM Desktop Companion nicht ändern. Ändere sie selbst.")
+            }
             TelemetryChangeStage::WaitingForConfirmation | TelemetryChangeStage::Writing(_) => None,
         }
     }
