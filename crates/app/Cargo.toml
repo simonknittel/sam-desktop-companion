@@ -13,6 +13,9 @@ chrono = { version = "=0.4.45", default-features = false, features = ["clock", "
 companion-core = { path = "../core" }
 gpui-kit = "=0.10.0"
 gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-kit"] }
+# The image of the gradient of the background (src/ui/background.rs), with
+# the version of GPUI
+image = { version = "=0.25.10", default-features = false }
 # Only for the feature: the assets of GPUI Kit get a fixed timestamp, not the
 # creation time of their files in CARGO_HOME. Thus the program file is
 # reproducible (docs/reproducible-builds.md).

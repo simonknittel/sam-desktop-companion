@@ -1,12 +1,28 @@
 //! The look of SAM: the colors of the theme of the app
 //! (`apps/app/src/styles/globals.css` of SAM) as tokens of GPUI Kit, and
-//! Roboto Mono for the headings, the buttons and the tabs
+//! Roboto Mono for the headings, the buttons and the tabs.
+//!
+//! The root of each window draws the background of the pages of SAM
+//! (`background-primary`, see `crate::ui::background`) over the token
+//! `background`. This token is black, the edge of the gradient. The surfaces
+//! have the semi-transparent colors of SAM, thus the background shows
+//! through them:
+//!
+//! - `secondary.background`: `--background-color-secondary`
+//! - `secondary.hover.background`: `--background-color-secondary-hover`
+//! - `muted.background`: `--background-color-tertiary`
+//! - The input fields: the border color at 30 % (GPUI Kit)
+//! - The notes: the color of the tone at 10 % (`crate::ui::components`)
+//!
+//! The check boxes (`switch.background`, like `YesNoCheckbox` of SAM) and
+//! the tooltips (`popover.background`) stay opaque, thus their content stays
+//! readable on each part of the background.
 
 use std::borrow::Cow;
 use std::rc::Rc;
 
 use gpui_kit::component::theme::{Theme, ThemeSet};
-use gpui_kit::{App, Hsla, rgb, rgba};
+use gpui_kit::{App, Hsla, black, hsla, rgb, rgba};
 
 const THEME_JSON: &str = include_str!("../assets/theme.json");
 
@@ -57,6 +73,22 @@ impl SamColors {
     /// `white/10`, the active state of a collapsible part
     pub fn active_background() -> Hsla {
         rgba(0xffffff1a).into()
+    }
+
+    /// The center of the radial gradient of `background-primary`:
+    /// `hsl(0 69% 10%)`
+    pub fn background_gradient_center() -> Hsla {
+        hsla(0., 0.69, 0.1, 1.)
+    }
+
+    /// The edge of the radial gradient of `background-primary`: black
+    pub fn background_gradient_edge() -> Hsla {
+        black()
+    }
+
+    /// The dots of `background-primary`: `hsla(0, 0%, 100%, 0.03)`
+    pub fn background_dot() -> Hsla {
+        hsla(0., 0., 1., 0.03)
     }
 }
 

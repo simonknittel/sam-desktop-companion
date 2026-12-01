@@ -3,6 +3,7 @@
 //! Control Program in the app of SAM).
 
 mod account;
+mod background;
 mod components;
 mod connector_tabs;
 mod folder_selection;
@@ -32,6 +33,7 @@ use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
+use background::sam_background;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
@@ -286,6 +288,7 @@ impl Render for MainWindow {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
+            .child(sam_background())
             .child(TitleBar::default().connection_state(connection_state))
             .child(
                 div()
