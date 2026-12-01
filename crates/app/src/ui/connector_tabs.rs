@@ -11,12 +11,13 @@ use companion_core::runtime::{
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
-    Styled as _, div,
+    AnyElement, App, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use super::components::{
-    collapsible, definition_row, note, secondary_text, summary_text, switch_row, truncated_text,
+    LinkedText, collapsible, definition_row, note, secondary_text, summary_text, switch_row,
+    truncated_text,
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
@@ -24,13 +25,15 @@ use crate::texts::{
     NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
     state_capability_count_text,
 };
+use crate::theme::SamColors;
 
-fn guide_topic(title: &str, text: &str) -> AnyElement {
+/// `text` is a text or a [`LinkedText`]
+fn guide_topic(title: &str, text: impl IntoElement) -> AnyElement {
     v_flex()
         .gap_1()
         .text_sm()
         .child(div().font_weight(FontWeight::BOLD).child(title.to_owned()))
-        .child(secondary_text(text.to_owned()))
+        .child(div().text_color(SamColors::secondary_text()).child(text))
         .into_any_element()
 }
 
@@ -51,20 +54,36 @@ fn guide_topics() -> Vec<AnyElement> {
     ]
 }
 
-fn grpc_guide_topics() -> Vec<AnyElement> {
-    vec![
-        guide_topic(
-            "Schnittstelle",
-            "Die Schnittstelle ist standardmäßig deaktiviert. Gehe in die Einstellungen und wähle „Telemetrie aktivieren“, um sie zu aktivieren. Im Anschluss musst du Star Citizen neu starten.",
-        ),
-        guide_topic(
-            "Upload",
-            "Hochgeladen werden nur die Daten, die du unter „Daten hochladen“ auswählst.",
-        ),
-    ]
-}
-
 impl MainWindow {
+    /// The topics of the guide of the gRPC tab. Their links show a part of
+    /// the tab.
+    fn grpc_guide_topics(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let show_part = |part: Part| {
+            let view = cx.weak_entity();
+            move |_: usize, window: &mut Window, cx: &mut App| {
+                let _ = view.update(cx, |view, cx| view.show_part(part, window, cx));
+            }
+        };
+        vec![
+            guide_topic(
+                "Schnittstelle",
+                LinkedText::new("grpc-guide-interface")
+                    .text("Die Schnittstelle ist standardmäßig deaktiviert. Wechsel in die ")
+                    .link("Einstellungen")
+                    .text(" und wähle „Telemetrie aktivieren“, um sie zu aktivieren. Im Anschluss musst du Star Citizen neu starten.")
+                    .on_click(show_part(Part::GrpcSettings)),
+            ),
+            guide_topic(
+                "Upload",
+                LinkedText::new("grpc-guide-upload")
+                    .text("Hochgeladen werden nur die Daten, die du unter ")
+                    .link("Daten hochladen")
+                    .text(" auswählst.")
+                    .on_click(show_part(Part::GrpcCapabilities)),
+            ),
+        ]
+    }
+
     pub(super) fn render_connectors_tab(&self, cx: &Context<Self>) -> AnyElement {
         let content = match self.connector_tab {
             ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
@@ -109,6 +128,12 @@ impl MainWindow {
         let grpc = &snapshot.grpc;
 
         let toggle_guide = self.toggle_listener(Part::GrpcGuide, cx);
+        let is_guide_open = self.is_open(Part::GrpcGuide);
+        let guide_topics = if is_guide_open {
+            self.grpc_guide_topics(cx)
+        } else {
+            Vec::new()
+        };
         let mut content = vec![
             secondary_text(
                 "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt daraus die ausgewählten Daten hoch.",
@@ -118,9 +143,9 @@ impl MainWindow {
                 "grpc-guide",
                 "Anleitung",
                 None,
-                self.is_open(Part::GrpcGuide),
+                is_guide_open,
                 toggle_guide,
-                grpc_guide_topics,
+                || guide_topics,
                 cx,
             )
             .into_any_element(),
@@ -181,6 +206,8 @@ impl MainWindow {
             || content,
             cx,
         )
+        .id("grpc-capabilities-part")
+        .anchor_scroll(self.part_anchor(Part::GrpcCapabilities))
         .into_any_element()
     }
 

@@ -15,7 +15,7 @@ mod status_notes;
 mod telemetry_part;
 mod title_bar;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -23,8 +23,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds, div,
-    point, px, size,
+    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds, div, point,
+    px, size,
 };
 
 pub use message_window::open_message_window;
@@ -129,6 +130,9 @@ impl ConnectorTab {
     }
 }
 
+/// The parts that a link of a guide shows
+const LINKED_PARTS: [Part; 2] = [Part::GrpcSettings, Part::GrpcCapabilities];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
     Guide,
@@ -146,6 +150,10 @@ pub struct MainWindow {
     /// The parts that the owner opened. Each part is closed until the owner
     /// opens it, like in the sharing popover.
     open_parts: HashSet<Part>,
+    /// The scroll position of the content below the title bar
+    scroll_handle: ScrollHandle,
+    /// The position of each part of `LINKED_PARTS` in the content
+    part_anchors: HashMap<Part, ScrollAnchor>,
     first_day_input: Entity<InputState>,
     last_day_input: Entity<InputState>,
     date_range_error: Option<DateRangeError>,
@@ -199,11 +207,19 @@ impl MainWindow {
             ));
         }
 
+        let scroll_handle = ScrollHandle::new();
+        let part_anchors = LINKED_PARTS
+            .into_iter()
+            .map(|part| (part, ScrollAnchor::for_handle(scroll_handle.clone())))
+            .collect();
+
         Self {
             companion,
             tab: MainTab::Connectors,
             connector_tab: ConnectorTab::GameLogs,
             open_parts: HashSet::new(),
+            scroll_handle,
+            part_anchors,
             first_day_input,
             last_day_input,
             date_range_error: None,
@@ -230,6 +246,22 @@ impl MainWindow {
 
     fn is_open(&self, part: Part) -> bool {
         self.open_parts.contains(&part)
+    }
+
+    /// Give it to `anchor_scroll` of the part, thus [`Self::show_part`] can
+    /// scroll to it
+    fn part_anchor(&self, part: Part) -> Option<ScrollAnchor> {
+        self.part_anchors.get(&part).cloned()
+    }
+
+    /// Opens the part, and scrolls its top to the top of the content. Only
+    /// for a part of `LINKED_PARTS` in the shown tab.
+    fn show_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_parts.insert(part);
+        if let Some(anchor) = self.part_anchors.get(&part) {
+            anchor.scroll_to(window, cx);
+        }
+        cx.notify();
     }
 
     fn toggle_listener(
@@ -312,11 +344,18 @@ impl Render for MainWindow {
             .child(TitleBar)
             .child(
                 div()
-                    .id("main-content")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(div().p_4().child(content)),
+                    .relative()
+                    .child(
+                        div()
+                            .id("main-content")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(div().p_4().child(content)),
+                    )
+                    .vertical_scrollbar(&self.scroll_handle),
             )
     }
 }

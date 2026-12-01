@@ -12,8 +12,8 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, IntoElement, ParentElement as _, SharedString,
-    Styled as _, WeakEntity, Window, div,
+    AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 
 use super::components::{
@@ -152,6 +152,8 @@ impl MainWindow {
             || content,
             cx,
         )
+        .id("grpc-settings-part")
+        .anchor_scroll(self.part_anchor(Part::GrpcSettings))
         .into_any_element()
     }
 
