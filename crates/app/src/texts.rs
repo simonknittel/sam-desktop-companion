@@ -301,7 +301,7 @@ pub fn connection_state_text(state: ConnectionState) -> &'static str {
 }
 
 /// The tooltip of the tray icon: the state of the connection, with the
-/// words of the title bar. Before the setup, only the program name.
+/// words of the section "Konto". Before the setup, only the program name.
 pub fn tray_tooltip(connection_state: Option<ConnectionState>) -> String {
     match connection_state {
         Some(state) => format!("{PROGRAM_NAME}: {}", connection_state_text(state)),

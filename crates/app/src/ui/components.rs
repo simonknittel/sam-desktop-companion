@@ -7,9 +7,9 @@ use gpui_kit::base::{Button, Switch, Tab, box_shadow, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
+    StyledText, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::texts::NoteTone;
@@ -238,6 +238,18 @@ pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
                 .child(Icon::new(icon).size_4().text_color(color)),
         )
         .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+/// A colored dot and a short state, for example "Verbunden"
+pub fn status_indicator(color: Hsla, text: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .text_color(SamColors::secondary_text())
+        .child(div().flex_none().size_2().rounded_full().bg(color))
+        .child(text)
 }
 
 /// A heading in uppercase monospace letters

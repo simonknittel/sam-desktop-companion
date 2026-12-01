@@ -58,7 +58,7 @@ pub enum PreparationProblem {
     NotStarted,
 }
 
-/// The connection of the runtime to SAM, in the title bar and in the
+/// The connection of the runtime to SAM, in the section "Konto" and in the
 /// tooltip of the tray icon
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
