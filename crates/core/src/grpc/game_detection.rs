@@ -12,13 +12,12 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::user_configuration::{
-    UserConfigurationState, read_small_file, read_user_configuration, split_byte_order_mark,
-};
+use super::user_configuration::{UserConfigurationState, read_user_configuration};
 use crate::log_file::{
     BUILD_MANIFEST_FILE_NAME, HeaderField, LIVE_LOG_FILE_NAME, LogFileHeaderRule,
     list_environment_folders,
 };
+use crate::text_file::{read_small_file, split_byte_order_mark};
 
 /// Far above the size of a `build_manifest.id` (approximately 400 bytes)
 const MAXIMUM_BUILD_MANIFEST_BYTES: u64 = 64 * 1024;

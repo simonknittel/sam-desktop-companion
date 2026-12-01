@@ -231,74 +231,43 @@ pub fn list_log_files(installation_folder: &Path) -> io::Result<LogFileListing> 
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::{find_installation_folder, list_log_files};
     use crate::log_file::LogFile;
+    use crate::test_support::TemporaryFolder;
 
-    static FOLDER_NUMBER: AtomicU32 = AtomicU32::new(0);
-
-    /// A temporary folder that the drop removes
-    struct TestFolder(PathBuf);
-
-    impl TestFolder {
-        fn new() -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "companion-core-file-system-{}-{}",
-                std::process::id(),
-                FOLDER_NUMBER.fetch_add(1, Ordering::Relaxed)
-            ));
-            fs::create_dir_all(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self, relative_path: &str) -> PathBuf {
-            self.0.join(relative_path)
-        }
-
-        fn write(&self, relative_path: &str) {
-            let path = self.path(relative_path);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            fs::write(&path, "<2026-11-04T18:03:00.347Z> Log started\r\n").unwrap();
-        }
-
-        fn create_folder(&self, relative_path: &str) -> PathBuf {
-            let path = self.path(relative_path);
-            fs::create_dir_all(&path).unwrap();
-            path
-        }
-    }
-
-    impl Drop for TestFolder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    const LOG_FILE_CONTENT: &str = "<2026-11-04T18:03:00.347Z> Log started\r\n";
 
     /// Like the installation of the owner: LIVE and PTU with log files, and
     /// EPTU before the first start of the game
-    fn create_installation(root: &TestFolder) -> PathBuf {
+    fn create_installation(root: &TemporaryFolder) -> PathBuf {
         let installation = root.create_folder("Roberts Space Industries/StarCitizen");
         root.create_folder("Roberts Space Industries/RSI Launcher");
         for environment in ["LIVE", "PTU"] {
             let environment_folder = format!("Roberts Space Industries/StarCitizen/{environment}");
-            root.write(&format!("{environment_folder}/build_manifest.id"));
-            root.write(&format!("{environment_folder}/Game.log"));
-            root.write(&format!(
-                "{environment_folder}/logbackups/Game Build(1) 04 Nov 26 (18 48 53).log"
-            ));
-            root.write(&format!("{environment_folder}/USER.cfg"));
+            root.write(
+                &format!("{environment_folder}/build_manifest.id"),
+                LOG_FILE_CONTENT,
+            );
+            root.write(&format!("{environment_folder}/Game.log"), LOG_FILE_CONTENT);
+            root.write(
+                &format!("{environment_folder}/logbackups/Game Build(1) 04 Nov 26 (18 48 53).log"),
+                LOG_FILE_CONTENT,
+            );
+            root.write(&format!("{environment_folder}/USER.cfg"), LOG_FILE_CONTENT);
             root.create_folder(&format!("{environment_folder}/Bin64"));
         }
-        root.write("Roberts Space Industries/StarCitizen/EPTU/build_manifest.id");
+        root.write(
+            "Roberts Space Industries/StarCitizen/EPTU/build_manifest.id",
+            LOG_FILE_CONTENT,
+        );
         installation
     }
 
     #[test]
     fn finds_the_installation_folder_from_each_folder_in_it() {
-        let root = TestFolder::new();
+        let root = TemporaryFolder::new("file-system");
         let installation = create_installation(&root);
 
         for selected in [
@@ -319,9 +288,9 @@ mod tests {
 
     #[test]
     fn finds_no_installation_folder_outside_of_an_installation() {
-        let root = TestFolder::new();
+        let root = TemporaryFolder::new("file-system");
         create_installation(&root);
-        root.write("Documents/Notes/notes.txt");
+        root.write("Documents/Notes/notes.txt", LOG_FILE_CONTENT);
 
         for selected in ["Documents/Notes", "Roberts Space Industries/RSI Launcher"] {
             assert_eq!(
@@ -335,7 +304,7 @@ mod tests {
 
     #[test]
     fn lists_the_log_files_of_all_environment_folders() {
-        let root = TestFolder::new();
+        let root = TemporaryFolder::new("file-system");
         let installation = create_installation(&root);
 
         let listing = list_log_files(&installation).unwrap();

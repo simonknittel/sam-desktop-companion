@@ -11,8 +11,8 @@
 //! - The last line of a key wins.
 //! - `true` and `1` turn a switch on.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -20,6 +20,7 @@ use chrono::{DateTime, Local};
 
 use crate::atomic_file::write_atomically;
 use crate::log_file::list_environment_folders;
+use crate::text_file::{read_small_file, split_byte_order_mark};
 
 const USER_CONFIGURATION_FILE_NAME: &str = "USER.cfg";
 
@@ -35,8 +36,6 @@ const TELEMETRY_ENABLED_KEY: &str = "server.game.telemetry.enabled";
 const ON_VALUE: &str = "true";
 
 const COMMENT_PREFIXES: [&[u8]; 4] = [b";", b"--", b"//", b"#"];
-
-const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
 /// Far above the size of a normal `USER.cfg`, so that a broken file cannot
 /// fill the memory
@@ -273,14 +272,6 @@ fn to_server_lines(text: &[u8], settings: &ServerSettings) -> GrpcServerLines {
     }
 }
 
-/// The byte order mark of UTF-8 and the rest of the file
-pub(super) fn split_byte_order_mark(file: &[u8]) -> (&[u8], &[u8]) {
-    match file.strip_prefix(BYTE_ORDER_MARK) {
-        Some(text) => (BYTE_ORDER_MARK, text),
-        None => (&[], file),
-    }
-}
-
 /// A file can contain bytes that are not UTF-8, for example in a comment
 pub(crate) fn parse_grpc_server_lines(file: &[u8]) -> GrpcServerLines {
     let (_, text) = split_byte_order_mark(file);
@@ -341,22 +332,6 @@ pub(crate) fn add_grpc_server_lines(file: &[u8]) -> Option<Vec<u8>> {
         }
     }
     Some(output)
-}
-
-/// Reads a small file in full. A larger file gives an error of the kind
-/// `InvalidData`.
-pub(super) fn read_small_file(path: &Path, maximum_bytes: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take(maximum_bytes + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > maximum_bytes {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "the file is too large",
-        ));
-    }
-    Ok(bytes)
 }
 
 /// It reads the file system: run it outside of the async tasks

@@ -16,8 +16,8 @@ use super::log_entry_hash::create_log_entry_hash;
 use super::patterns::LogEntryPattern;
 use super::selection::is_backup;
 use crate::protocol::utf16_length;
+use crate::text_file::BYTE_ORDER_MARK;
 
-pub(super) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 /// The group of the patterns with the time of the entry
 const ISO_DATE_GROUP: &str = "isoDate";
 

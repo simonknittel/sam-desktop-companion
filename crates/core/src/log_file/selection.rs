@@ -9,7 +9,8 @@ use chrono::{
 };
 
 use super::iso_date::find_timestamp_at_start;
-use super::reader::{BYTE_ORDER_MARK, LogFile};
+use super::reader::LogFile;
+use crate::text_file::BYTE_ORDER_MARK;
 
 /// The file system does not tell the exact time span of a session. After a
 /// crash, the time of the last change was up to 59 minutes older than the
