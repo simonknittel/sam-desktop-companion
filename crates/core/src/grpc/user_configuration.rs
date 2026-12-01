@@ -91,9 +91,10 @@ impl GrpcServerLines {
         }
     }
 
-    /// The gRPC server and the telemetry are on, with a valid port
-    pub fn is_on(&self) -> bool {
-        changes_to_turn_on(self).is_empty()
+    /// The gRPC server and the telemetry are on. Without a valid port, the
+    /// game takes the default port.
+    pub fn are_switches_on(&self) -> bool {
+        self.server_enabled == SwitchLine::On && self.telemetry_enabled == SwitchLine::On
     }
 }
 
@@ -157,10 +158,11 @@ pub enum UserConfigurationState {
 }
 
 impl UserConfigurationState {
-    /// See [`GrpcServerLines::is_on`]. False for a file that cannot be read.
-    pub fn is_grpc_server_on(&self) -> bool {
+    /// See [`GrpcServerLines::are_switches_on`]. False for a file that
+    /// cannot be read.
+    pub fn is_telemetry_on(&self) -> bool {
         match self {
-            Self::Read(lines) => lines.is_on(),
+            Self::Read(lines) => lines.are_switches_on(),
             Self::Missing | Self::NotReadable => false,
         }
     }
@@ -558,7 +560,8 @@ mod tests {
     #[test]
     fn reads_the_lines_of_the_server() {
         assert_eq!(read(OWNER_FILE), COMPLETE);
-        assert!(COMPLETE.is_on());
+        assert!(COMPLETE.are_switches_on());
+        assert!(changes_to_turn_on(&COMPLETE).is_empty());
 
         // Comments, other spaces, the letter case of a key, quotes, the last
         // line of a key, and a comment at the end of a line
@@ -605,9 +608,17 @@ mod tests {
                 "server.game.telemetry.enabled=true"
             ]
         );
-        assert!(!lines.is_on());
-        assert!(!UserConfigurationState::Missing.is_grpc_server_on());
-        assert!(UserConfigurationState::Read(COMPLETE).is_grpc_server_on());
+        assert!(!lines.are_switches_on());
+        assert!(!UserConfigurationState::Missing.is_telemetry_on());
+        assert!(UserConfigurationState::Read(COMPLETE).is_telemetry_on());
+        // The switches without a valid port: the telemetry is on, but
+        // "Telemetrie aktivieren" adds the port
+        let without_port = GrpcServerLines {
+            port: PortLine::Missing,
+            ..COMPLETE
+        };
+        assert!(UserConfigurationState::Read(without_port).is_telemetry_on());
+        assert_eq!(changes_to_turn_on(&without_port).len(), 1);
         assert_eq!(read(b"").port, PortLine::Missing);
         assert_eq!(
             read(b"grpc.client.server.port = 65536").port,
@@ -736,7 +747,7 @@ mod tests {
             read_user_configuration(&environment),
             UserConfigurationState::NotReadable
         );
-        assert!(!UserConfigurationState::NotReadable.is_grpc_server_on());
+        assert!(!UserConfigurationState::NotReadable.is_telemetry_on());
         for is_on in [true, false] {
             assert_eq!(
                 set_grpc_server(&environment, is_on, Local::now())
