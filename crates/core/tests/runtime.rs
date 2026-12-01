@@ -1551,17 +1551,28 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     runtime.handle.quit().await;
 }
 
+/// The time until the next try of the connector while the game is not found
+fn time_to_next_attempt(snapshot: &RuntimeSnapshot) -> Option<TimeDelta> {
+    if snapshot.grpc.connection != GrpcConnection::GameNotFound {
+        return None;
+    }
+    snapshot
+        .grpc
+        .next_attempt_at
+        .map(|next_attempt_at| next_attempt_at - Utc::now())
+}
+
 /// After the fast tries, the connector waits for the slow delay. "Connect
-/// now" tries at once.
+/// now" tries at once and starts the fast tries again. After the start of
+/// the game, it connects at once.
 #[tokio::test]
-async fn connect_now_reaches_a_started_game_at_once() {
+async fn connect_now_tries_at_once_and_starts_the_fast_tries_again() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let game_address = address_without_game();
-    let slow_attempt_delay = Duration::from_secs(60);
     let grpc_timings = GrpcTimings {
-        fast_attempt_delays: [50, 50, 50].map(Duration::from_millis).to_vec(),
-        slow_attempt_delay,
+        fast_attempt_delays: [200, 200, 200].map(Duration::from_millis).to_vec(),
+        slow_attempt_delay: Duration::from_secs(60),
         ..GrpcTimings::new()
     };
     let mut runtime = computer.spawn_runtime_with_grpc_timings(
@@ -1570,15 +1581,21 @@ async fn connect_now_reaches_a_started_game_at_once() {
         Some(computer.installation_folder()),
         grpc_timings,
     );
-    let slow_attempt_limit = Utc::now() + TimeDelta::seconds(30);
+    // Between the fast delays and the slow delay
+    let fast_limit = TimeDelta::seconds(30);
+    let is_fast_attempt_next =
+        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < fast_limit);
     runtime
-        .wait_for(|snapshot| {
-            snapshot.grpc.connection == GrpcConnection::GameNotFound
-                && snapshot
-                    .grpc
-                    .next_attempt_at
-                    .is_some_and(|next_attempt_at| next_attempt_at > slow_attempt_limit)
-        })
+        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
+        .await;
+
+    // Without the game
+    runtime.send(RuntimeCommand::ConnectToGameNow);
+    runtime
+        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(true))
+        .await;
+    runtime
+        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
         .await;
 
     let game = FakeGame::start_on(
@@ -1593,6 +1610,50 @@ async fn connect_now_reaches_a_started_game_at_once() {
     runtime.send(RuntimeCommand::ConnectToGameNow);
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    runtime.handle.quit().await;
+}
+
+/// The end of a connection starts a new cycle with the fast tries, also
+/// when a slow try made the connection
+#[tokio::test]
+async fn the_end_of_a_connection_starts_the_fast_tries_again() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game_address = address_without_game();
+    let grpc_timings = GrpcTimings {
+        idle_timeout: Duration::from_millis(300),
+        fast_attempt_delays: [200, 200, 200].map(Duration::from_millis).to_vec(),
+        slow_attempt_delay: Duration::from_secs(2),
+        ..GrpcTimings::new()
+    };
+    let mut runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game_address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    // Between the fast delays and the slow delay
+    let fast_limit = TimeDelta::seconds(1);
+    let is_fast_attempt_next =
+        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < fast_limit);
+    runtime
+        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
+        .await;
+
+    let game = FakeGame::start_on(
+        game_address,
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+
+    drop(game);
+    runtime
+        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(true))
         .await;
     runtime.handle.quit().await;
 }
@@ -1671,5 +1732,59 @@ async fn enable_grpc_server_writes_the_lines_into_user_cfg() {
     runtime.send(RuntimeCommand::CheckUserConfigurations);
     tokio::time::sleep(SETTLE_TIME).await;
     assert!(!other_folder.join("USER.cfg").exists());
+    runtime.handle.quit().await;
+}
+
+/// A write that fails keeps the previous `USER.cfg` and its backup copy,
+/// and the snapshot tells the failure
+#[tokio::test]
+async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let previous_file = "g_language = english\r\n";
+    computer.write_file_of_environment("LIVE", "USER.cfg", previous_file);
+    let live_folder = computer.environment_folder("LIVE");
+    // A folder with the name of the temporary file of the atomic write
+    fs::create_dir(live_folder.join("USER.cfg.tmp")).expect("a folder");
+
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime
+        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
+        .await;
+    runtime.send(RuntimeCommand::EnableGrpcServer(live_folder.clone()));
+    let snapshot = runtime
+        .wait_for(|snapshot| environment(snapshot, "LIVE").write.is_some())
+        .await;
+    let live = environment(&snapshot, "LIVE");
+    assert_eq!(live.write, Some(UserConfigurationWrite::Failed));
+    assert_eq!(
+        live.user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            server_enabled: SwitchLine::Missing,
+            port: PortLine::Missing,
+            telemetry_enabled: SwitchLine::Missing,
+        })
+    );
+
+    assert_eq!(
+        fs::read_to_string(live_folder.join("USER.cfg")).expect("the file"),
+        previous_file
+    );
+    let backup_copies: Vec<String> = fs::read_dir(&live_folder)
+        .expect("the folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name.starts_with("USER.cfg.") && name.ends_with(".bak"))
+        .collect();
+    assert_eq!(backup_copies.len(), 1);
+    assert_eq!(
+        fs::read_to_string(live_folder.join(&backup_copies[0])).expect("the backup copy"),
+        previous_file
+    );
     runtime.handle.quit().await;
 }
