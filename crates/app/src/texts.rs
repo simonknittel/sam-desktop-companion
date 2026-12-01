@@ -276,7 +276,7 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
             "Du bist abgemeldet, aber SAM hat das nicht bestätigt. Entferne die Anmeldung bei Bedarf in SAM im Sharing-Popover unter „Runtimes“ › „Desktop Companion“."
         }
         LogOutError::NotRemoved => {
-            "Du bist abgemeldet, aber die Anmeldung konnte nicht aus dem Schlüsselbund des Systems entfernt werden."
+            "Du bist abgemeldet, aber die Anmeldung konnte nicht aus dem Keyring des Systems entfernt werden."
         }
     }
 }
@@ -284,10 +284,10 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
 pub fn credential_store_problem_text(problem: CredentialStoreProblem) -> &'static str {
     match problem {
         CredentialStoreProblem::NotAvailable => {
-            "Der Schlüsselbund des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du den SAM Desktop Companion beendest."
+            "Der Keyring des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du den SAM Desktop Companion beendest."
         }
         CredentialStoreProblem::NotSaved => {
-            "Der Schlüsselbund des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du den SAM Desktop Companion beendest."
+            "Der Keyring des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du den SAM Desktop Companion beendest."
         }
     }
 }
