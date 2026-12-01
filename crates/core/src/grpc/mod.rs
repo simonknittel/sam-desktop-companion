@@ -18,10 +18,8 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
-
 pub(crate) use connector::GrpcConnector;
-pub use game_detection::DetectedGame;
+pub(crate) use game_detection::DetectedGame;
 pub(crate) use game_detection::GameFinder;
 pub(crate) use user_configuration::{
     DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
@@ -106,7 +104,7 @@ pub enum GrpcConnection {
     /// The game sends valid frames
     Connected,
     /// The game does not run, or its gRPC interface is off (`USER.cfg`). The
-    /// connector tries again at `GrpcConnectorState::next_attempt_at`.
+    /// connector tries again in its cycle (see `GrpcTimings`).
     GameNotFound,
     /// A message of the game does not match the definitions of this program,
     /// for example after an update of the game. The connector stopped until
@@ -124,9 +122,6 @@ pub(crate) struct GrpcConnectorState {
     /// The game of the connection. None while the connector is not
     /// connected.
     pub(crate) game: Option<DetectedGame>,
-    /// The time of the next try while the game is not found. During a
-    /// later try of a cycle, it stays at the time of this try.
-    pub(crate) next_attempt_at: Option<DateTime<Utc>>,
     /// The values of the newest frame. None while the connector is not
     /// connected.
     pub(crate) observation: Option<Arc<GrpcObservation>>,

@@ -24,8 +24,7 @@ use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{ChannelStatus, RelayUrl};
 use companion_core::grpc::{
-    DetectedGame, GrpcConnection, GrpcServerLines, GrpcTimings, PortLine, SwitchLine,
-    UserConfigurationState,
+    GrpcConnection, GrpcServerLines, GrpcTimings, PortLine, SwitchLine, UserConfigurationState,
 };
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
@@ -1586,19 +1585,10 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
         capability_id: StateCapabilityId::PlayerVitals,
         is_on: true,
     });
+    // Only the port of USER.cfg of LIVE reaches the game
     let snapshot = runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
-    assert_eq!(
-        snapshot.grpc.game,
-        Some(DetectedGame {
-            address: game.address,
-            game_environment: Some("LIVE".to_owned()),
-            game_build: Some(GAME_BUILD.to_owned()),
-            environment_folder: Some(computer.environment_folder("LIVE")),
-        })
-    );
-    assert_eq!(snapshot.grpc.next_attempt_at, None);
     assert_eq!(environment_names(&snapshot), ["LIVE", "PTU"]);
     assert!(environment(&snapshot, "LIVE").is_connected);
     assert!(!environment(&snapshot, "PTU").is_connected);
@@ -1624,29 +1614,21 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     runtime.handle.quit().await;
 }
 
-/// The time until the next try of the connector while the game is not found
-fn time_to_next_attempt(snapshot: &RuntimeSnapshot) -> Option<TimeDelta> {
-    if snapshot.grpc.connection != GrpcConnection::GameNotFound {
-        return None;
-    }
-    snapshot
-        .grpc
-        .next_attempt_at
-        .map(|next_attempt_at| next_attempt_at - Utc::now())
-}
-
 /// The end of a connection starts the cycle again, also when a later try
-/// made the connection
+/// made the connection: after the end, the connector finds the game again
+/// after the first delay of the cycle, not after the later delay
 #[tokio::test]
 async fn the_end_of_a_connection_starts_the_cycle_again() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let game_address = address_without_game();
+    let cycle_delay = Duration::from_millis(200);
+    let later_attempt_delay = Duration::from_secs(3);
     let grpc_timings = GrpcTimings {
         idle_timeout: Duration::from_millis(300),
-        start_delay: Duration::from_millis(200),
-        attempt_delays: [200, 200].map(Duration::from_millis).to_vec(),
-        later_attempt_delay: Duration::from_secs(2),
+        start_delay: cycle_delay,
+        attempt_delays: vec![cycle_delay, cycle_delay],
+        later_attempt_delay,
         ..GrpcTimings::new()
     };
     let mut runtime = computer.spawn_runtime_with_grpc_timings(
@@ -1655,13 +1637,8 @@ async fn the_end_of_a_connection_starts_the_cycle_again() {
         Some(computer.installation_folder()),
         grpc_timings,
     );
-    // Between the delays of the cycle and the later delay
-    let cycle_limit = TimeDelta::seconds(1);
-    let is_cycle_attempt_next =
-        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < cycle_limit);
-    runtime
-        .wait_for(|snapshot| is_cycle_attempt_next(snapshot) == Some(false))
-        .await;
+    // After the start try and the tries of the cycle
+    tokio::time::sleep(cycle_delay * 5).await;
 
     let game = FakeGame::start_on(
         game_address,
@@ -1675,8 +1652,19 @@ async fn the_end_of_a_connection_starts_the_cycle_again() {
 
     drop(game);
     runtime
-        .wait_for(|snapshot| is_cycle_attempt_next(snapshot) == Some(true))
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
+    let restart = tokio::time::Instant::now();
+    let _game = FakeGame::start_on(
+        game_address,
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert!(restart.elapsed() < later_attempt_delay / 2);
     runtime.handle.quit().await;
 }
 

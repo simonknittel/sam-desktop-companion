@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use super::commands::{OlderEntriesRequestId, UserConfigurationRequestId};
 use crate::channel::ChannelState;
-use crate::grpc::{DetectedGame, GrpcConnection, UserConfigurationState};
+use crate::grpc::{GrpcConnection, UserConfigurationState};
 use crate::log_file::EntryWindow;
 use crate::protocol::StateCapabilityId;
 
@@ -42,11 +42,6 @@ pub struct RuntimeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcConnectorSnapshot {
     pub connection: GrpcConnection,
-    /// The game of the connection. None while the connector is not
-    /// connected.
-    pub game: Option<DetectedGame>,
-    /// The time of the next try while the game is not found
-    pub next_attempt_at: Option<DateTime<Utc>>,
     /// `USER.cfg` of each environment folder, sorted by the path of the
     /// folder. Empty without a readable installation folder.
     pub environments: Vec<GrpcEnvironment>,

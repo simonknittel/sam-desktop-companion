@@ -479,7 +479,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         grpc_state: None,
         grpc_connection: GrpcConnection::Stopped,
         grpc_game: None,
-        grpc_next_attempt_at: None,
         user_configurations: Vec::new(),
         user_configuration_write: None,
     };
@@ -540,11 +539,9 @@ struct RuntimeTask {
     /// Runs while the runtime runs
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
-    /// The last connection that the runtime handled, with its game and the
-    /// time of the next try
+    /// The last connection that the runtime handled, with its game
     grpc_connection: GrpcConnection,
     grpc_game: Option<DetectedGame>,
-    grpc_next_attempt_at: Option<DateTime<Utc>>,
     /// The last check of `USER.cfg` of the environment folders
     user_configurations: Vec<EnvironmentUserConfiguration>,
     /// The result of the last `RuntimeCommand::SetGrpcServer`
@@ -672,8 +669,6 @@ impl RuntimeTask {
             oldest_session_start: self.oldest_session_start,
             grpc: GrpcConnectorSnapshot {
                 connection: self.grpc_connection,
-                game: self.grpc_game.clone(),
-                next_attempt_at: self.grpc_next_attempt_at,
                 environments: self
                     .user_configurations
                     .iter()
@@ -800,7 +795,6 @@ impl RuntimeTask {
         self.grpc_state = None;
         self.grpc_connection = GrpcConnection::Stopped;
         self.grpc_game = None;
-        self.grpc_next_attempt_at = None;
 
         if self.channel.disconnect().await.is_ok() {
             // Each later state of the channel is from after the disconnect.
@@ -887,7 +881,6 @@ impl RuntimeTask {
             is_connected != (self.grpc_connection == GrpcConnection::Connected);
         self.grpc_connection = state.connection;
         self.grpc_game = state.game;
-        self.grpc_next_attempt_at = state.next_attempt_at;
         if is_connection_change {
             self.update_announcement().await;
         }
@@ -908,7 +901,6 @@ impl RuntimeTask {
         let was_connected = self.grpc_connection == GrpcConnection::Connected;
         self.grpc_connection = GrpcConnection::Failed;
         self.grpc_game = None;
-        self.grpc_next_attempt_at = None;
         if was_connected {
             self.update_announcement().await;
         }

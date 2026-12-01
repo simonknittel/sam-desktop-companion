@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::Utc;
 use http::header::{CONTENT_TYPE, TE};
 use http::{HeaderMap, Method, Request, StatusCode, Uri};
 use prost::Message as _;
@@ -72,15 +72,10 @@ enum StreamEnd {
 }
 
 /// Publishes a state without a connection
-fn publish(
-    state: &watch::Sender<GrpcConnectorState>,
-    connection: GrpcConnection,
-    next_attempt_at: Option<DateTime<Utc>>,
-) {
+fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) {
     let new_state = GrpcConnectorState {
         connection,
         game: None,
-        next_attempt_at,
         observation: None,
     };
     state.send_if_modified(|current| {
@@ -105,7 +100,7 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
 async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<GrpcConnectorState>) {
     let finder = Arc::new(finder);
     let mut out_of_range = OutOfRangeCounts::default();
-    publish(&state, GrpcConnection::Connecting, None);
+    publish(&state, GrpcConnection::Connecting);
     let mut delay = timings.start_delay;
     // The tries of the cycle that started
     let mut cycle_attempt_count = 0;
@@ -122,7 +117,7 @@ async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<Grpc
 
         match end {
             StreamEnd::MessageNotValid => {
-                publish(&state, GrpcConnection::MessageNotValid, None);
+                publish(&state, GrpcConnection::MessageNotValid);
                 return;
             }
             StreamEnd::NotReached => {
@@ -137,10 +132,7 @@ async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<Grpc
         }
         delay = timings.attempt_delay(cycle_attempt_count);
         cycle_attempt_count += 1;
-        let next_attempt_at = TimeDelta::from_std(delay)
-            .ok()
-            .and_then(|delay| Utc::now().checked_add_signed(delay));
-        publish(&state, GrpcConnection::GameNotFound, next_attempt_at);
+        publish(&state, GrpcConnection::GameNotFound);
     }
 }
 
@@ -297,7 +289,6 @@ async fn read_stream(
             state.send_modify(|current| {
                 current.connection = GrpcConnection::Connected;
                 current.game.get_or_insert_with(|| game.clone());
-                current.next_attempt_at = None;
                 current.observation = Some(Arc::new(GrpcObservation {
                     observed_at,
                     values,
