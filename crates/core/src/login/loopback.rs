@@ -94,15 +94,18 @@ const NOT_FOUND_PAGE: Page = Page {
     tone: PageTone::Error,
 };
 
-/// The look of the program (`crates/app/src/theme.rs`): the background
-/// neutral-900, the text 95 % white, the muted text neutral-400, a heading in
-/// uppercase monospace letters, and an icon in green-500 or in the red of SAM
+/// The look of the program (`crates/app/src/theme.rs`): the background of
+/// the pages of SAM (a copy of `background-primary` in
+/// `apps/app/src/styles/globals.css` of SAM: the grid of dots and the radial
+/// gradient from the bottom center, over the full height of the page), the
+/// text 95 % white, the muted text neutral-400, a heading in uppercase
+/// monospace letters, and an icon in green-500 or in the red of SAM
 /// (#b92222). All in the center of the page, without borders. Only fonts of
 /// the system and no external resource: the page must work without a
 /// network, and the Content Security Policy permits only these inline styles.
 const PAGE_STYLE: &str = "\
 :root{color-scheme:dark}\
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#171717;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px}\
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:radial-gradient(hsla(0,0%,100%,.03) 1px,transparent 0),radial-gradient(circle farthest-side at bottom center,hsl(0 69% 10%/1),#000);background-size:15px 15px,100% 100%;color:#f2f2f2;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px}\
 main{box-sizing:border-box;width:min(32rem,calc(100% - 2rem));display:flex;flex-direction:column;align-items:center;gap:.75rem;text-align:center}\
 .program,h1{margin:0;font-family:ui-monospace,'Cascadia Mono',Consolas,monospace;font-weight:700;text-transform:uppercase}\
 .program{font-size:.75rem;color:#a3a3a3}\
