@@ -95,14 +95,6 @@ impl TelemetryChange {
         format!("Telemetrie für {} {action}?", self.environment_name).into()
     }
 
-    fn text(&self) -> &'static str {
-        if self.is_on {
-            "Damit kann der SAM Desktop Companion Live-Daten aus Star Citizen lesen. Die Änderung wirkt erst nach einem Neustart von Star Citizen."
-        } else {
-            "Damit liest der SAM Desktop Companion keine Live-Daten mehr aus Star Citizen. Die Änderung wirkt erst nach einem Neustart von Star Citizen."
-        }
-    }
-
     fn confirm_label(&self) -> &'static str {
         if self.is_on {
             "Aktivieren"
@@ -305,7 +297,9 @@ fn telemetry_dialog(dialog: Dialog, view: &WeakEntity<MainWindow>, cx: &mut App)
         .child(
             v_flex()
                 .gap_3()
-                .child(secondary_text(change.text()))
+                .child(secondary_text(
+                    "Die Änderung wirkt erst nach einem Neustart von Star Citizen.",
+                ))
                 .children(
                     change
                         .error_text()
