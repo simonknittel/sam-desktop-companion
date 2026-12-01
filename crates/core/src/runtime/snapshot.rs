@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 
 use super::commands::OlderEntriesRequestId;
 use crate::channel::ChannelState;
-use crate::grpc::GrpcConnection;
+use crate::grpc::{DetectedGame, GrpcConnection, UserConfigurationState};
 use crate::log_file::EntryWindow;
 use crate::protocol::StateCapabilityId;
 
@@ -42,8 +42,43 @@ pub struct RuntimeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcConnectorSnapshot {
     pub connection: GrpcConnection,
+    /// The game of the connection. None while the connector is not
+    /// connected.
+    pub game: Option<DetectedGame>,
+    /// The time of the next try while the game is not found
+    pub next_attempt_at: Option<DateTime<Utc>>,
+    /// `USER.cfg` of each environment folder, sorted by the path of the
+    /// folder. Empty without a readable installation folder.
+    pub environments: Vec<GrpcEnvironment>,
     /// In the order of the catalog
     pub capabilities: Vec<StateCapabilityRule>,
+}
+
+/// One environment folder of the installation folder, for the gRPC server of
+/// the game
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrpcEnvironment {
+    /// The name of the folder, for example `LIVE`
+    pub name: String,
+    /// Give it to `RuntimeCommand::EnableGrpcServer`
+    pub folder: PathBuf,
+    pub user_configuration: UserConfigurationState,
+    /// The last write of `RuntimeCommand::EnableGrpcServer` in this folder,
+    /// until the connector is connected to the game or the installation
+    /// folder changes
+    pub write: Option<UserConfigurationWrite>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UserConfigurationWrite {
+    /// The game reads the lines at its next start
+    Written {
+        /// The name of the copy of the previous file next to it. None for a
+        /// new file.
+        backup_file_name: Option<String>,
+    },
+    /// The diagnostics log tells the kind of the error
+    Failed,
 }
 
 /// The rule of one state capability

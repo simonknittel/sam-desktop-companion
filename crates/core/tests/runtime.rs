@@ -23,14 +23,18 @@ use bytes::Bytes;
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{ChannelStatus, RelayUrl};
-use companion_core::grpc::GrpcConnection;
+use companion_core::grpc::{
+    DetectedGame, GrpcConnection, GrpcServerLines, GrpcTimings, PortLine, SwitchLine,
+    UserConfigurationState,
+};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
     FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions, StateCapabilityId,
 };
 use companion_core::runtime::{
-    InstallationFolderState, OlderEntriesState, RuntimeCommand, RuntimeConfiguration,
-    RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
+    GrpcEnvironment, InstallationFolderState, OlderEntriesState, RuntimeCommand,
+    RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
+    UserConfigurationWrite,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -606,6 +610,24 @@ impl TestComputer {
         self.installation_folder().join(environment)
     }
 
+    /// Also makes the environment folder
+    fn write_file_of_environment(&self, environment: &str, file_name: &str, content: &str) {
+        let folder = self.environment_folder(environment);
+        fs::create_dir_all(&folder).expect("the environment folder");
+        fs::write(folder.join(file_name), content).expect("the file is written");
+    }
+
+    /// `build_manifest.id` of the launcher with the build number
+    fn write_build_manifest(&self, environment: &str, build: &str) {
+        self.write_file_of_environment(
+            environment,
+            "build_manifest.id",
+            &format!(
+                "{{\r\n    \"Data\": {{\r\n        \"RequestedP4ChangeNum\": \"{build}\",\r\n        \"Version\": \"4.10.201.48085\"\r\n    }}\r\n}}"
+            ),
+        );
+    }
+
     /// The header of `Game.log` of the environment
     fn start_session(&self, environment: &str) {
         let started_at = to_iso_date(Utc::now() - TimeDelta::hours(1));
@@ -655,6 +677,7 @@ impl TestComputer {
         self.spawn_runtime_with_game(relay, address_without_game())
     }
 
+    /// The game is at the address when `USER.cfg` has no port
     fn spawn_runtime_with_game(&self, relay: &FakeRelay, grpc_address: SocketAddr) -> TestRuntime {
         self.spawn_runtime_with_folder(relay, grpc_address, Some(self.installation_folder()))
     }
@@ -662,17 +685,36 @@ impl TestComputer {
     fn spawn_runtime_with_folder(
         &self,
         relay: &FakeRelay,
-        grpc_address: SocketAddr,
+        default_grpc_address: SocketAddr,
         installation_folder: Option<PathBuf>,
+    ) -> TestRuntime {
+        let grpc_timings = GrpcTimings {
+            idle_timeout: Duration::from_millis(300),
+            fast_attempt_delays: [100, 100, 200].map(Duration::from_millis).to_vec(),
+            slow_attempt_delay: Duration::from_millis(200),
+            ..GrpcTimings::new()
+        };
+        self.spawn_runtime_with_grpc_timings(
+            relay,
+            default_grpc_address,
+            installation_folder,
+            grpc_timings,
+        )
+    }
+
+    fn spawn_runtime_with_grpc_timings(
+        &self,
+        relay: &FakeRelay,
+        default_grpc_address: SocketAddr,
+        installation_folder: Option<PathBuf>,
+        grpc_timings: GrpcTimings,
     ) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
         timings.channel.key_page_timeout = Duration::from_secs(5);
         timings.channel.first_reconnect_delay = Duration::from_millis(100);
         timings.channel.maximum_reconnect_delay = Duration::from_millis(200);
-        timings.grpc.idle_timeout = Duration::from_millis(300);
-        timings.grpc.first_reconnect_delay = Duration::from_millis(100);
-        timings.grpc.maximum_reconnect_delay = Duration::from_millis(200);
+        timings.grpc = grpc_timings;
 
         let handle = RuntimeHandle::spawn(
             RuntimeConfiguration {
@@ -681,7 +723,7 @@ impl TestComputer {
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
                 installation_folder,
-                grpc_address,
+                default_grpc_address,
                 timings: Some(timings),
             },
             FakeTokenSource::new(relay.relay_url.clone()),
@@ -1399,5 +1441,235 @@ async fn a_message_that_does_not_match_the_definitions_stops_the_connector() {
         GrpcConnection::MessageNotValid
     );
     assert_eq!(game.stream_count(), 1);
+    runtime.handle.quit().await;
+}
+
+fn environment_names(snapshot: &RuntimeSnapshot) -> Vec<&str> {
+    snapshot
+        .grpc
+        .environments
+        .iter()
+        .map(|environment| environment.name.as_str())
+        .collect()
+}
+
+fn environment<'snapshot>(
+    snapshot: &'snapshot RuntimeSnapshot,
+    name: &str,
+) -> &'snapshot GrpcEnvironment {
+    snapshot
+        .grpc
+        .environments
+        .iter()
+        .find(|environment| environment.name == name)
+        .expect("the environment")
+}
+
+const COMPLETE_SERVER_LINES: GrpcServerLines = GrpcServerLines {
+    server_enabled: SwitchLine::On,
+    port: PortLine::Valid(2942),
+    telemetry_enabled: SwitchLine::On,
+};
+
+/// The connector takes the environment folder whose `Game.log` changed last
+/// (LIVE), the port of its `USER.cfg`, and its build. The values of the
+/// connection have its environment and its build.
+#[tokio::test]
+async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    computer.write_build_manifest("LIVE", GAME_BUILD);
+    computer.write_file_of_environment(
+        "LIVE",
+        "USER.cfg",
+        &format!(
+            "grpc.client.server.enabled = true\r\ngrpc.client.server.port = {}\r\nserver.game.telemetry.enabled = true\r\n",
+            game.address.port()
+        ),
+    );
+    // An older session of the PTU, with the port of no game
+    computer.start_session("PTU");
+    computer.write_build_manifest("PTU", "13248297");
+    computer.write_file_of_environment(
+        "PTU",
+        "USER.cfg",
+        &format!(
+            "grpc.client.server.port = {}\r\n",
+            address_without_game().port()
+        ),
+    );
+    File::options()
+        .write(true)
+        .open(computer.environment_folder("PTU").join("Game.log"))
+        .expect("the log file opens")
+        .set_modified((Utc::now() - TimeDelta::hours(1)).into())
+        .expect("the time is set");
+
+    // The default port reaches no game
+    let mut runtime = computer.spawn_runtime_with_game(&relay, address_without_game());
+    runtime.send(RuntimeCommand::SetStateCapability {
+        capability_id: StateCapabilityId::PlayerVitals,
+        is_on: true,
+    });
+    let snapshot = runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert_eq!(
+        snapshot.grpc.game,
+        Some(DetectedGame {
+            address: game.address,
+            game_environment: Some("LIVE".to_owned()),
+            game_build: Some(GAME_BUILD.to_owned()),
+        })
+    );
+    assert_eq!(snapshot.grpc.next_attempt_at, None);
+    assert_eq!(environment_names(&snapshot), ["LIVE", "PTU"]);
+    assert_eq!(
+        environment(&snapshot, "LIVE").user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            port: PortLine::Valid(game.address.port()),
+            ..COMPLETE_SERVER_LINES
+        })
+    );
+
+    relay
+        .wait_for(|record| {
+            !record
+                .state_values_of(StateCapabilityId::PlayerVitals)
+                .is_empty()
+        })
+        .await;
+    let record = relay.record();
+    let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
+    assert_eq!(player_vitals["game_environment"], "LIVE");
+    assert_eq!(player_vitals["game_build"], GAME_BUILD);
+    runtime.handle.quit().await;
+}
+
+/// After the fast tries, the connector waits for the slow delay. "Connect
+/// now" tries at once.
+#[tokio::test]
+async fn connect_now_reaches_a_started_game_at_once() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game_address = address_without_game();
+    let slow_attempt_delay = Duration::from_secs(60);
+    let grpc_timings = GrpcTimings {
+        fast_attempt_delays: [50, 50, 50].map(Duration::from_millis).to_vec(),
+        slow_attempt_delay,
+        ..GrpcTimings::new()
+    };
+    let mut runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game_address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    let slow_attempt_limit = Utc::now() + TimeDelta::seconds(30);
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.grpc.connection == GrpcConnection::GameNotFound
+                && snapshot
+                    .grpc
+                    .next_attempt_at
+                    .is_some_and(|next_attempt_at| next_attempt_at > slow_attempt_limit)
+        })
+        .await;
+
+    let game = FakeGame::start_on(
+        game_address,
+        vec![recorded_frame("On foot in the hangar, without a vehicle")],
+        AfterFrames::Repeat,
+    )
+    .await;
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert_eq!(game.stream_count(), 0);
+
+    runtime.send(RuntimeCommand::ConnectToGameNow);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    runtime.handle.quit().await;
+}
+
+/// "Telemetrie aktivieren" writes the lines into `USER.cfg` of the
+/// environment folder, and keeps a copy of the previous file
+#[tokio::test]
+async fn enable_grpc_server_writes_the_lines_into_user_cfg() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let mut runtime = computer.spawn_runtime(&relay);
+    let snapshot = runtime
+        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
+        .await;
+    let live = environment(&snapshot, "LIVE");
+    assert_eq!(live.user_configuration, UserConfigurationState::Missing);
+    assert_eq!(live.write, None);
+
+    runtime.send(RuntimeCommand::EnableGrpcServer(live.folder.clone()));
+    runtime
+        .wait_for(|snapshot| {
+            let live = environment(snapshot, "LIVE");
+            live.user_configuration == UserConfigurationState::Read(COMPLETE_SERVER_LINES)
+                && live.write
+                    == Some(UserConfigurationWrite::Written {
+                        backup_file_name: None,
+                    })
+        })
+        .await;
+
+    // A new environment folder with the port of the owner. The check finds
+    // it when the owner opens the tab.
+    let previous_file = "g_language = english\r\ngrpc.client.server.port = 2943\r\n";
+    computer.write_build_manifest("PTU", "13248297");
+    computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
+    runtime.send(RuntimeCommand::CheckUserConfigurations);
+    let snapshot = runtime
+        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
+        .await;
+    let ptu = environment(&snapshot, "PTU");
+    assert_eq!(
+        ptu.user_configuration.missing_lines(),
+        [
+            "grpc.client.server.enabled=true",
+            "server.game.telemetry.enabled=true"
+        ]
+    );
+
+    runtime.send(RuntimeCommand::EnableGrpcServer(ptu.folder.clone()));
+    let snapshot = runtime
+        .wait_for(|snapshot| environment(snapshot, "PTU").write.is_some())
+        .await;
+    let ptu = environment(&snapshot, "PTU");
+    let Some(UserConfigurationWrite::Written {
+        backup_file_name: Some(backup_file_name),
+    }) = &ptu.write
+    else {
+        panic!("a written file with a backup copy");
+    };
+    assert_eq!(
+        fs::read_to_string(ptu.folder.join(backup_file_name)).expect("the backup copy"),
+        previous_file
+    );
+    assert_eq!(
+        ptu.user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            port: PortLine::Valid(2943),
+            ..COMPLETE_SERVER_LINES
+        })
+    );
+
+    // A folder that is not an environment folder of the check
+    let other_folder = computer.other_installation_folder().join("LIVE");
+    fs::create_dir_all(&other_folder).expect("a folder");
+    runtime.send(RuntimeCommand::EnableGrpcServer(other_folder.clone()));
+    runtime.send(RuntimeCommand::CheckUserConfigurations);
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert!(!other_folder.join("USER.cfg").exists());
     runtime.handle.quit().await;
 }
