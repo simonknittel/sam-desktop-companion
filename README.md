@@ -98,6 +98,14 @@ The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/
 
 The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.
 
+## Look
+
+The program has the colors and the controls of the sharing popover of SAM (`crates/app/src/theme.rs` and `crates/app/assets/theme.json`).
+
+- Each window has the background of the pages of SAM (`background-primary` in `apps/app/src/styles/globals.css` of SAM): a radial gradient from dark red at the bottom center to black, and a grid of dots every 15 pixels. GPUI has only linear gradients with two stops. Thus the program creates an image of the gradient once, and draws it with the size of the circle of the window (`crates/app/src/ui/background.rs`). A canvas draws the dots.
+- The surfaces have the semi-transparent colors of SAM, thus the background shows through them. The check boxes and the tooltips stay opaque.
+- The page in the browser after a sign-in has the same background, with the CSS of SAM (`crates/core/src/login/loopback.rs`).
+
 ## Commands
 
 Run the commands in the root of the repository.
