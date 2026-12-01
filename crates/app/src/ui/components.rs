@@ -313,12 +313,19 @@ pub fn secondary_text(text: impl Into<SharedString>) -> Div {
         .child(StyledText::new(text.into()))
 }
 
+/// A short summary in the header of a [`collapsible`], for example
+/// "3 von 5 ausgewählt"
+pub fn summary_text(id: impl Into<ElementId>, text: String) -> AnyElement {
+    truncated_text(id, text.into()).into_any_element()
+}
+
 /// Like `SharingPopoverCollapsible`: a part that the owner can close. The
-/// header is a button. `content` runs only for an open part.
+/// header is a button with the summary on its right side, for example
+/// [`summary_text`]. `content` runs only for an open part.
 pub fn collapsible(
     id: impl Into<ElementId>,
     title: &str,
-    summary: Option<SharedString>,
+    summary: Option<AnyElement>,
     is_expanded: bool,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     content: impl FnOnce() -> Vec<AnyElement>,
@@ -352,12 +359,7 @@ pub fn collapsible(
                 .flex()
                 .min_w_0()
                 .text_color(theme.muted_foreground)
-                .when_some(summary, |container, summary| {
-                    container.child(truncated_text(
-                        ElementId::from((id.clone(), "summary")),
-                        summary,
-                    ))
-                }),
+                .children(summary),
         )
         .child(
             Icon::new(chevron)

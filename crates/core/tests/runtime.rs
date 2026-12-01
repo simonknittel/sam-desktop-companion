@@ -34,7 +34,7 @@ use companion_core::protocol::{
 use companion_core::runtime::{
     GrpcEnvironment, InstallationFolderState, OlderEntriesState, RuntimeCommand,
     RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
-    UserConfigurationWrite,
+    UserConfigurationRequestId, UserConfigurationWrite,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -1525,10 +1525,13 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
             address: game.address,
             game_environment: Some("LIVE".to_owned()),
             game_build: Some(GAME_BUILD.to_owned()),
+            environment_folder: Some(computer.environment_folder("LIVE")),
         })
     );
     assert_eq!(snapshot.grpc.next_attempt_at, None);
     assert_eq!(environment_names(&snapshot), ["LIVE", "PTU"]);
+    assert!(environment(&snapshot, "LIVE").is_connected);
+    assert!(!environment(&snapshot, "PTU").is_connected);
     assert_eq!(
         environment(&snapshot, "LIVE").user_configuration,
         UserConfigurationState::Read(GrpcServerLines {
@@ -1606,119 +1609,38 @@ async fn the_end_of_a_connection_starts_the_fast_tries_again() {
     runtime.handle.quit().await;
 }
 
-/// "Telemetrie aktivieren" writes the lines into `USER.cfg` of the
-/// environment folder, and keeps a copy of the previous file
-#[tokio::test]
-async fn enable_grpc_server_writes_the_lines_into_user_cfg() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    let mut runtime = computer.spawn_runtime(&relay);
+/// Sends `RuntimeCommand::SetGrpcServer`, and waits for its result
+async fn set_grpc_server(
+    runtime: &mut TestRuntime,
+    request_number: u64,
+    environment_folder: &Path,
+    is_on: bool,
+) -> (UserConfigurationWrite, RuntimeSnapshot) {
+    let request_id = UserConfigurationRequestId(request_number);
+    runtime.send(RuntimeCommand::SetGrpcServer {
+        request_id,
+        environment_folder: environment_folder.to_path_buf(),
+        is_on,
+    });
     let snapshot = runtime
-        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
-        .await;
-    let live = environment(&snapshot, "LIVE");
-    assert_eq!(live.user_configuration, UserConfigurationState::Missing);
-    assert_eq!(live.write, None);
-
-    runtime.send(RuntimeCommand::EnableGrpcServer(live.folder.clone()));
-    runtime
         .wait_for(|snapshot| {
-            let live = environment(snapshot, "LIVE");
-            live.user_configuration == UserConfigurationState::Read(COMPLETE_SERVER_LINES)
-                && live.write
-                    == Some(UserConfigurationWrite::Written {
-                        backup_file_name: None,
-                    })
+            snapshot
+                .grpc
+                .user_configuration_write
+                .is_some_and(|result| result.request_id == request_id)
         })
         .await;
-
-    // A new environment folder with the port of the owner. The check finds
-    // it when the owner opens the tab.
-    let previous_file = "g_language = english\r\ngrpc.client.server.port = 2943\r\n";
-    computer.write_build_manifest("PTU", "13248297");
-    computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
-    runtime.send(RuntimeCommand::CheckUserConfigurations);
-    let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
-        .await;
-    let ptu = environment(&snapshot, "PTU");
-    assert_eq!(
-        ptu.user_configuration.missing_lines(),
-        [
-            "grpc.client.server.enabled=true",
-            "server.game.telemetry.enabled=true"
-        ]
-    );
-
-    runtime.send(RuntimeCommand::EnableGrpcServer(ptu.folder.clone()));
-    let snapshot = runtime
-        .wait_for(|snapshot| environment(snapshot, "PTU").write.is_some())
-        .await;
-    let ptu = environment(&snapshot, "PTU");
-    let Some(UserConfigurationWrite::Written {
-        backup_file_name: Some(backup_file_name),
-    }) = &ptu.write
-    else {
-        panic!("a written file with a backup copy");
-    };
-    assert_eq!(
-        fs::read_to_string(ptu.folder.join(backup_file_name)).expect("the backup copy"),
-        previous_file
-    );
-    assert_eq!(
-        ptu.user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            port: PortLine::Valid(2943),
-            ..COMPLETE_SERVER_LINES
-        })
-    );
-
-    // A folder that is not an environment folder of the check
-    let other_folder = computer.other_installation_folder().join("LIVE");
-    fs::create_dir_all(&other_folder).expect("a folder");
-    runtime.send(RuntimeCommand::EnableGrpcServer(other_folder.clone()));
-    runtime.send(RuntimeCommand::CheckUserConfigurations);
-    tokio::time::sleep(SETTLE_TIME).await;
-    assert!(!other_folder.join("USER.cfg").exists());
-    runtime.handle.quit().await;
+    let write = snapshot
+        .grpc
+        .user_configuration_write
+        .expect("the result")
+        .write;
+    (write, snapshot)
 }
 
-/// A write that fails keeps the previous `USER.cfg` and its backup copy,
-/// and the snapshot tells the failure
-#[tokio::test]
-async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    let previous_file = "g_language = english\r\n";
-    computer.write_file_of_environment("LIVE", "USER.cfg", previous_file);
-    let live_folder = computer.environment_folder("LIVE");
-    // A folder with the name of the temporary file of the atomic write
-    fs::create_dir(live_folder.join("USER.cfg.tmp")).expect("a folder");
-
-    let mut runtime = computer.spawn_runtime(&relay);
-    runtime
-        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
-        .await;
-    runtime.send(RuntimeCommand::EnableGrpcServer(live_folder.clone()));
-    let snapshot = runtime
-        .wait_for(|snapshot| environment(snapshot, "LIVE").write.is_some())
-        .await;
-    let live = environment(&snapshot, "LIVE");
-    assert_eq!(live.write, Some(UserConfigurationWrite::Failed));
-    assert_eq!(
-        live.user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            server_enabled: SwitchLine::Missing,
-            port: PortLine::Missing,
-            telemetry_enabled: SwitchLine::Missing,
-        })
-    );
-
-    assert_eq!(
-        fs::read_to_string(live_folder.join("USER.cfg")).expect("the file"),
-        previous_file
-    );
-    let backup_copies: Vec<String> = fs::read_dir(&live_folder)
+/// The names of the backup copies of `USER.cfg` in the environment folder
+fn backup_copies(environment_folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(environment_folder)
         .expect("the folder")
         .map(|entry| {
             entry
@@ -1729,10 +1651,148 @@ async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
         })
         .filter(|name| name.starts_with("USER.cfg.") && name.ends_with(".bak"))
         .collect();
-    assert_eq!(backup_copies.len(), 1);
+    names.sort();
+    names
+}
+
+/// "Telemetrie aktivieren" and "Telemetrie deaktivieren" change `USER.cfg`
+/// of the environment folder, keep a copy of the previous file, and give
+/// the result of each request with its id
+#[tokio::test]
+async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let mut runtime = computer.spawn_runtime(&relay);
+    let snapshot = runtime
+        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
+        .await;
+    let live = environment(&snapshot, "LIVE");
+    assert_eq!(live.user_configuration, UserConfigurationState::Missing);
+    assert!(!live.is_connected);
+    assert_eq!(snapshot.grpc.user_configuration_write, None);
+
+    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &live.folder, true).await;
+    assert_eq!(write, UserConfigurationWrite::Done);
     assert_eq!(
-        fs::read_to_string(live_folder.join(&backup_copies[0])).expect("the backup copy"),
+        environment(&snapshot, "LIVE").user_configuration,
+        UserConfigurationState::Read(COMPLETE_SERVER_LINES)
+    );
+    assert!(backup_copies(&live.folder).is_empty());
+
+    // A new environment folder with the port of the owner. The check finds
+    // it when the owner opens the tab.
+    let previous_file = "g_language = english\r\ngrpc.client.server.port = 2943\r\n";
+    computer.write_build_manifest("PTU", "13248297");
+    computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
+    runtime.send(RuntimeCommand::CheckUserConfigurations);
+    let snapshot = runtime
+        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
+        .await;
+    let ptu_folder = environment(&snapshot, "PTU").folder.clone();
+    assert_eq!(
+        environment(&snapshot, "PTU").user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            server_enabled: SwitchLine::Missing,
+            port: PortLine::Valid(2943),
+            telemetry_enabled: SwitchLine::Missing,
+        })
+    );
+
+    let (write, snapshot) = set_grpc_server(&mut runtime, 2, &ptu_folder, true).await;
+    assert_eq!(write, UserConfigurationWrite::Done);
+    let turned_on = GrpcServerLines {
+        port: PortLine::Valid(2943),
+        ..COMPLETE_SERVER_LINES
+    };
+    assert_eq!(
+        environment(&snapshot, "PTU").user_configuration,
+        UserConfigurationState::Read(turned_on)
+    );
+    let backups = backup_copies(&ptu_folder);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(
+        fs::read_to_string(ptu_folder.join(&backups[0])).expect("the backup copy"),
         previous_file
     );
+
+    // The port and the other lines stay
+    let (write, snapshot) = set_grpc_server(&mut runtime, 3, &ptu_folder, false).await;
+    assert_eq!(write, UserConfigurationWrite::Done);
+    assert_eq!(
+        environment(&snapshot, "PTU").user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            server_enabled: SwitchLine::Off,
+            telemetry_enabled: SwitchLine::Off,
+            ..turned_on
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(ptu_folder.join("USER.cfg")).expect("the file"),
+        "g_language = english\r\ngrpc.client.server.port = 2943\r\ngrpc.client.server.enabled=false\r\nserver.game.telemetry.enabled=false\r\n"
+    );
+    assert_eq!(backup_copies(&ptu_folder).len(), 2);
+
+    // A folder that is not an environment folder of the check
+    let other_folder = computer.other_installation_folder().join("LIVE");
+    fs::create_dir_all(&other_folder).expect("a folder");
+    let (write, _) = set_grpc_server(&mut runtime, 4, &other_folder, true).await;
+    assert_eq!(write, UserConfigurationWrite::Failed);
+    assert!(!other_folder.join("USER.cfg").exists());
+    runtime.handle.quit().await;
+}
+
+/// A write that fails keeps the previous `USER.cfg` and its backup copy. The
+/// program does not change a file that it cannot read safely.
+#[tokio::test]
+async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let previous_file = "g_language = english\r\n";
+    computer.write_file_of_environment("LIVE", "USER.cfg", previous_file);
+    let live_folder = computer.environment_folder("LIVE");
+    // A folder with the name of the temporary file of the atomic write
+    fs::create_dir(live_folder.join("USER.cfg.tmp")).expect("a folder");
+    // A line in the style of the console of the game
+    let console_file = "grpc.client.server.port 2943\r\n";
+    computer.write_build_manifest("PTU", "13248297");
+    computer.write_file_of_environment("PTU", "USER.cfg", console_file);
+    let ptu_folder = computer.environment_folder("PTU");
+
+    let mut runtime = computer.spawn_runtime(&relay);
+    runtime
+        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
+        .await;
+    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &live_folder, true).await;
+    assert_eq!(write, UserConfigurationWrite::Failed);
+    assert_eq!(
+        environment(&snapshot, "LIVE").user_configuration,
+        UserConfigurationState::Read(GrpcServerLines {
+            server_enabled: SwitchLine::Missing,
+            port: PortLine::Missing,
+            telemetry_enabled: SwitchLine::Missing,
+        })
+    );
+    assert_eq!(
+        fs::read_to_string(live_folder.join("USER.cfg")).expect("the file"),
+        previous_file
+    );
+    let backups = backup_copies(&live_folder);
+    assert_eq!(backups.len(), 1);
+    assert_eq!(
+        fs::read_to_string(live_folder.join(&backups[0])).expect("the backup copy"),
+        previous_file
+    );
+
+    assert_eq!(
+        environment(&snapshot, "PTU").user_configuration,
+        UserConfigurationState::NotReadable
+    );
+    let (write, _) = set_grpc_server(&mut runtime, 2, &ptu_folder, true).await;
+    assert_eq!(write, UserConfigurationWrite::NotChangeable);
+    assert_eq!(
+        fs::read_to_string(ptu_folder.join("USER.cfg")).expect("the file"),
+        console_file
+    );
+    assert!(backup_copies(&ptu_folder).is_empty());
     runtime.handle.quit().await;
 }

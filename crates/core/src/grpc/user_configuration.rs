@@ -1,7 +1,7 @@
 //! `USER.cfg` of an environment folder: the lines of the gRPC server of the
 //! game ("Enable the server" of `docs/remote-control-program/grpc-interface.md`
 //! of SAM). The program reads the lines of each environment folder, and
-//! changes the file only on a click of the owner.
+//! changes the file only after the confirmation of the owner.
 //!
 //! The rules of the file:
 //!
@@ -41,8 +41,9 @@ const SERVER_ENABLED_KEY: &str = "grpc.client.server.enabled";
 const SERVER_PORT_KEY: &str = "grpc.client.server.port";
 const TELEMETRY_ENABLED_KEY: &str = "server.game.telemetry.enabled";
 
-/// The value that the program writes for a switch
+/// The values that the program writes for a switch
 const ON_VALUE: &str = "true";
+const OFF_VALUE: &str = "false";
 
 const COMMENT_PREFIXES: [&[u8]; 4] = [b";", b"--", b"//", b"#"];
 
@@ -82,12 +83,6 @@ pub struct GrpcServerLines {
 }
 
 impl GrpcServerLines {
-    const MISSING: Self = Self {
-        server_enabled: SwitchLine::Missing,
-        port: PortLine::Missing,
-        telemetry_enabled: SwitchLine::Missing,
-    };
-
     /// The valid port of the file
     pub fn port(&self) -> Option<u16> {
         match self.port {
@@ -96,13 +91,9 @@ impl GrpcServerLines {
         }
     }
 
-    /// The lines that [`enable_grpc_server`] adds or changes, for example
-    /// `grpc.client.server.enabled=true`
-    pub fn missing_lines(&self) -> Vec<String> {
-        server_line_changes(self)
-            .into_iter()
-            .map(|(line, value)| format!("{}={value}", line.key()))
-            .collect()
+    /// The gRPC server and the telemetry are on, with a valid port
+    pub fn is_on(&self) -> bool {
+        changes_to_turn_on(self).is_empty()
     }
 }
 
@@ -126,7 +117,7 @@ impl ServerLine {
 }
 
 /// Each line that is missing or not correct, with its new value
-fn server_line_changes(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
+fn changes_to_turn_on(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
     let mut changes = Vec::new();
     if lines.server_enabled != SwitchLine::On {
         changes.push((ServerLine::ServerEnabled, ON_VALUE.to_owned()));
@@ -138,6 +129,19 @@ fn server_line_changes(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
         changes.push((ServerLine::TelemetryEnabled, ON_VALUE.to_owned()));
     }
     changes
+}
+
+/// Each switch that is on, with the value `false`. A missing switch is off
+/// in the game, thus the program does not add it. The port stays.
+fn changes_to_turn_off(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
+    [
+        (ServerLine::ServerEnabled, lines.server_enabled),
+        (ServerLine::TelemetryEnabled, lines.telemetry_enabled),
+    ]
+    .into_iter()
+    .filter(|(_, switch)| *switch == SwitchLine::On)
+    .map(|(line, _)| (line, OFF_VALUE.to_owned()))
+    .collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,13 +157,11 @@ pub enum UserConfigurationState {
 }
 
 impl UserConfigurationState {
-    /// The lines that [`enable_grpc_server`] adds or changes. Empty when the
-    /// file cannot be read.
-    pub fn missing_lines(&self) -> Vec<String> {
+    /// See [`GrpcServerLines::is_on`]. False for a file that cannot be read.
+    pub fn is_grpc_server_on(&self) -> bool {
         match self {
-            Self::Missing => GrpcServerLines::MISSING.missing_lines(),
-            Self::NotReadable => Vec::new(),
-            Self::Read(lines) => lines.missing_lines(),
+            Self::Read(lines) => lines.is_on(),
+            Self::Missing | Self::NotReadable => false,
         }
     }
 }
@@ -341,14 +343,18 @@ impl<'file> UserConfigurationFile<'file> {
         }
     }
 
-    /// The file with the gRPC server and the telemetry on. It changes the
-    /// value of the last line of each key that is off (or of a port that is
-    /// not valid), and adds each missing line at the end. All other bytes
-    /// stay: the other lines, the line ends, the comments at the end of a
-    /// line, a byte order mark and a valid port of the owner. None when the
-    /// file has all lines.
-    fn with_grpc_server_lines(&self) -> Option<Vec<u8>> {
-        let changes = server_line_changes(&self.server_lines());
+    /// The file with the gRPC server and the telemetry on or off. It
+    /// changes the value of the last line of each key to change, and adds
+    /// each missing line at the end. All other bytes stay: the other lines,
+    /// the line ends, the comments at the end of a line, a byte order mark
+    /// and a valid port of the owner. None when the file needs no change.
+    fn with_grpc_server(&self, is_on: bool) -> Option<Vec<u8>> {
+        let lines = self.server_lines();
+        let changes = if is_on {
+            changes_to_turn_on(&lines)
+        } else {
+            changes_to_turn_off(&lines)
+        };
         if changes.is_empty() {
             return None;
         }
@@ -423,26 +429,24 @@ pub(crate) fn check_environment_folders(
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UserConfigurationChange {
-    /// The file has all lines. The program did not write it.
+    /// The file has the lines already. The program did not write it.
     NotNecessary,
-    Written {
-        /// The name of the copy of the previous file next to it. None for a
-        /// new file.
-        backup_file_name: Option<String>,
-    },
+    Written,
 }
 
-/// Turns on the gRPC server and the telemetry in `USER.cfg` of the
-/// environment folder (see `UserConfigurationFile::with_grpc_server_lines`).
+/// Turns the gRPC server and the telemetry on or off in `USER.cfg` of the
+/// environment folder (see `UserConfigurationFile::with_grpc_server`).
 /// First it copies an existing file to `USER.cfg.<time>.bak` next to it,
-/// then it writes the file atomically. It makes the file when it does not
-/// exist, but never the environment folder. A file that the program cannot
-/// change safely gives an error of the kind `InvalidData`. It reads the file
-/// system: run it outside of the async tasks.
-pub(crate) fn enable_grpc_server(
+/// then it writes the file atomically. To turn on, it makes the file when it
+/// does not exist, but never the environment folder. A file that the program
+/// cannot change safely, or that is larger than 1 MiB, gives an error of the
+/// kind `InvalidData`. It reads the file system: run it outside of the async
+/// tasks.
+pub(crate) fn set_grpc_server(
     environment_folder: &Path,
+    is_on: bool,
     now: DateTime<Local>,
 ) -> io::Result<UserConfigurationChange> {
     if !environment_folder.is_dir() {
@@ -461,24 +465,19 @@ pub(crate) fn enable_grpc_server(
                 "the program cannot change the file safely",
             )
         })?;
-    let Some(content) = file.with_grpc_server_lines() else {
+    let Some(content) = file.with_grpc_server(is_on) else {
         return Ok(UserConfigurationChange::NotNecessary);
     };
 
-    let backup_file_name = match &previous {
-        Some(file) => Some(write_backup(environment_folder, file, now)?),
-        None => None,
-    };
+    if let Some(file) = &previous {
+        write_backup(environment_folder, file, now)?;
+    }
     write_atomically(&path, &content)?;
-    Ok(UserConfigurationChange::Written { backup_file_name })
+    Ok(UserConfigurationChange::Written)
 }
 
 /// Never replaces a file: a copy of the same second gets a number
-fn write_backup(
-    environment_folder: &Path,
-    file: &[u8],
-    now: DateTime<Local>,
-) -> io::Result<String> {
+fn write_backup(environment_folder: &Path, file: &[u8], now: DateTime<Local>) -> io::Result<()> {
     let time = now.format("%Y-%m-%d_%H-%M-%S");
     for number in 1..=MAXIMUM_BACKUP_NAME_ATTEMPTS {
         let file_name = match number {
@@ -492,12 +491,11 @@ fn write_backup(
             Err(error) => return Err(error),
         };
         let result = backup.write_all(file).and_then(|()| backup.sync_all());
-        if let Err(error) = result {
+        if result.is_err() {
             drop(backup);
             let _ = fs::remove_file(&path);
-            return Err(error);
         }
-        return Ok(file_name);
+        return result;
     }
     Err(io::Error::from(io::ErrorKind::AlreadyExists))
 }
@@ -506,12 +504,13 @@ fn write_backup(
 mod tests {
     use std::fs;
     use std::io;
+    use std::path::Path;
 
     use chrono::{Local, TimeZone as _};
 
     use super::{
         GrpcServerLines, PortLine, SwitchLine, UserConfigurationChange, UserConfigurationFile,
-        UserConfigurationState, enable_grpc_server, read_user_configuration,
+        UserConfigurationState, changes_to_turn_on, read_user_configuration, set_grpc_server,
     };
     use crate::test_support::TemporaryFolder;
 
@@ -530,16 +529,35 @@ mod tests {
             .server_lines()
     }
 
-    fn write(file: &[u8]) -> Option<Vec<u8>> {
+    fn write(file: &[u8], is_on: bool) -> Option<Vec<u8>> {
         UserConfigurationFile::parse(file)
             .expect("a file that the program can change")
-            .with_grpc_server_lines()
+            .with_grpc_server(is_on)
+    }
+
+    fn turn_on(file: &[u8]) -> Option<Vec<u8>> {
+        write(file, true)
+    }
+
+    fn turn_off(file: &[u8]) -> Option<Vec<u8>> {
+        write(file, false)
+    }
+
+    /// The names of the backup copies in the folder, sorted
+    fn backup_copies(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".bak"))
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
     fn reads_the_lines_of_the_server() {
         assert_eq!(read(OWNER_FILE), COMPLETE);
-        assert!(COMPLETE.missing_lines().is_empty());
+        assert!(COMPLETE.is_on());
 
         // Comments, other spaces, the letter case of a key, quotes, the last
         // line of a key, and a comment at the end of a line
@@ -574,18 +592,21 @@ mod tests {
                 telemetry_enabled: SwitchLine::Missing,
             }
         );
+        let changes: Vec<String> = changes_to_turn_on(&lines)
+            .into_iter()
+            .map(|(line, value)| format!("{}={value}", line.key()))
+            .collect();
         assert_eq!(
-            lines.missing_lines(),
+            changes,
             [
                 "grpc.client.server.enabled=true",
                 "grpc.client.server.port=2942",
                 "server.game.telemetry.enabled=true"
             ]
         );
-        assert_eq!(
-            UserConfigurationState::Missing.missing_lines(),
-            lines.missing_lines()
-        );
+        assert!(!lines.is_on());
+        assert!(!UserConfigurationState::Missing.is_grpc_server_on());
+        assert!(UserConfigurationState::Read(COMPLETE).is_grpc_server_on());
         assert_eq!(read(b"").port, PortLine::Missing);
         assert_eq!(
             read(b"grpc.client.server.port = 65536").port,
@@ -599,7 +620,7 @@ mod tests {
         // comment after it, the port of the owner with a comment, and a last
         // line without a line end
         let file = b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = false // aus \r\ngrpc.client.server.port = 2943 ; mein Port\r\nr_DisplayInfo = 3";
-        let written = write(file).unwrap();
+        let written = turn_on(file).unwrap();
         assert_eq!(
             written,
             b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = true // aus \r\ngrpc.client.server.port = 2943 ; mein Port\r\nr_DisplayInfo = 3\r\nserver.game.telemetry.enabled=true\r\n"
@@ -611,18 +632,18 @@ mod tests {
                 ..COMPLETE
             }
         );
-        assert_eq!(write(&written), None);
-        assert_eq!(write(OWNER_FILE), None);
+        assert_eq!(turn_on(&written), None);
+        assert_eq!(turn_on(OWNER_FILE), None);
     }
 
     #[test]
     fn the_writer_uses_the_line_end_of_the_file() {
         assert_eq!(
-            write(b"g_language = english\ngrpc.client.server.port = x -- alt\n").unwrap(),
+            turn_on(b"g_language = english\ngrpc.client.server.port = x -- alt\n").unwrap(),
             b"g_language = english\ngrpc.client.server.port = 2942 -- alt\ngrpc.client.server.enabled=true\nserver.game.telemetry.enabled=true\n"
         );
         assert_eq!(
-            write(b"").unwrap(),
+            turn_on(b"").unwrap(),
             b"grpc.client.server.enabled=true\r\ngrpc.client.server.port=2942\r\nserver.game.telemetry.enabled=true\r\n"
         );
     }
@@ -630,13 +651,47 @@ mod tests {
     #[test]
     fn the_writer_puts_a_value_into_an_empty_value_before_the_line_end() {
         assert_eq!(
-            write(b"grpc.client.server.port =\r\ngrpc.client.server.enabled = \r\nserver.game.telemetry.enabled=1\r\n").unwrap(),
+            turn_on(b"grpc.client.server.port =\r\ngrpc.client.server.enabled = \r\nserver.game.telemetry.enabled=1\r\n").unwrap(),
             b"grpc.client.server.port =2942\r\ngrpc.client.server.enabled = true\r\nserver.game.telemetry.enabled=1\r\n"
         );
         assert_eq!(
-            write(b"grpc.client.server.port =\ngrpc.client.server.enabled = \nserver.game.telemetry.enabled=1").unwrap(),
+            turn_on(b"grpc.client.server.port =\ngrpc.client.server.enabled = \nserver.game.telemetry.enabled=1").unwrap(),
             b"grpc.client.server.port =2942\ngrpc.client.server.enabled = true\nserver.game.telemetry.enabled=1"
         );
+    }
+
+    #[test]
+    fn turning_off_changes_only_the_switches_that_are_on() {
+        assert_eq!(
+            turn_off(OWNER_FILE).unwrap(),
+            b"\xEF\xBB\xBFg_language = english\r\n\r\ngrpc.client.server.enabled = false\r\ngrpc.client.server.port = 2942\r\nserver.game.telemetry.enabled = false\r\n"
+        );
+
+        // A quoted value with a comment after it, the last line of a key, a
+        // line end of Linux, and a last line without a line end
+        let file = b"grpc.client.server.enabled = true\ngrpc.client.server.enabled = \"1\" ; an\ngrpc.client.server.port = 2943 ; mein Port\nserver.game.telemetry.enabled=TRUE";
+        let written = turn_off(file).unwrap();
+        assert_eq!(
+            written,
+            b"grpc.client.server.enabled = true\ngrpc.client.server.enabled = false ; an\ngrpc.client.server.port = 2943 ; mein Port\nserver.game.telemetry.enabled=false"
+        );
+        assert_eq!(
+            read(&written),
+            GrpcServerLines {
+                server_enabled: SwitchLine::Off,
+                port: PortLine::Valid(2943),
+                telemetry_enabled: SwitchLine::Off,
+            }
+        );
+        assert_eq!(turn_off(&written), None);
+
+        // A missing switch is off in the game: the program adds no line
+        assert_eq!(
+            turn_off(b"grpc.client.server.enabled = 1\r\n").unwrap(),
+            b"grpc.client.server.enabled = false\r\n"
+        );
+        assert_eq!(turn_off(b"grpc.client.server.port = 2942\r\n"), None);
+        assert_eq!(turn_off(b""), None);
     }
 
     #[test]
@@ -680,24 +735,21 @@ mod tests {
             read_user_configuration(&environment),
             UserConfigurationState::NotReadable
         );
-        assert!(
-            UserConfigurationState::NotReadable
-                .missing_lines()
-                .is_empty()
-        );
-        assert_eq!(
-            enable_grpc_server(&environment, Local::now())
-                .unwrap_err()
-                .kind(),
-            io::ErrorKind::InvalidData
-        );
+        assert!(!UserConfigurationState::NotReadable.is_grpc_server_on());
+        for is_on in [true, false] {
+            assert_eq!(
+                set_grpc_server(&environment, is_on, Local::now())
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
         assert_eq!(fs::read(&path).unwrap(), little_endian);
-        // No backup copy
-        assert_eq!(fs::read_dir(&environment).unwrap().count(), 1);
+        assert!(backup_copies(&environment).is_empty());
     }
 
     #[test]
-    fn enable_grpc_server_makes_a_backup_copy_of_an_existing_file() {
+    fn each_change_makes_a_backup_copy_of_the_previous_file() {
         let folder = TemporaryFolder::new("user-configuration");
         let environment = folder.create_folder("StarCitizen/LIVE");
         let now = Local.with_ymd_and_hms(2026, 12, 1, 18, 30, 5).unwrap();
@@ -711,10 +763,8 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            enable_grpc_server(&environment, now).unwrap(),
-            UserConfigurationChange::Written {
-                backup_file_name: Some("USER.cfg.2026-12-01_18-30-05-2.bak".to_owned())
-            }
+            set_grpc_server(&environment, true, now).unwrap(),
+            UserConfigurationChange::Written
         );
         assert_eq!(
             fs::read(environment.join("USER.cfg.2026-12-01_18-30-05-2.bak")).unwrap(),
@@ -724,24 +774,47 @@ mod tests {
             fs::read(environment.join("USER.cfg.2026-12-01_18-30-05.bak")).unwrap(),
             b"older"
         );
+        let turned_on = GrpcServerLines {
+            port: PortLine::Valid(2943),
+            ..COMPLETE
+        };
         assert_eq!(
             read_user_configuration(&environment),
-            UserConfigurationState::Read(GrpcServerLines {
-                port: PortLine::Valid(2943),
-                ..COMPLETE
-            })
+            UserConfigurationState::Read(turned_on)
         );
         // No temporary file stays
         assert_eq!(fs::read_dir(&environment).unwrap().count(), 3);
-
         assert_eq!(
-            enable_grpc_server(&environment, now).unwrap(),
+            set_grpc_server(&environment, true, now).unwrap(),
+            UserConfigurationChange::NotNecessary
+        );
+
+        let turned_on_file = fs::read(environment.join("USER.cfg")).unwrap();
+        assert_eq!(
+            set_grpc_server(&environment, false, now).unwrap(),
+            UserConfigurationChange::Written
+        );
+        assert_eq!(
+            fs::read(environment.join("USER.cfg.2026-12-01_18-30-05-3.bak")).unwrap(),
+            turned_on_file
+        );
+        assert_eq!(
+            read_user_configuration(&environment),
+            UserConfigurationState::Read(GrpcServerLines {
+                server_enabled: SwitchLine::Off,
+                telemetry_enabled: SwitchLine::Off,
+                ..turned_on
+            })
+        );
+        assert_eq!(backup_copies(&environment).len(), 3);
+        assert_eq!(
+            set_grpc_server(&environment, false, now).unwrap(),
             UserConfigurationChange::NotNecessary
         );
     }
 
     #[test]
-    fn enable_grpc_server_makes_a_missing_file_but_no_folder() {
+    fn only_turning_on_makes_a_missing_file_but_never_a_folder() {
         let folder = TemporaryFolder::new("user-configuration");
         let environment = folder.create_folder("StarCitizen/PTU");
         assert_eq!(
@@ -750,18 +823,28 @@ mod tests {
         );
 
         assert_eq!(
-            enable_grpc_server(&environment, Local::now()).unwrap(),
-            UserConfigurationChange::Written {
-                backup_file_name: None
-            }
+            set_grpc_server(&environment, false, Local::now()).unwrap(),
+            UserConfigurationChange::NotNecessary
+        );
+        assert_eq!(
+            read_user_configuration(&environment),
+            UserConfigurationState::Missing
+        );
+
+        assert_eq!(
+            set_grpc_server(&environment, true, Local::now()).unwrap(),
+            UserConfigurationChange::Written
         );
         assert_eq!(
             read_user_configuration(&environment),
             UserConfigurationState::Read(COMPLETE)
         );
+        assert!(backup_copies(&environment).is_empty());
 
         let missing_environment = folder.path("StarCitizen/EPTU");
-        assert!(enable_grpc_server(&missing_environment, Local::now()).is_err());
+        for is_on in [true, false] {
+            assert!(set_grpc_server(&missing_environment, is_on, Local::now()).is_err());
+        }
         assert!(!missing_environment.exists());
     }
 }

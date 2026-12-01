@@ -36,6 +36,10 @@ pub struct DetectedGame {
     /// folder, for example `13220821`. None without the value, or for a
     /// number that the header rule of the log files refuses.
     pub game_build: Option<String>,
+    /// The environment folder whose `Game.log` changed last. None without an
+    /// environment folder with `Game.log`. It contains the name of the user:
+    /// do not write it into a log.
+    pub environment_folder: Option<PathBuf>,
 }
 
 /// Finds the game before each try of the connector
@@ -59,6 +63,7 @@ impl GameFinder {
             address: self.default_address,
             game_environment: None,
             game_build: None,
+            environment_folder: None,
         }
     }
 
@@ -90,6 +95,7 @@ impl GameFinder {
                 .map(str::to_owned),
             game_build: read_build(&environment_folder)
                 .filter(|build| accepts(HeaderField::GameBuild, build)),
+            environment_folder: Some(environment_folder),
         }
     }
 }
@@ -133,7 +139,7 @@ fn read_build(environment_folder: &Path) -> Option<String> {
 mod tests {
     use std::fs::File;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime};
 
     use super::{DetectedGame, GameFinder};
@@ -180,11 +186,17 @@ mod tests {
         }
     }
 
-    fn game(port: u16, environment: Option<&str>, build: Option<&str>) -> DetectedGame {
+    fn game(
+        port: u16,
+        environment: Option<&str>,
+        build: Option<&str>,
+        environment_folder: Option<PathBuf>,
+    ) -> DetectedGame {
         DetectedGame {
             address: SocketAddr::new(DEFAULT_ADDRESS.ip(), port),
             game_environment: environment.map(str::to_owned),
             game_build: build.map(str::to_owned),
+            environment_folder,
         }
     }
 
@@ -214,7 +226,12 @@ mod tests {
         let installation = folder.path("StarCitizen");
         assert_eq!(
             finder(Some(&installation)).find(),
-            game(2944, Some("PTU"), Some("13248297"))
+            game(
+                2944,
+                Some("PTU"),
+                Some("13248297"),
+                Some(installation.join("PTU"))
+            )
         );
 
         // A `USER.cfg` without a port, and the build as a number
@@ -227,17 +244,22 @@ mod tests {
         );
         assert_eq!(
             finder(Some(&installation)).find(),
-            game(2942, Some("LIVE"), Some("13220821"))
+            game(
+                2942,
+                Some("LIVE"),
+                Some("13220821"),
+                Some(installation.join("LIVE"))
+            )
         );
     }
 
     #[test]
     fn without_an_environment_folder_the_game_has_the_default_port() {
         let folder = TemporaryFolder::new("game-detection");
-        assert_eq!(finder(None).find(), game(2942, None, None));
+        assert_eq!(finder(None).find(), game(2942, None, None, None));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, None)
+            game(2942, None, None, None)
         );
 
         // No environment folder has a `Game.log`
@@ -251,7 +273,7 @@ mod tests {
         );
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, None)
+            game(2942, None, None, None)
         );
     }
 
@@ -265,15 +287,17 @@ mod tests {
             Some("grpc.client.server.port = 2943"),
             &build_manifest("13220821 hotfix"),
         );
+        // The folder stays, for the row of the environment folder
+        let environment_folder = Some(folder.path("StarCitizen/Live Copy"));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None)
+            game(2943, None, None, environment_folder.clone())
         );
 
         write_environment(&folder, "Live Copy", 0, None, "not JSON");
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None)
+            game(2943, None, None, environment_folder)
         );
     }
 }

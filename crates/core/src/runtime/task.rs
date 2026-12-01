@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use super::commands::{OlderEntriesRequestId, RuntimeCommand};
+use super::commands::{OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId};
 use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, read_installation_folder};
 use super::labels::{load_log_entry_type_categories, load_state_capability_rules};
@@ -25,7 +25,7 @@ use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
     GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
     OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-    StateCapabilityRule, UserConfigurationWrite,
+    StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
@@ -35,7 +35,7 @@ use crate::channel::{
 use crate::grpc::{
     DetectedGame, EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector,
     GrpcConnectorState, GrpcObservation, UserConfigurationChange, check_environment_folders,
-    enable_grpc_server,
+    set_grpc_server,
 };
 use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
@@ -481,7 +481,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         grpc_game: None,
         grpc_next_attempt_at: None,
         user_configurations: Vec::new(),
-        user_configuration_writes: BTreeMap::new(),
+        user_configuration_write: None,
     };
     let (snapshot_sender, snapshot) = watch::channel(task.create_snapshot());
     runtime.spawn(task.run(snapshot_sender));
@@ -547,9 +547,8 @@ struct RuntimeTask {
     grpc_next_attempt_at: Option<DateTime<Utc>>,
     /// The last check of `USER.cfg` of the environment folders
     user_configurations: Vec<EnvironmentUserConfiguration>,
-    /// The last write into `USER.cfg` of each environment folder (see
-    /// `GrpcEnvironment::write`)
-    user_configuration_writes: BTreeMap<PathBuf, UserConfigurationWrite>,
+    /// The result of the last `RuntimeCommand::SetGrpcServer`
+    user_configuration_write: Option<UserConfigurationWriteResult>,
 }
 
 impl RuntimeTask {
@@ -616,7 +615,14 @@ impl RuntimeTask {
                 is_on,
             } => self.set_state_capability(capability_id, is_on).await,
             RuntimeCommand::CheckUserConfigurations => self.check_user_configurations().await,
-            RuntimeCommand::EnableGrpcServer(folder) => self.enable_grpc_server(folder).await,
+            RuntimeCommand::SetGrpcServer {
+                request_id,
+                environment_folder,
+                is_on,
+            } => {
+                self.set_grpc_server(request_id, environment_folder, is_on)
+                    .await;
+            }
             RuntimeCommand::PrepareOlderEntries(window) => self.prepare_older_entries(window),
             RuntimeCommand::ConfirmOlderEntries(request_id) => {
                 self.confirm_older_entries(request_id).await
@@ -650,6 +656,11 @@ impl RuntimeTask {
         for rule in &mut grpc_capabilities {
             rule.is_on = layer.is_state_capability_on(rule.capability_id);
         }
+        let connected_folder = self
+            .grpc_game
+            .as_ref()
+            .filter(|_| self.grpc_connection == GrpcConnection::Connected)
+            .and_then(|game| game.environment_folder.as_ref());
 
         RuntimeSnapshot {
             status,
@@ -670,12 +681,10 @@ impl RuntimeTask {
                         name: environment.name.clone(),
                         folder: environment.folder.clone(),
                         user_configuration: environment.state,
-                        write: self
-                            .user_configuration_writes
-                            .get(&environment.folder)
-                            .cloned(),
+                        is_connected: connected_folder == Some(&environment.folder),
                     })
                     .collect(),
+                user_configuration_write: self.user_configuration_write,
                 capabilities: grpc_capabilities,
             },
         }
@@ -825,7 +834,6 @@ impl RuntimeTask {
         self.reader = Some(LogFileReader::new(Arc::clone(&self.rules)));
         self.store.clear();
         self.oldest_session_start = None;
-        self.user_configuration_writes.clear();
         self.folder_state = check_folder_state_in_background(path).await;
         self.start().await;
     }
@@ -881,10 +889,6 @@ impl RuntimeTask {
         self.grpc_game = state.game;
         self.grpc_next_attempt_at = state.next_attempt_at;
         if is_connection_change {
-            if is_connected {
-                // The game started again after the writes
-                self.user_configuration_writes.clear();
-            }
             self.update_announcement().await;
         }
         if let Some(observation) = state.observation {
@@ -926,37 +930,44 @@ impl RuntimeTask {
     /// Only for an environment folder of the last check, thus never for a
     /// different path. The log gets no path: it contains the name of the
     /// user.
-    async fn enable_grpc_server(&mut self, folder: PathBuf) {
-        if !self
+    async fn set_grpc_server(
+        &mut self,
+        request_id: UserConfigurationRequestId,
+        folder: PathBuf,
+        is_on: bool,
+    ) {
+        let is_checked = self
             .user_configurations
             .iter()
-            .any(|environment| environment.folder == folder)
-        {
-            return;
-        }
-
-        let written_folder = folder.clone();
-        let result =
-            tokio::task::spawn_blocking(move || enable_grpc_server(&written_folder, Local::now()))
-                .await;
-        let write = match result {
-            Ok(Ok(UserConfigurationChange::NotNecessary)) => None,
-            Ok(Ok(UserConfigurationChange::Written { backup_file_name })) => {
-                tracing::info!("the lines of the gRPC server are in USER.cfg");
-                Some(UserConfigurationWrite::Written { backup_file_name })
+            .any(|environment| environment.folder == folder);
+        let write = if is_checked {
+            let result =
+                tokio::task::spawn_blocking(move || set_grpc_server(&folder, is_on, Local::now()))
+                    .await;
+            match result {
+                Ok(Ok(change)) => {
+                    if change == UserConfigurationChange::Written {
+                        tracing::info!(is_on, "the gRPC server in USER.cfg changed");
+                    }
+                    UserConfigurationWrite::Done
+                }
+                Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
+                    tracing::info!("the program cannot change USER.cfg safely");
+                    UserConfigurationWrite::NotChangeable
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(kind = ?error.kind(), "USER.cfg was not written");
+                    UserConfigurationWrite::Failed
+                }
+                Err(_) => {
+                    tracing::error!("the write of USER.cfg stopped with a panic");
+                    UserConfigurationWrite::Failed
+                }
             }
-            Ok(Err(error)) => {
-                tracing::warn!(kind = ?error.kind(), "USER.cfg was not written");
-                Some(UserConfigurationWrite::Failed)
-            }
-            Err(_) => {
-                tracing::error!("the write of USER.cfg stopped with a panic");
-                Some(UserConfigurationWrite::Failed)
-            }
+        } else {
+            UserConfigurationWrite::Failed
         };
-        if let Some(write) = write {
-            self.user_configuration_writes.insert(folder, write);
-        }
+        self.user_configuration_write = Some(UserConfigurationWriteResult { request_id, write });
         self.check_user_configurations().await;
     }
 

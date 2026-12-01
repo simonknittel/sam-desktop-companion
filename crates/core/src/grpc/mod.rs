@@ -25,7 +25,7 @@ pub use game_detection::DetectedGame;
 pub(crate) use game_detection::GameFinder;
 pub(crate) use user_configuration::{
     DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
-    check_environment_folders, enable_grpc_server,
+    check_environment_folders, set_grpc_server,
 };
 pub use user_configuration::{GrpcServerLines, PortLine, SwitchLine, UserConfigurationState};
 

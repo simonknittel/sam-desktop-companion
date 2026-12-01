@@ -15,6 +15,7 @@ use companion_core::login::{
 use companion_core::protocol::{RuntimeVersion, StateCapabilityId};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
+    UserConfigurationRequestId,
 };
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
@@ -137,6 +138,8 @@ pub struct Companion {
     is_background_notification_pending: bool,
     /// See `remember_window_placement`
     is_window_placement_unsaved: bool,
+    /// The number of the last `RuntimeCommand::SetGrpcServer`
+    last_user_configuration_request: u64,
     _login_task: Task<()>,
 }
 
@@ -186,6 +189,7 @@ impl Companion {
             is_quitting: false,
             is_background_notification_pending: false,
             is_window_placement_unsaved: false,
+            last_user_configuration_request: 0,
             _login_task: login_task,
         };
         companion.handle_login_state(first_state, cx);
@@ -556,9 +560,23 @@ impl Companion {
         self.send(RuntimeCommand::CheckUserConfigurations);
     }
 
-    /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot
-    pub fn enable_grpc_server(&self, environment_folder: PathBuf) {
-        self.send(RuntimeCommand::EnableGrpcServer(environment_folder));
+    /// Turns the telemetry of the environment folder on or off.
+    /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot.
+    /// `GrpcConnectorSnapshot::user_configuration_write` gets the result
+    /// with the returned id.
+    pub fn set_grpc_server(
+        &mut self,
+        environment_folder: PathBuf,
+        is_on: bool,
+    ) -> UserConfigurationRequestId {
+        self.last_user_configuration_request += 1;
+        let request_id = UserConfigurationRequestId(self.last_user_configuration_request);
+        self.send(RuntimeCommand::SetGrpcServer {
+            request_id,
+            environment_folder,
+            is_on,
+        });
+        request_id
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {

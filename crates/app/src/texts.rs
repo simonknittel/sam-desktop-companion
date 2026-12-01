@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
-use companion_core::grpc::{GrpcConnection, UserConfigurationState};
+use companion_core::grpc::GrpcConnection;
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
     TokenRequestError,
@@ -13,7 +13,6 @@ use companion_core::login::{
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{
     LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, StateCapabilityRule,
-    UserConfigurationWrite,
 };
 
 use crate::PROGRAM_NAME;
@@ -175,65 +174,15 @@ pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> Stri
 pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'static str> {
     match connection {
         GrpcConnection::MessageNotValid => Some(
-            "Eine Nachricht des Spiels passt nicht zu diesem Programm, zum Beispiel nach einem Update des Spiels. Der Connector liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
+            "Die Daten von Star Citizen passen nicht zu dieser Version des SAM Desktop Companions. Starte ihn neu.",
         ),
         GrpcConnection::Failed => Some(
-            "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
+            "Beim Lesen der Live-Daten ist ein Fehler passiert. Starte den SAM Desktop Companion neu.",
         ),
         GrpcConnection::Stopped
         | GrpcConnection::Connecting
         | GrpcConnection::Connected
         | GrpcConnection::GameNotFound => None,
-    }
-}
-
-/// The state of `USER.cfg` of one environment folder
-pub fn user_configuration_text(state: &UserConfigurationState) -> String {
-    match state {
-        UserConfigurationState::Missing => "USER.cfg fehlt".to_owned(),
-        UserConfigurationState::NotReadable => "USER.cfg kann nicht gelesen werden".to_owned(),
-        UserConfigurationState::Read(lines) => {
-            let missing_lines = lines.missing_lines();
-            match lines.port() {
-                Some(port) if missing_lines.is_empty() => format!("Server an, Port {port}"),
-                _ => format!("Zu ändern: {}", missing_lines.join(", ")),
-            }
-        }
-    }
-}
-
-/// The note under a `USER.cfg` that the program does not change, with the
-/// lines for the owner
-pub fn not_readable_user_configuration_note() -> String {
-    format!(
-        "Der SAM Desktop Companion ändert diese Datei nicht, weil er sie nicht sicher lesen kann, zum Beispiel in UTF-16 oder mit einer Zeile ohne „=“. Trage die Zeilen selbst ein: {}",
-        UserConfigurationState::Missing.missing_lines().join(", ")
-    )
-}
-
-/// The note after "Telemetrie aktivieren"
-pub fn user_configuration_write_note(write: &UserConfigurationWrite) -> (NoteTone, String) {
-    match write {
-        UserConfigurationWrite::Written {
-            backup_file_name: Some(backup_file_name),
-        } => (
-            NoteTone::Success,
-            format!(
-                "Die Zeilen stehen jetzt in USER.cfg. Die vorherige Datei liegt als {backup_file_name} daneben. Starte Star Citizen neu, damit das Spiel sie liest."
-            ),
-        ),
-        UserConfigurationWrite::Written {
-            backup_file_name: None,
-        } => (
-            NoteTone::Success,
-            "USER.cfg ist angelegt. Starte Star Citizen neu, damit das Spiel die Datei liest."
-                .to_owned(),
-        ),
-        UserConfigurationWrite::Failed => (
-            NoteTone::Error,
-            "USER.cfg konnte nicht geschrieben werden. Prüfe, ob du die Datei ändern darfst."
-                .to_owned(),
-        ),
     }
 }
 
@@ -352,32 +301,6 @@ mod tests {
         // connection does not show while the channel is connected
         let connected = channel(ChannelStatus::Connected, Some(update));
         assert_eq!(shown_close_reason(&connected), None);
-    }
-
-    #[test]
-    fn the_row_of_an_environment_names_the_missing_lines() {
-        use companion_core::grpc::{GrpcServerLines, PortLine, SwitchLine};
-
-        let lines = |port| GrpcServerLines {
-            server_enabled: SwitchLine::On,
-            port,
-            telemetry_enabled: SwitchLine::On,
-        };
-        assert_eq!(
-            user_configuration_text(&UserConfigurationState::Read(lines(PortLine::Valid(2943)))),
-            "Server an, Port 2943"
-        );
-        assert_eq!(
-            user_configuration_text(&UserConfigurationState::Read(lines(PortLine::NotValid))),
-            "Zu ändern: grpc.client.server.port=2942"
-        );
-        assert_eq!(
-            user_configuration_text(&UserConfigurationState::Read(GrpcServerLines {
-                server_enabled: SwitchLine::Off,
-                ..lines(PortLine::Missing)
-            })),
-            "Zu ändern: grpc.client.server.enabled=true, grpc.client.server.port=2942"
-        );
     }
 
     #[test]

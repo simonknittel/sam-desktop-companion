@@ -12,6 +12,7 @@ mod older_entries_part;
 mod onboarding;
 mod settings_tab;
 mod status_notes;
+mod telemetry_part;
 mod title_bar;
 
 use std::collections::{BTreeSet, HashSet};
@@ -34,6 +35,7 @@ use companion_core::settings::WindowPlacement;
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
 use background::sam_background;
+use telemetry_part::TelemetryChange;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
@@ -133,6 +135,7 @@ enum Part {
     Types,
     OlderEntries,
     GrpcGuide,
+    GrpcSettings,
     GrpcCapabilities,
 }
 
@@ -149,6 +152,9 @@ pub struct MainWindow {
     /// The types (oldest versions) that were on at the start of the last
     /// count of the older entries
     counted_types: Option<BTreeSet<String>>,
+    /// The open dialog of "Telemetrie aktivieren" or "Telemetrie
+    /// deaktivieren"
+    telemetry_change: Option<TelemetryChange>,
     has_tray: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -165,7 +171,10 @@ impl MainWindow {
         let last_day_input = cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
 
         let mut subscriptions = vec![
-            cx.observe(&companion, |_, _, cx| cx.notify()),
+            cx.observe_in(&companion, window, |view, _, window, cx| {
+                view.handle_telemetry_write(window, cx);
+                cx.notify();
+            }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 let Some(placement) = window_placement(window) else {
                     return;
@@ -199,6 +208,7 @@ impl MainWindow {
             last_day_input,
             date_range_error: None,
             counted_types: None,
+            telemetry_change: None,
             has_tray,
             _subscriptions: subscriptions,
         }

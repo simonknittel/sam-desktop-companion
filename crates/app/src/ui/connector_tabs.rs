@@ -4,28 +4,25 @@
 
 use std::path::PathBuf;
 
-use companion_core::grpc::UserConfigurationState;
 use companion_core::runtime::{
-    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
-    RuntimeSnapshot, RuntimeStatus,
+    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
+    RuntimeStatus,
 };
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{ActiveTheme as _, IconName};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
     Styled as _, div,
 };
 
 use super::components::{
-    ButtonKind, button, collapsible, definition_row, note, secondary_text, switch_row,
-    truncated_text,
+    collapsible, definition_row, note, secondary_text, summary_text, switch_row, truncated_text,
 };
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{
     NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
-    not_readable_user_configuration_note, state_capability_count_text, user_configuration_text,
-    user_configuration_write_note,
+    state_capability_count_text,
 };
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
@@ -58,15 +55,11 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Schnittstelle",
-            "Star Citizen öffnet die gRPC-Schnittstelle nur mit drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg. Unter „USER.cfg“ siehst du für jedes Environment, ob sie da sind. „Telemetrie aktivieren“ legt eine Kopie der Datei an und trägt die fehlenden Zeilen ein. Ein gültiger eigener Port bleibt, sonst gilt Port 2942. Starte das Spiel danach neu.",
-        ),
-        guide_topic(
-            "Environment",
-            "Vor jedem Versuch nimmt der Connector das Environment, dessen Game.log sich zuletzt geändert hat, und den Port aus dessen USER.cfg. Die Werte bekommen den Namen des Environments, zum Beispiel LIVE, und den Build aus der Datei build_manifest.id.",
+            "Die Schnittstelle ist standardmäßig deaktiviert. Gehe in die Einstellungen und wähle „Telemetrie aktivieren“, um sie zu aktivieren. Im Anschluss musst du Star Citizen neu starten.",
         ),
         guide_topic(
             "Upload",
-            "Hochgeladen werden nur die Daten, die du unter „Daten hochladen“ auswählst, bei einer Änderung höchstens alle 2 Sekunden. Die Namen deines Schiffs und deines Sitzes werden so hochgeladen, wie das Spiel sie liefert, also mit den Kennungen, die das Spiel an sie hängt.",
+            "Hochgeladen werden nur die Daten, die du unter „Daten hochladen“ auswählst.",
         ),
     ]
 }
@@ -135,92 +128,9 @@ impl MainWindow {
         if let Some(text) = grpc_connection_problem_text(grpc.connection) {
             content.push(note(NoteTone::Error, text, cx).into_any_element());
         }
-        content.extend(self.render_user_configuration_rows(grpc, cx));
+        content.push(self.render_grpc_settings_part(grpc, cx));
         content.push(self.render_grpc_capabilities_part(grpc, cx));
         v_flex().gap_3().children(content).into_any_element()
-    }
-
-    /// One row for each environment folder: the server of `USER.cfg`, or
-    /// the missing lines with "Telemetrie aktivieren"
-    fn render_user_configuration_rows(
-        &self,
-        grpc: &GrpcConnectorSnapshot,
-        cx: &App,
-    ) -> Vec<AnyElement> {
-        let mut content = vec![
-            div()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child("USER.cfg")
-                .into_any_element(),
-        ];
-        if grpc.environments.is_empty() {
-            content.push(
-                note(
-                    NoteTone::Info,
-                    "Der Connector findet kein Environment im Star-Citizen-Ordner (siehe „Game Logs“). Er verbindet sich deshalb mit Port 2942, und die Werte haben kein Environment und keinen Build.",
-                    cx,
-                )
-                .into_any_element(),
-            );
-            return content;
-        }
-
-        for environment in &grpc.environments {
-            content.push(self.render_user_configuration_row(environment, cx));
-            if environment.user_configuration == UserConfigurationState::NotReadable {
-                content.push(
-                    note(
-                        NoteTone::Warning,
-                        not_readable_user_configuration_note(),
-                        cx,
-                    )
-                    .into_any_element(),
-                );
-            }
-            if let Some(write) = &environment.write {
-                let (tone, text) = user_configuration_write_note(write);
-                content.push(note(tone, text, cx).into_any_element());
-            }
-        }
-        content
-    }
-
-    fn render_user_configuration_row(&self, environment: &GrpcEnvironment, cx: &App) -> AnyElement {
-        let state = &environment.user_configuration;
-        let id = ElementId::from(SharedString::from(format!(
-            "user-configuration-{}",
-            environment.name
-        )));
-        let mut row = h_flex().gap_2().items_center().justify_between().child(
-            div().flex_1().min_w_0().child(definition_row(
-                &environment.name,
-                truncated_text(
-                    ElementId::from((id.clone(), "state")),
-                    user_configuration_text(state).into(),
-                ),
-                cx,
-            )),
-        );
-        // The program does not write a file that it cannot read
-        if *state != UserConfigurationState::NotReadable && !state.missing_lines().is_empty() {
-            let entity = self.companion.clone();
-            let folder = environment.folder.clone();
-            row = row.child(
-                button(
-                    ElementId::from((id, "enable")),
-                    Some(IconName::FileText),
-                    "Telemetrie aktivieren",
-                    ButtonKind::Primary,
-                    cx,
-                )
-                .on_click(move |_, _, cx| {
-                    entity.read(cx).enable_grpc_server(folder.clone());
-                }),
-            );
-        }
-        row.into_any_element()
     }
 
     fn render_grpc_capabilities_part(
@@ -265,7 +175,7 @@ impl MainWindow {
         collapsible(
             "grpc-capabilities",
             "Daten hochladen",
-            Some(summary.into()),
+            Some(summary_text("grpc-capabilities-summary", summary)),
             is_open,
             toggle,
             || content,
@@ -341,7 +251,7 @@ impl MainWindow {
         collapsible(
             "types",
             "Typen hochladen",
-            Some(summary.into()),
+            Some(summary_text("types-summary", summary)),
             is_open,
             toggle,
             || content,

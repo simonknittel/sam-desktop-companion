@@ -44,12 +44,13 @@ use tokio::sync::{mpsc, watch};
 
 pub use crate::local_access::InvalidCitizenIdError;
 pub use commands::{
-    ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days,
+    ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId,
+    organization_day, window_of_days,
 };
 pub use snapshot::{
     GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
     LogEntryTypeRule, OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot,
-    RuntimeStatus, StateCapabilityRule, UserConfigurationWrite,
+    RuntimeStatus, StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
