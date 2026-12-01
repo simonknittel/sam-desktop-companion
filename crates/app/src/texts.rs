@@ -224,16 +224,26 @@ pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'s
 
 /// The state of `USER.cfg` of one environment folder
 pub fn user_configuration_text(state: &UserConfigurationState) -> String {
-    let missing_lines = state.missing_lines();
     match state {
         UserConfigurationState::Missing => "USER.cfg fehlt".to_owned(),
         UserConfigurationState::NotReadable => "USER.cfg kann nicht gelesen werden".to_owned(),
-        UserConfigurationState::Read(lines) => match (lines.port(), missing_lines.as_slice()) {
-            (Some(port), []) => format!("Server an, Port {port}"),
-            (_, [line]) => format!("Es fehlt: {line}"),
-            (_, missing_lines) => format!("Es fehlen: {}", missing_lines.join(", ")),
-        },
+        UserConfigurationState::Read(lines) => {
+            let missing_lines = lines.missing_lines();
+            match lines.port() {
+                Some(port) if missing_lines.is_empty() => format!("Server an, Port {port}"),
+                _ => format!("Zu ändern: {}", missing_lines.join(", ")),
+            }
+        }
     }
+}
+
+/// The note under a `USER.cfg` that the program does not change, with the
+/// lines for the owner
+pub fn not_readable_user_configuration_note() -> String {
+    format!(
+        "Der SAM Desktop Companion ändert diese Datei nicht, weil er sie nicht sicher lesen kann, zum Beispiel in UTF-16 oder mit einer Zeile ohne „=“. Trage die Zeilen selbst ein: {}",
+        UserConfigurationState::Missing.missing_lines().join(", ")
+    )
 }
 
 /// The note after "Telemetrie aktivieren"
@@ -425,14 +435,14 @@ mod tests {
         );
         assert_eq!(
             user_configuration_text(&UserConfigurationState::Read(lines(PortLine::NotValid))),
-            "Es fehlt: grpc.client.server.port=2942"
+            "Zu ändern: grpc.client.server.port=2942"
         );
         assert_eq!(
             user_configuration_text(&UserConfigurationState::Read(GrpcServerLines {
                 server_enabled: SwitchLine::Off,
                 ..lines(PortLine::Missing)
             })),
-            "Es fehlen: grpc.client.server.enabled=true, grpc.client.server.port=2942"
+            "Zu ändern: grpc.client.server.enabled=true, grpc.client.server.port=2942"
         );
     }
 

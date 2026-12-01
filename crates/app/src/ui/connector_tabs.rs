@@ -24,7 +24,8 @@ use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{
     NoteTone, folder_text, grpc_connection_note, grpc_connection_text, log_entry_type_count_text,
-    state_capability_count_text, user_configuration_text, user_configuration_write_note,
+    not_readable_user_configuration_note, state_capability_count_text, user_configuration_text,
+    user_configuration_write_note,
 };
 
 fn guide_topic(title: &str, text: &str) -> AnyElement {
@@ -57,7 +58,7 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
     vec![
         guide_topic(
             "Schnittstelle",
-            "Star Citizen öffnet die gRPC-Schnittstelle nur mit drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg. Unter „USER.cfg“ siehst du für jedes Environment, ob sie da sind. „Telemetrie aktivieren“ legt eine Kopie der Datei an und trägt die fehlenden Zeilen ein. Ein eigener Port bleibt, ohne Port kommt 2942 dazu. Starte das Spiel danach neu.",
+            "Star Citizen öffnet die gRPC-Schnittstelle nur mit drei Zeilen in der Datei USER.cfg im Ordner des Environments, zum Beispiel …\\StarCitizen\\LIVE\\USER.cfg. Unter „USER.cfg“ siehst du für jedes Environment, ob sie da sind. „Telemetrie aktivieren“ legt eine Kopie der Datei an und trägt die fehlenden Zeilen ein. Ein gültiger eigener Port bleibt, sonst gilt Port 2942. Starte das Spiel danach neu.",
         ),
         guide_topic(
             "Environment",
@@ -89,10 +90,7 @@ impl MainWindow {
                 ConnectorTab::label,
                 |view, tab, cx| {
                     view.connector_tab = tab;
-                    // The owner can have changed `USER.cfg` in the meantime
-                    if tab == ConnectorTab::Grpc {
-                        view.companion.read(cx).check_user_configurations();
-                    }
+                    view.check_shown_user_configurations(cx);
                 },
                 cx,
             ))
@@ -202,6 +200,16 @@ impl MainWindow {
 
         for environment in &grpc.environments {
             content.push(self.render_user_configuration_row(environment, cx));
+            if environment.user_configuration == UserConfigurationState::NotReadable {
+                content.push(
+                    note(
+                        NoteTone::Warning,
+                        not_readable_user_configuration_note(),
+                        cx,
+                    )
+                    .into_any_element(),
+                );
+            }
             if let Some(write) = &environment.write {
                 let (tone, text) = user_configuration_write_note(write);
                 content.push(note(tone, text, cx).into_any_element());

@@ -210,6 +210,14 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// The owner can have changed `USER.cfg` while the sub-tab of the gRPC
+    /// connector was not shown
+    fn check_shown_user_configurations(&self, cx: &App) {
+        if self.tab == MainTab::Connectors && self.connector_tab == ConnectorTab::Grpc {
+            self.companion.read(cx).check_user_configurations();
+        }
+    }
+
     fn is_open(&self, part: Part) -> bool {
         self.open_parts.contains(&part)
     }
@@ -272,7 +280,10 @@ impl MainWindow {
                 &MainTab::ALL,
                 self.tab,
                 MainTab::label,
-                |view, tab, _| view.tab = tab,
+                |view, tab, cx| {
+                    view.tab = tab;
+                    view.check_shown_user_configurations(cx);
+                },
                 cx,
             ))
             .child(tab_content)
