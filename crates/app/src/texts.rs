@@ -4,17 +4,16 @@
 
 use std::path::Path;
 
-use chrono::Local;
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
-use companion_core::grpc::{DetectedGame, GrpcConnection, UserConfigurationState};
+use companion_core::grpc::{GrpcConnection, UserConfigurationState};
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
     TokenRequestError,
 };
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{
-    GrpcConnectorSnapshot, LogEntryTypeCategory, OlderEntriesError, RuntimeProblem,
-    StateCapabilityRule, UserConfigurationWrite,
+    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, StateCapabilityRule,
+    UserConfigurationWrite,
 };
 
 use crate::PROGRAM_NAME;
@@ -172,53 +171,19 @@ pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> Stri
     format!("{} von {}", on_count, capabilities.len())
 }
 
-/// For example "Verbunden mit LIVE, Build 13220821", or "Spiel nicht
-/// gefunden. Nächster Versuch um 18:35" in the time of the computer
-pub fn grpc_connection_text(grpc: &GrpcConnectorSnapshot) -> String {
-    match grpc.connection {
-        GrpcConnection::Stopped => "Gestoppt".to_owned(),
-        GrpcConnection::Connecting => "Verbindet …".to_owned(),
-        GrpcConnection::Connected => connected_game_text(grpc.game.as_ref()),
-        GrpcConnection::GameNotFound => match grpc.next_attempt_at {
-            Some(next_attempt_at) => format!(
-                "Spiel nicht gefunden. Nächster Versuch um {}",
-                next_attempt_at.with_timezone(&Local).format("%H:%M")
-            ),
-            None => "Spiel nicht gefunden".to_owned(),
-        },
-        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten".to_owned(),
-    }
-}
-
-/// The environment and the build that the values of the connection get
-fn connected_game_text(game: Option<&DetectedGame>) -> String {
-    let environment = game.and_then(|game| game.game_environment.as_deref());
-    let build = game.and_then(|game| game.game_build.as_deref());
-    match (environment, build) {
-        (Some(environment), Some(build)) => format!("Verbunden mit {environment}, Build {build}"),
-        (Some(environment), None) => format!("Verbunden mit {environment}"),
-        (None, Some(build)) => format!("Verbunden mit dem Spiel, Build {build}"),
-        (None, None) => "Verbunden mit dem Spiel".to_owned(),
-    }
-}
-
-/// The note under the connection. None when the text of the connection is
-/// enough.
-pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'static str)> {
+/// Why the gRPC connector stopped. None while it runs.
+pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'static str> {
     match connection {
-        GrpcConnection::GameNotFound => Some((
-            NoteTone::Info,
-            "Starte Star Citizen mit der gRPC-Schnittstelle (siehe „USER.cfg“). Der Connector versucht es alle 5 Minuten. Nach dem Start des Spiels verbindet „Jetzt verbinden“ sofort.",
-        )),
-        GrpcConnection::MessageNotValid => Some((
-            NoteTone::Error,
+        GrpcConnection::MessageNotValid => Some(
             "Eine Nachricht des Spiels passt nicht zu diesem Programm, zum Beispiel nach einem Update des Spiels. Der Connector liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
-        )),
-        GrpcConnection::Failed => Some((
-            NoteTone::Error,
+        ),
+        GrpcConnection::Failed => Some(
             "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
-        )),
-        GrpcConnection::Stopped | GrpcConnection::Connecting | GrpcConnection::Connected => None,
+        ),
+        GrpcConnection::Stopped
+        | GrpcConnection::Connecting
+        | GrpcConnection::Connected
+        | GrpcConnection::GameNotFound => None,
     }
 }
 
@@ -387,37 +352,6 @@ mod tests {
         // connection does not show while the channel is connected
         let connected = channel(ChannelStatus::Connected, Some(update));
         assert_eq!(shown_close_reason(&connected), None);
-    }
-
-    #[test]
-    fn the_connection_names_the_game_of_its_values() {
-        let grpc = |game: Option<DetectedGame>| GrpcConnectorSnapshot {
-            connection: GrpcConnection::Connected,
-            game,
-            next_attempt_at: None,
-            environments: Vec::new(),
-            capabilities: Vec::new(),
-        };
-        let game = |environment: Option<&str>, build: Option<&str>| DetectedGame {
-            address: companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS,
-            game_environment: environment.map(str::to_owned),
-            game_build: build.map(str::to_owned),
-        };
-        assert_eq!(
-            grpc_connection_text(&grpc(Some(game(Some("LIVE"), Some("13220821"))))),
-            "Verbunden mit LIVE, Build 13220821"
-        );
-        assert_eq!(
-            grpc_connection_text(&grpc(Some(game(None, None)))),
-            "Verbunden mit dem Spiel"
-        );
-        assert_eq!(
-            grpc_connection_text(&GrpcConnectorSnapshot {
-                connection: GrpcConnection::GameNotFound,
-                ..grpc(None)
-            }),
-            "Spiel nicht gefunden"
-        );
     }
 
     #[test]

@@ -39,9 +39,6 @@ pub enum RuntimeCommand {
         capability_id: StateCapabilityId,
         is_on: bool,
     },
-    /// The gRPC connector tries to connect to the game at once, and starts
-    /// the cycle of its tries again
-    ConnectToGameNow,
     /// Checks `USER.cfg` of each environment folder again, for example when
     /// the owner opens the part of the gRPC connector
     CheckUserConfigurations,

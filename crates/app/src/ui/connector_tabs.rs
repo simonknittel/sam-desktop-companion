@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use companion_core::grpc::{GrpcConnection, UserConfigurationState};
+use companion_core::grpc::UserConfigurationState;
 use companion_core::runtime::{
     GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
     RuntimeSnapshot, RuntimeStatus,
@@ -23,7 +23,7 @@ use super::components::{
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{
-    NoteTone, folder_text, grpc_connection_note, grpc_connection_text, log_entry_type_count_text,
+    NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
     not_readable_user_configuration_note, state_capability_count_text, user_configuration_text,
     user_configuration_write_note,
 };
@@ -63,10 +63,6 @@ fn grpc_guide_topics() -> Vec<AnyElement> {
         guide_topic(
             "Environment",
             "Vor jedem Versuch nimmt der Connector das Environment, dessen Game.log sich zuletzt geändert hat, und den Port aus dessen USER.cfg. Die Werte bekommen den Namen des Environments, zum Beispiel LIVE, und den Build aus der Datei build_manifest.id.",
-        ),
-        guide_topic(
-            "Verbindung",
-            "Nach dem Start des SAM Desktop Companions und nach dem Ende einer Verbindung versucht der Connector es dreimal kurz hintereinander, danach alle 5 Minuten. „Jetzt verbinden“ versucht es sofort.",
         ),
         guide_topic(
             "Upload",
@@ -135,40 +131,13 @@ impl MainWindow {
                 cx,
             )
             .into_any_element(),
-            self.render_grpc_connection_row(grpc, cx),
         ];
-        if let Some((tone, text)) = grpc_connection_note(grpc.connection) {
-            content.push(note(tone, text, cx).into_any_element());
+        if let Some(text) = grpc_connection_problem_text(grpc.connection) {
+            content.push(note(NoteTone::Error, text, cx).into_any_element());
         }
         content.extend(self.render_user_configuration_rows(grpc, cx));
         content.push(self.render_grpc_capabilities_part(grpc, cx));
         v_flex().gap_3().children(content).into_any_element()
-    }
-
-    /// The connection with the game, and "Jetzt verbinden" while the game is
-    /// not found
-    fn render_grpc_connection_row(&self, grpc: &GrpcConnectorSnapshot, cx: &App) -> AnyElement {
-        let mut row = h_flex().gap_2().items_center().justify_between().child(
-            div().flex_1().min_w_0().child(definition_row(
-                "Verbindung",
-                truncated_text("grpc-connection", grpc_connection_text(grpc).into()),
-                cx,
-            )),
-        );
-        if grpc.connection == GrpcConnection::GameNotFound {
-            let entity = self.companion.clone();
-            row = row.child(
-                button(
-                    "connect-to-game-now",
-                    Some(IconName::RefreshCw),
-                    "Jetzt verbinden",
-                    ButtonKind::Secondary,
-                    cx,
-                )
-                .on_click(move |_, _, cx| entity.read(cx).connect_to_game_now()),
-            );
-        }
-        row.into_any_element()
     }
 
     /// One row for each environment folder: the server of `USER.cfg`, or

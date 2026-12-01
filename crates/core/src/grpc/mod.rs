@@ -49,8 +49,7 @@ pub struct GrpcTimings {
     /// between two frames.
     pub idle_timeout: Duration,
     /// The delays before the fast tries of a cycle. A cycle starts at the
-    /// start of the connector, at the end of a connection and after
-    /// `GrpcConnector::connect_now`.
+    /// start of the connector and at the end of a connection.
     pub fast_attempt_delays: Vec<Duration>,
     /// The delay before each later try of a cycle
     pub slow_attempt_delay: Duration,
@@ -67,8 +66,7 @@ impl GrpcTimings {
                 Duration::from_secs(4),
             ],
             // The program does not detect the process of the game. Thus it
-            // finds a started game at the next try, or at once with "Jetzt
-            // verbinden".
+            // finds a started game at the next try.
             slow_attempt_delay: Duration::from_secs(5 * 60),
         }
     }
@@ -95,7 +93,7 @@ pub enum GrpcConnection {
     /// The connector does not run, because the runtime does not run
     #[default]
     Stopped,
-    /// The first try of a cycle after the start, or after "connect now"
+    /// The first try after the start of the connector
     Connecting,
     /// The game sends valid frames
     Connected,

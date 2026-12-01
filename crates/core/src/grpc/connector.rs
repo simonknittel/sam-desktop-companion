@@ -6,7 +6,6 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -43,7 +42,6 @@ impl Drop for AbortOnDrop {
 /// The handle of the connector task. A drop stops the task and closes the
 /// connection to the game.
 pub(crate) struct GrpcConnector {
-    connect_now: watch::Sender<()>,
     _task: AbortOnDrop,
 }
 
@@ -55,23 +53,9 @@ impl GrpcConnector {
         timings: GrpcTimings,
         state: watch::Sender<GrpcConnectorState>,
     ) -> Self {
-        let (connect_now, connect_now_receiver) = watch::channel(());
         Self {
-            connect_now,
-            _task: AbortOnDrop(tokio::spawn(run(
-                finder,
-                timings,
-                state,
-                connect_now_receiver,
-            ))),
+            _task: AbortOnDrop(tokio::spawn(run(finder, timings, state))),
         }
-    }
-
-    /// Tries at once and starts the cycle of the tries again. While a try
-    /// runs, the next try starts at once after it. No effect after the end
-    /// of the task.
-    pub(crate) fn connect_now(&self) {
-        self.connect_now.send_replace(());
     }
 }
 
@@ -104,21 +88,6 @@ fn publish(
     });
 }
 
-/// Why a wait for the next try ended
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AttemptStart {
-    Scheduled,
-    /// `GrpcConnector::connect_now`
-    Requested,
-}
-
-async fn wait_for_attempt(delay: Duration, connect_now: &mut watch::Receiver<()>) -> AttemptStart {
-    tokio::select! {
-        () = tokio::time::sleep(delay) => AttemptStart::Scheduled,
-        Ok(()) = connect_now.changed() => AttemptStart::Requested,
-    }
-}
-
 /// A panic of the search gives the default address
 async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
     let search = Arc::clone(finder);
@@ -128,15 +97,9 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
 }
 
 /// The cycle of the tries: the fast tries of `GrpcTimings`, then one try
-/// after each slow delay. A start, the end of a connection and "connect
-/// now" start a new cycle. Only a message that does not match the
-/// definitions ends the task.
-async fn run(
-    finder: GameFinder,
-    timings: GrpcTimings,
-    state: watch::Sender<GrpcConnectorState>,
-    mut connect_now: watch::Receiver<()>,
-) {
+/// after each slow delay. A start and the end of a connection start a new
+/// cycle. Only a message that does not match the definitions ends the task.
+async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<GrpcConnectorState>) {
     let finder = Arc::new(finder);
     let mut out_of_range = OutOfRangeCounts::default();
     publish(&state, GrpcConnection::Connecting, None);
@@ -145,14 +108,8 @@ async fn run(
     let mut delay = timings.attempt_delay(scheduled_attempt_count);
 
     loop {
-        if wait_for_attempt(delay, &mut connect_now).await == AttemptStart::Requested {
-            scheduled_attempt_count = 0;
-            publish(&state, GrpcConnection::Connecting, None);
-        } else {
-            scheduled_attempt_count += 1;
-        }
-        // A request during the try starts the next try at once
-        connect_now.mark_unchanged();
+        tokio::time::sleep(delay).await;
+        scheduled_attempt_count += 1;
 
         let game = find_game(&finder).await;
         let end = read_stream(&game, &timings, &state, &mut out_of_range).await;

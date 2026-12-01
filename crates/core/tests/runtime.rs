@@ -1562,58 +1562,6 @@ fn time_to_next_attempt(snapshot: &RuntimeSnapshot) -> Option<TimeDelta> {
         .map(|next_attempt_at| next_attempt_at - Utc::now())
 }
 
-/// After the fast tries, the connector waits for the slow delay. "Connect
-/// now" tries at once and starts the fast tries again. After the start of
-/// the game, it connects at once.
-#[tokio::test]
-async fn connect_now_tries_at_once_and_starts_the_fast_tries_again() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    let game_address = address_without_game();
-    let grpc_timings = GrpcTimings {
-        fast_attempt_delays: [200, 200, 200].map(Duration::from_millis).to_vec(),
-        slow_attempt_delay: Duration::from_secs(60),
-        ..GrpcTimings::new()
-    };
-    let mut runtime = computer.spawn_runtime_with_grpc_timings(
-        &relay,
-        game_address,
-        Some(computer.installation_folder()),
-        grpc_timings,
-    );
-    // Between the fast delays and the slow delay
-    let fast_limit = TimeDelta::seconds(30);
-    let is_fast_attempt_next =
-        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < fast_limit);
-    runtime
-        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
-        .await;
-
-    // Without the game
-    runtime.send(RuntimeCommand::ConnectToGameNow);
-    runtime
-        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(true))
-        .await;
-    runtime
-        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
-        .await;
-
-    let game = FakeGame::start_on(
-        game_address,
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
-    tokio::time::sleep(SETTLE_TIME).await;
-    assert_eq!(game.stream_count(), 0);
-
-    runtime.send(RuntimeCommand::ConnectToGameNow);
-    runtime
-        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
-        .await;
-    runtime.handle.quit().await;
-}
-
 /// The end of a connection starts a new cycle with the fast tries, also
 /// when a slow try made the connection
 #[tokio::test]

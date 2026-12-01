@@ -615,11 +615,6 @@ impl RuntimeTask {
                 capability_id,
                 is_on,
             } => self.set_state_capability(capability_id, is_on).await,
-            RuntimeCommand::ConnectToGameNow => {
-                if let Some(connector) = &self.grpc_connector {
-                    connector.connect_now();
-                }
-            }
             RuntimeCommand::CheckUserConfigurations => self.check_user_configurations().await,
             RuntimeCommand::EnableGrpcServer(folder) => self.enable_grpc_server(folder).await,
             RuntimeCommand::PrepareOlderEntries(window) => self.prepare_older_entries(window),

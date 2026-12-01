@@ -552,10 +552,6 @@ impl Companion {
         });
     }
 
-    pub fn connect_to_game_now(&self) {
-        self.send(RuntimeCommand::ConnectToGameNow);
-    }
-
     pub fn check_user_configurations(&self) {
         self.send(RuntimeCommand::CheckUserConfigurations);
     }
