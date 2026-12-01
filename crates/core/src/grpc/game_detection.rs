@@ -253,6 +253,38 @@ mod tests {
         );
     }
 
+    /// The launcher also installs environments with longer names, for
+    /// example TECH-PREVIEW. The header rule accepts a hyphen.
+    #[test]
+    fn takes_an_environment_folder_with_a_long_name() {
+        let folder = TemporaryFolder::new("game-detection");
+        write_environment(
+            &folder,
+            "LIVE",
+            600,
+            Some("grpc.client.server.port = 2943\r\n"),
+            &build_manifest("13220821"),
+        );
+        write_environment(
+            &folder,
+            "TECH-PREVIEW",
+            60,
+            Some("grpc.client.server.port = 2945\r\n"),
+            &build_manifest("13300001"),
+        );
+
+        let installation = folder.path("StarCitizen");
+        assert_eq!(
+            finder(Some(&installation)).find(),
+            game(
+                2945,
+                Some("TECH-PREVIEW"),
+                Some("13300001"),
+                Some(installation.join("TECH-PREVIEW"))
+            )
+        );
+    }
+
     #[test]
     fn without_an_environment_folder_the_game_has_the_default_port() {
         let folder = TemporaryFolder::new("game-detection");

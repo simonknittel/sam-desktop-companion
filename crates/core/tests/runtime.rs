@@ -822,13 +822,17 @@ async fn the_live_entries_of_all_environment_folders_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     computer.start_session("PTU");
+    computer.start_session("TECH-PREVIEW");
     let mut runtime = computer.spawn_runtime(&relay);
     runtime.wait_for_live_read(&["joinPu"]).await;
 
     computer.write_line(&join_line(Utc::now(), 1101));
     computer.write_line_of_environment("PTU", &join_line(Utc::now(), 1102));
+    computer.write_line_of_environment("TECH-PREVIEW", &join_line(Utc::now(), 1103));
     relay
-        .wait_for(|record| record.has("port[1101]") && record.has("port[1102]"))
+        .wait_for(|record| {
+            record.has("port[1101]") && record.has("port[1102]") && record.has("port[1103]")
+        })
         .await;
 
     let installation_folder = runtime.snapshot.borrow().installation_folder.clone();
@@ -838,16 +842,17 @@ async fn the_live_entries_of_all_environment_folders_go_up() {
             path: computer.installation_folder(),
             environment_folders: vec![
                 computer.environment_folder("LIVE"),
-                computer.environment_folder("PTU")
+                computer.environment_folder("PTU"),
+                computer.environment_folder("TECH-PREVIEW")
             ],
-            log_file_count: 2,
+            log_file_count: 3,
         }
     );
 
     // Each entry has the values of the header of its own file. The game
     // environment is the name of the folder, not its path.
     let record = relay.record();
-    for (port, environment) in [(1101, "LIVE"), (1102, "PTU")] {
+    for (port, environment) in [(1101, "LIVE"), (1102, "PTU"), (1103, "TECH-PREVIEW")] {
         let entry = record
             .received
             .iter()
@@ -1667,23 +1672,26 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     // The connector takes LIVE, the only folder with `Game.log`. The test
     // changes only the other folders, because a written file has the port
     // of a game that can run on this computer.
-    computer.write_build_manifest("EPTU", "13300000");
+    computer.write_build_manifest("TECH-PREVIEW", "13300000");
     let mut runtime = computer.spawn_runtime(&relay);
     let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["EPTU", "LIVE"])
+        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "TECH-PREVIEW"])
         .await;
-    let eptu = environment(&snapshot, "EPTU");
-    assert_eq!(eptu.user_configuration, UserConfigurationState::Missing);
-    assert!(!eptu.is_connected);
+    let tech_preview = environment(&snapshot, "TECH-PREVIEW");
+    assert_eq!(
+        tech_preview.user_configuration,
+        UserConfigurationState::Missing
+    );
+    assert!(!tech_preview.is_connected);
     assert_eq!(snapshot.grpc.user_configuration_write, None);
 
-    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &eptu.folder, true).await;
+    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &tech_preview.folder, true).await;
     assert_eq!(write, UserConfigurationWrite::Done);
     assert_eq!(
-        environment(&snapshot, "EPTU").user_configuration,
+        environment(&snapshot, "TECH-PREVIEW").user_configuration,
         UserConfigurationState::Read(COMPLETE_SERVER_LINES)
     );
-    assert!(backup_copies(&eptu.folder).is_empty());
+    assert!(backup_copies(&tech_preview.folder).is_empty());
 
     // A new environment folder with the port of the owner. The check finds
     // it when the owner opens the tab.
@@ -1692,7 +1700,7 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
     runtime.send(RuntimeCommand::CheckUserConfigurations);
     let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["EPTU", "LIVE", "PTU"])
+        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU", "TECH-PREVIEW"])
         .await;
     let ptu_folder = environment(&snapshot, "PTU").folder.clone();
     assert_eq!(

@@ -239,12 +239,12 @@ mod tests {
 
     const LOG_FILE_CONTENT: &str = "<2026-11-04T18:03:00.347Z> Log started\r\n";
 
-    /// Like the installation of the owner: LIVE and PTU with log files, and
-    /// EPTU before the first start of the game
+    /// Like the installation of the owner: LIVE, PTU and TECH-PREVIEW with
+    /// log files, and EPTU before the first start of the game
     fn create_installation(root: &TemporaryFolder) -> PathBuf {
         let installation = root.create_folder("Roberts Space Industries/StarCitizen");
         root.create_folder("Roberts Space Industries/RSI Launcher");
-        for environment in ["LIVE", "PTU"] {
+        for environment in ["LIVE", "PTU", "TECH-PREVIEW"] {
             let environment_folder = format!("Roberts Space Industries/StarCitizen/{environment}");
             root.write(
                 &format!("{environment_folder}/build_manifest.id"),
@@ -275,6 +275,7 @@ mod tests {
             "Roberts Space Industries/StarCitizen/LIVE",
             "Roberts Space Industries/StarCitizen/LIVE/logbackups",
             "Roberts Space Industries/StarCitizen/PTU/Bin64",
+            "Roberts Space Industries/StarCitizen/TECH-PREVIEW/logbackups",
             "Roberts Space Industries/StarCitizen/EPTU",
             "Roberts Space Industries",
         ] {
@@ -310,13 +311,14 @@ mod tests {
         let listing = list_log_files(&installation).unwrap();
         assert_eq!(
             listing.environment_folders,
-            ["EPTU", "LIVE", "PTU"].map(|environment| installation.join(environment))
+            ["EPTU", "LIVE", "PTU", "TECH-PREVIEW"]
+                .map(|environment| installation.join(environment))
         );
         assert_eq!(listing.failed_file_count, 0);
 
         let files: Vec<&Path> = listing.files.iter().map(|file| file.path()).collect();
         let backup = Path::new("logbackups/Game Build(1) 04 Nov 26 (18 48 53).log");
-        let expected: Vec<PathBuf> = ["LIVE", "PTU"]
+        let expected: Vec<PathBuf> = ["LIVE", "PTU", "TECH-PREVIEW"]
             .into_iter()
             .flat_map(|environment| {
                 let environment_folder = installation.join(environment);

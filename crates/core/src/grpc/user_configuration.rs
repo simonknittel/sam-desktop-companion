@@ -510,7 +510,8 @@ mod tests {
 
     use super::{
         GrpcServerLines, PortLine, SwitchLine, UserConfigurationChange, UserConfigurationFile,
-        UserConfigurationState, changes_to_turn_on, read_user_configuration, set_grpc_server,
+        UserConfigurationState, changes_to_turn_on, check_environment_folders,
+        read_user_configuration, set_grpc_server,
     };
     use crate::test_support::TemporaryFolder;
 
@@ -811,6 +812,46 @@ mod tests {
             set_grpc_server(&environment, false, now).unwrap(),
             UserConfigurationChange::NotNecessary
         );
+    }
+
+    /// Each environment folder of the launcher, also one with a long name
+    /// like TECH-PREVIEW, gets its row and can change
+    #[test]
+    fn checks_and_changes_each_environment_folder() {
+        let folder = TemporaryFolder::new("user-configuration");
+        for name in ["TECH-PREVIEW", "LIVE", "HOTFIX", "PTU", "EPTU"] {
+            folder.write(&format!("StarCitizen/{name}/build_manifest.id"), "{}");
+        }
+        folder.write(
+            "StarCitizen/TECH-PREVIEW/USER.cfg",
+            "grpc.client.server.port = 2945\r\n",
+        );
+        let installation = folder.path("StarCitizen");
+
+        let names: Vec<String> = check_environment_folders(&installation)
+            .into_iter()
+            .map(|environment| environment.name)
+            .collect();
+        assert_eq!(names, ["EPTU", "HOTFIX", "LIVE", "PTU", "TECH-PREVIEW"]);
+
+        let tech_preview = installation.join("TECH-PREVIEW");
+        assert_eq!(
+            set_grpc_server(&tech_preview, true, Local::now()).unwrap(),
+            UserConfigurationChange::Written
+        );
+        let environment = check_environment_folders(&installation)
+            .into_iter()
+            .find(|environment| environment.name == "TECH-PREVIEW")
+            .unwrap();
+        assert_eq!(environment.folder, tech_preview);
+        assert_eq!(
+            environment.state,
+            UserConfigurationState::Read(GrpcServerLines {
+                port: PortLine::Valid(2945),
+                ..COMPLETE
+            })
+        );
+        assert_eq!(backup_copies(&tech_preview).len(), 1);
     }
 
     #[test]
