@@ -7,7 +7,7 @@ use std::time::Duration;
 use chrono::Utc;
 
 use companion_core::channel::{ChannelStatus, ConnectionTokenError};
-use companion_core::grpc::GAME_GRPC_ADDRESS;
+use companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS;
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
@@ -15,6 +15,7 @@ use companion_core::login::{
 use companion_core::protocol::{RuntimeVersion, StateCapabilityId};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
+    UserConfigurationRequestId, UserConfigurationWrite,
 };
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
@@ -58,7 +59,7 @@ pub enum PreparationProblem {
     NotStarted,
 }
 
-/// The connection of the runtime to SAM, in the title bar and in the
+/// The connection of the runtime to SAM, in the section "Konto" and in the
 /// tooltip of the tray icon
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -103,7 +104,20 @@ struct ActiveRuntime {
     citizen_id: String,
     handle: RuntimeHandle,
     snapshot: RuntimeSnapshot,
+    /// `Companion::last_user_configuration_request` at the start: the
+    /// requests up to this number went to an earlier runtime
+    last_request_before_start: u64,
     _snapshot_task: Task<()>,
+}
+
+/// A request of `Companion::set_grpc_server`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserConfigurationRequestState {
+    Waiting,
+    Done(UserConfigurationWrite),
+    /// The runtime that got the request stopped. It possibly changed the
+    /// file.
+    Lost,
 }
 
 /// A login that waits for the browser. Its task ends by itself, also after
@@ -137,6 +151,8 @@ pub struct Companion {
     is_background_notification_pending: bool,
     /// See `remember_window_placement`
     is_window_placement_unsaved: bool,
+    /// The number of the last `RuntimeCommand::SetGrpcServer`
+    last_user_configuration_request: u64,
     _login_task: Task<()>,
 }
 
@@ -186,6 +202,7 @@ impl Companion {
             is_quitting: false,
             is_background_notification_pending: false,
             is_window_placement_unsaved: false,
+            last_user_configuration_request: 0,
             _login_task: login_task,
         };
         companion.handle_login_state(first_state, cx);
@@ -349,7 +366,7 @@ impl Companion {
                 runtime_id,
                 runtime_version,
                 installation_folder,
-                grpc_address: GAME_GRPC_ADDRESS,
+                default_grpc_address: DEFAULT_GAME_GRPC_ADDRESS,
                 timings: None,
             };
             // The load of the patterns and the check of the installation
@@ -458,6 +475,7 @@ impl Companion {
             citizen_id,
             handle,
             snapshot,
+            last_request_before_start: self.last_user_configuration_request,
             _snapshot_task: snapshot_task,
         }));
     }
@@ -550,6 +568,53 @@ impl Companion {
             capability_id,
             is_on,
         });
+    }
+
+    pub fn check_user_configurations(&self) {
+        self.send(RuntimeCommand::CheckUserConfigurations);
+    }
+
+    /// Turns the telemetry of the environment folder on or off.
+    /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot.
+    /// Give the returned id to [`Self::user_configuration_request_state`].
+    /// None without a running runtime.
+    pub fn set_grpc_server(
+        &mut self,
+        environment_folder: PathBuf,
+        is_on: bool,
+    ) -> Option<UserConfigurationRequestId> {
+        let RuntimeSlot::Ready(runtime) = &self.runtime else {
+            return None;
+        };
+        self.last_user_configuration_request += 1;
+        let request_id = UserConfigurationRequestId(self.last_user_configuration_request);
+        runtime
+            .handle
+            .send(RuntimeCommand::SetGrpcServer {
+                request_id,
+                environment_folder,
+                is_on,
+            })
+            .ok()?;
+        Some(request_id)
+    }
+
+    pub fn user_configuration_request_state(
+        &self,
+        request_id: UserConfigurationRequestId,
+    ) -> UserConfigurationRequestState {
+        let RuntimeSlot::Ready(runtime) = &self.runtime else {
+            return UserConfigurationRequestState::Lost;
+        };
+        if request_id.0 <= runtime.last_request_before_start {
+            return UserConfigurationRequestState::Lost;
+        }
+        match runtime.snapshot.grpc.user_configuration_write {
+            Some(result) if result.request_id == request_id => {
+                UserConfigurationRequestState::Done(result.write)
+            }
+            Some(_) | None => UserConfigurationRequestState::Waiting,
+        }
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {

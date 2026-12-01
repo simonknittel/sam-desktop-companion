@@ -24,7 +24,8 @@
 //! runtime connects to SAM and runs the gRPC connector from its start, also
 //! without a folder, until a different folder or the quit. A different
 //! folder starts both again. The runtime reads the log files as soon as it
-//! has a folder.
+//! has a folder. The gRPC connector finds the game in the folder, and the
+//! runtime checks `USER.cfg` of each environment folder of it.
 
 mod commands;
 mod entry_store;
@@ -43,12 +44,13 @@ use tokio::sync::{mpsc, watch};
 
 pub use crate::local_access::InvalidCitizenIdError;
 pub use commands::{
-    ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days,
+    ORGANIZATION_TIME_ZONE, OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId,
+    organization_day, window_of_days,
 };
 pub use snapshot::{
-    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule,
-    OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-    StateCapabilityRule,
+    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
+    LogEntryTypeRule, OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot,
+    RuntimeStatus, StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
@@ -66,9 +68,10 @@ pub struct RuntimeConfiguration {
     pub runtime_version: RuntimeVersion,
     /// The installation folder from the settings of the program
     pub installation_folder: Option<PathBuf>,
-    /// The gRPC interface of the game: `GAME_GRPC_ADDRESS` of the module
+    /// The gRPC interface of the game when `USER.cfg` of the environment
+    /// folder has no valid port: `DEFAULT_GAME_GRPC_ADDRESS` of the module
     /// `grpc`. A test can give a different address.
-    pub grpc_address: SocketAddr,
+    pub default_grpc_address: SocketAddr,
     /// None: `RuntimeTimings::new` with the limits of the shared definitions
     pub timings: Option<RuntimeTimings>,
 }

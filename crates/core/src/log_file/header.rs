@@ -200,7 +200,8 @@ impl LogFileHeaderRule {
         })
     }
 
-    #[cfg(test)]
+    /// The check of a value, for example of the name of an environment
+    /// folder
     pub fn value_check(&self, field: HeaderField) -> &ValueCheck {
         match field {
             HeaderField::GameEnvironment => &self.game_environment.value_check,

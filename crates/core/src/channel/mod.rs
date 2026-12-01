@@ -32,7 +32,6 @@ use crate::protocol::{
 
 pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
-pub(crate) use timings::reconnect_delay;
 
 /// The protocol version of the desktop companion. Version 2 adds the request
 /// for the keys of the own feed entries (decision 34), version 3 the upload

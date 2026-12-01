@@ -18,6 +18,11 @@ pub const ORGANIZATION_TIME_ZONE: Tz = chrono_tz::Europe::Berlin;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OlderEntriesRequestId(pub(crate) u64);
 
+/// The program gives each `RuntimeCommand::SetGrpcServer` a new id, and
+/// finds its result with it
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct UserConfigurationRequestId(pub u64);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeCommand {
     /// The installation folder (see `find_installation_folder`), for example
@@ -37,6 +42,20 @@ pub enum RuntimeCommand {
     /// capability that is off never leave the computer.
     SetStateCapability {
         capability_id: StateCapabilityId,
+        is_on: bool,
+    },
+    /// Checks `USER.cfg` of each environment folder again, for example when
+    /// the owner opens the part of the gRPC connector
+    CheckUserConfigurations,
+    /// Turns the gRPC server and the telemetry on or off in `USER.cfg` of
+    /// the environment folder (`GrpcEnvironment::folder`, see
+    /// `set_grpc_server` of the module `grpc`), and checks the files again.
+    /// `GrpcConnectorSnapshot::user_configuration_write` then has the result
+    /// with the id. A folder that is not in the last check gives
+    /// `UserConfigurationWrite::Failed`.
+    SetGrpcServer {
+        request_id: UserConfigurationRequestId,
+        environment_folder: PathBuf,
         is_on: bool,
     },
     /// Counts the entries of the window that can go up: their types are on,

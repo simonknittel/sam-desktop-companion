@@ -3,6 +3,7 @@
 //! Control Program in the app of SAM).
 
 mod account;
+mod background;
 mod components;
 mod connector_tabs;
 mod folder_selection;
@@ -11,9 +12,10 @@ mod older_entries_part;
 mod onboarding;
 mod settings_tab;
 mod status_notes;
+mod telemetry_part;
 mod title_bar;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use gpui_kit::base::{Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -21,8 +23,9 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window, WindowBounds, div,
-    point, px, size,
+    IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds, div, point,
+    px, size,
 };
 
 pub use message_window::open_message_window;
@@ -32,6 +35,8 @@ use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
+use background::sam_background;
+use telemetry_part::TelemetryChange;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
@@ -109,21 +114,25 @@ impl MainTab {
 /// sub-tabs of the runtimes in the sharing popover of SAM
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConnectorTab {
-    GameLogs,
     Grpc,
+    GameLogs,
 }
 
 impl ConnectorTab {
-    const ALL: [Self; 2] = [Self::GameLogs, Self::Grpc];
+    /// The gRPC connector is the main feature of the program
+    const ALL: [Self; 2] = [Self::Grpc, Self::GameLogs];
 
     /// The labels of the connectors of the sharing popover
     fn label(self) -> &'static str {
         match self {
-            Self::GameLogs => "Game Logs",
             Self::Grpc => "Telemetry (gRPC)",
+            Self::GameLogs => "Game Logs",
         }
     }
 }
+
+/// The parts that a link of a guide shows
+const LINKED_PARTS: [Part; 2] = [Part::GrpcSettings, Part::GrpcCapabilities];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
@@ -131,6 +140,7 @@ enum Part {
     Types,
     OlderEntries,
     GrpcGuide,
+    GrpcSettings,
     GrpcCapabilities,
 }
 
@@ -141,12 +151,19 @@ pub struct MainWindow {
     /// The parts that the owner opened. Each part is closed until the owner
     /// opens it, like in the sharing popover.
     open_parts: HashSet<Part>,
+    /// The scroll position of the content below the title bar
+    scroll_handle: ScrollHandle,
+    /// The position of each part of `LINKED_PARTS` in the content
+    part_anchors: HashMap<Part, ScrollAnchor>,
     first_day_input: Entity<InputState>,
     last_day_input: Entity<InputState>,
     date_range_error: Option<DateRangeError>,
     /// The types (oldest versions) that were on at the start of the last
     /// count of the older entries
     counted_types: Option<BTreeSet<String>>,
+    /// The open dialog of "Telemetrie aktivieren" or "Telemetrie
+    /// deaktivieren"
+    telemetry_change: Option<TelemetryChange>,
     has_tray: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -163,7 +180,10 @@ impl MainWindow {
         let last_day_input = cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
 
         let mut subscriptions = vec![
-            cx.observe(&companion, |_, _, cx| cx.notify()),
+            cx.observe_in(&companion, window, |view, _, window, cx| {
+                view.handle_telemetry_write(window, cx);
+                cx.notify();
+            }),
             cx.observe_window_bounds(window, |view, window, cx| {
                 let Some(placement) = window_placement(window) else {
                     return;
@@ -188,15 +208,24 @@ impl MainWindow {
             ));
         }
 
+        let scroll_handle = ScrollHandle::new();
+        let part_anchors = LINKED_PARTS
+            .into_iter()
+            .map(|part| (part, ScrollAnchor::for_handle(scroll_handle.clone())))
+            .collect();
+
         Self {
             companion,
             tab: MainTab::Connectors,
-            connector_tab: ConnectorTab::GameLogs,
+            connector_tab: ConnectorTab::Grpc,
             open_parts: HashSet::new(),
+            scroll_handle,
+            part_anchors,
             first_day_input,
             last_day_input,
             date_range_error: None,
             counted_types: None,
+            telemetry_change: None,
             has_tray,
             _subscriptions: subscriptions,
         }
@@ -208,8 +237,32 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// The owner can have changed `USER.cfg` while the sub-tab of the gRPC
+    /// connector was not shown
+    fn check_shown_user_configurations(&self, cx: &App) {
+        if self.tab == MainTab::Connectors && self.connector_tab == ConnectorTab::Grpc {
+            self.companion.read(cx).check_user_configurations();
+        }
+    }
+
     fn is_open(&self, part: Part) -> bool {
         self.open_parts.contains(&part)
+    }
+
+    /// Give it to `anchor_scroll` of the part, thus [`Self::show_part`] can
+    /// scroll to it
+    fn part_anchor(&self, part: Part) -> Option<ScrollAnchor> {
+        self.part_anchors.get(&part).cloned()
+    }
+
+    /// Opens the part, and scrolls its top to the top of the content. Only
+    /// for a part of `LINKED_PARTS` in the shown tab.
+    fn show_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_parts.insert(part);
+        if let Some(anchor) = self.part_anchors.get(&part) {
+            anchor.scroll_to(window, cx);
+        }
+        cx.notify();
     }
 
     fn toggle_listener(
@@ -232,7 +285,7 @@ impl MainWindow {
         tabs: &[Kind],
         selected: Kind,
         label: fn(Kind) -> &'static str,
-        select: fn(&mut Self, Kind),
+        select: fn(&mut Self, Kind, &mut Context<Self>),
         cx: &Context<Self>,
     ) -> Tabs {
         Tabs::new(id)
@@ -247,7 +300,7 @@ impl MainWindow {
                     cx,
                 )
                 .on_click(cx.listener(move |view, _, _, cx| {
-                    select(view, tab);
+                    select(view, tab, cx);
                     cx.notify();
                 }))
             }))
@@ -270,7 +323,10 @@ impl MainWindow {
                 &MainTab::ALL,
                 self.tab,
                 MainTab::label,
-                |view, tab| view.tab = tab,
+                |view, tab, cx| {
+                    view.tab = tab;
+                    view.check_shown_user_configurations(cx);
+                },
                 cx,
             ))
             .child(tab_content)
@@ -281,19 +337,26 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.render_content(cx);
-        let connection_state = self.companion.read(cx).connection_state();
 
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(TitleBar::default().connection_state(connection_state))
+            .child(sam_background())
+            .child(TitleBar)
             .child(
                 div()
-                    .id("main-content")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(div().p_4().child(content)),
+                    .relative()
+                    .child(
+                        div()
+                            .id("main-content")
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .child(div().p_4().child(content)),
+                    )
+                    .vertical_scrollbar(&self.scroll_handle),
             )
     }
 }

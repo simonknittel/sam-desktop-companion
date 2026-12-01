@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::Utc;
@@ -15,12 +16,13 @@ use prost::Message as _;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::framing::MessageDecoder;
+use super::game_detection::{DetectedGame, GameFinder};
 use super::mapping::map_frame;
 use super::telemetry::TelemetryFrame;
 use super::{GrpcConnection, GrpcConnectorState, GrpcObservation, GrpcTimings};
-use crate::channel::reconnect_delay;
 use crate::protocol::{IsoDateTime, StateCapabilityId, StateValue};
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
@@ -49,12 +51,12 @@ impl GrpcConnector {
     /// Starts the task on the current tokio runtime. It publishes its state
     /// to `state`, and ends when each receiver is dropped.
     pub(crate) fn spawn(
-        address: SocketAddr,
+        finder: GameFinder,
         timings: GrpcTimings,
         state: watch::Sender<GrpcConnectorState>,
     ) -> Self {
         Self {
-            _task: AbortOnDrop(tokio::spawn(run(address, timings, state))),
+            _task: AbortOnDrop(tokio::spawn(run(finder, timings, state))),
         }
     }
 }
@@ -69,24 +71,45 @@ enum StreamEnd {
     MessageNotValid,
 }
 
+/// Publishes a state without a connection
 fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) {
+    let new_state = GrpcConnectorState {
+        connection,
+        game: None,
+        observation: None,
+    };
     state.send_if_modified(|current| {
-        let is_changed = current.connection != connection || current.observation.is_some();
-        *current = GrpcConnectorState {
-            connection,
-            observation: None,
-        };
+        let is_changed = *current != new_state;
+        *current = new_state;
         is_changed
     });
 }
 
-async fn run(address: SocketAddr, timings: GrpcTimings, state: watch::Sender<GrpcConnectorState>) {
-    publish(&state, GrpcConnection::Connecting);
-    let mut failed_attempt_count: u32 = 0;
+/// A panic of the search gives the default address
+async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
+    let search = Arc::clone(finder);
+    tokio::task::spawn_blocking(move || search.find())
+        .await
+        .unwrap_or_else(|_| finder.default_game())
+}
+
+/// One try after the start delay of `GrpcTimings`, then the cycle of the
+/// tries: one try after each delay of the cycle, then one try after each
+/// later delay. The end of a connection starts the cycle again. Only a
+/// message that does not match the definitions ends the task.
+async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<GrpcConnectorState>) {
+    let finder = Arc::new(finder);
     let mut out_of_range = OutOfRangeCounts::default();
+    publish(&state, GrpcConnection::Connecting);
+    let mut delay = timings.start_delay;
+    // The tries of the cycle that started
+    let mut cycle_attempt_count = 0;
 
     loop {
-        let end = read_stream(address, &timings, &state, &mut out_of_range).await;
+        tokio::time::sleep(delay).await;
+
+        let game = find_game(&finder).await;
+        let end = read_stream(&game, &timings, &state, &mut out_of_range).await;
         out_of_range.log_and_reset();
         if state.is_closed() {
             return;
@@ -98,27 +121,18 @@ async fn run(address: SocketAddr, timings: GrpcTimings, state: watch::Sender<Grp
                 return;
             }
             StreamEnd::NotReached => {
-                failed_attempt_count = failed_attempt_count.saturating_add(1);
-                if failed_attempt_count == 1 {
+                if cycle_attempt_count == timings.attempt_delays.len() {
                     tracing::info!("the gRPC connector does not reach the game");
                 }
             }
             StreamEnd::Ended => {
-                // The next attempt is the first of a new sequence. A stream
-                // that ends without a frame makes the delay grow: thus the
-                // connector changes the announcement slowly when the game
-                // accepts the call and ends it again and again.
-                failed_attempt_count = 1;
+                cycle_attempt_count = 0;
                 tracing::info!("the stream of the gRPC interface of the game ended");
             }
         }
+        delay = timings.attempt_delay(cycle_attempt_count);
+        cycle_attempt_count += 1;
         publish(&state, GrpcConnection::GameNotFound);
-        tokio::time::sleep(reconnect_delay(
-            timings.first_reconnect_delay,
-            timings.maximum_reconnect_delay,
-            failed_attempt_count,
-        ))
-        .await;
     }
 }
 
@@ -198,23 +212,24 @@ async fn open_stream(address: SocketAddr) -> Result<OpenStream, OpenError> {
 }
 
 async fn read_stream(
-    address: SocketAddr,
+    game: &DetectedGame,
     timings: &GrpcTimings,
     state: &watch::Sender<GrpcConnectorState>,
     out_of_range: &mut OutOfRangeCounts,
 ) -> StreamEnd {
-    let mut stream = match tokio::time::timeout(timings.connect_timeout, open_stream(address)).await
-    {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            tracing::debug!(%error, "the gRPC connector did not open the stream");
-            return StreamEnd::NotReached;
-        }
-        Err(_) => return StreamEnd::NotReached,
-    };
+    let mut stream =
+        match tokio::time::timeout(timings.connect_timeout, open_stream(game.address)).await {
+            Ok(Ok(stream)) => stream,
+            Ok(Err(error)) => {
+                tracing::debug!(%error, "the gRPC connector did not open the stream");
+                return StreamEnd::NotReached;
+            }
+            Err(_) => return StreamEnd::NotReached,
+        };
     // The connector is connected to the game only with the first valid frame
     let mut has_frames = false;
     let mut decoder = MessageDecoder::default();
+    let mut repeated_frames = RepeatedFrames::default();
     loop {
         let chunk = match tokio::time::timeout(timings.idle_timeout, stream.body.data()).await {
             Ok(Some(Ok(chunk))) => chunk,
@@ -252,6 +267,9 @@ async fn read_stream(
                     return StreamEnd::MessageNotValid;
                 }
             };
+            if repeated_frames.is_paused(&message, Instant::now(), timings.repeated_frame_limit) {
+                continue;
+            }
             let frame = match TelemetryFrame::decode(message) {
                 Ok(frame) => frame,
                 // The error names the message and the field, but no value
@@ -270,6 +288,7 @@ async fn read_stream(
             let values = out_of_range.keep_valid(map_frame(&frame));
             state.send_modify(|current| {
                 current.connection = GrpcConnection::Connected;
+                current.game.get_or_insert_with(|| game.clone());
                 current.observation = Some(Arc::new(GrpcObservation {
                     observed_at,
                     values,
@@ -282,6 +301,42 @@ async fn read_stream(
         StreamEnd::Ended
     } else {
         StreamEnd::NotReached
+    }
+}
+
+/// The byte-identical frames of a stream. In the main menu, the game repeats
+/// the last frame of the universe until it quits. Thus the frames show a
+/// player in the universe. After `GrpcTimings::repeated_frame_limit`, the
+/// frames give no values until a frame differs: the values at the consumers
+/// become stale.
+#[derive(Default)]
+struct RepeatedFrames {
+    /// The last message, and the arrival of its first copy
+    last: Option<(Bytes, Instant)>,
+    is_paused: bool,
+}
+
+impl RepeatedFrames {
+    /// True when the message gives no values
+    fn is_paused(&mut self, message: &Bytes, now: Instant, limit: Duration) -> bool {
+        match &self.last {
+            Some((last_message, first_arrival)) if last_message == message => {
+                if !self.is_paused && now.saturating_duration_since(*first_arrival) >= limit {
+                    self.is_paused = true;
+                    tracing::info!(
+                        "the frames of the game stay the same: the gRPC connector gives no values"
+                    );
+                }
+            }
+            _ => {
+                if self.is_paused {
+                    self.is_paused = false;
+                    tracing::info!("the frames of the game change again");
+                }
+                self.last = Some((message.clone(), now));
+            }
+        }
+        self.is_paused
     }
 }
 
@@ -329,20 +384,162 @@ impl OutOfRangeCounts {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use bytes::Bytes;
+    use tokio::net::TcpListener;
     use tokio::sync::watch;
+    use tokio::time::{Instant, timeout};
 
-    use super::GrpcConnector;
-    use crate::grpc::{GAME_GRPC_ADDRESS, GrpcConnectorState, GrpcTimings};
+    use super::{AbortOnDrop, GRPC_CONTENT_TYPE, GrpcConnector, RepeatedFrames};
+    use crate::grpc::{
+        DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GrpcConnection, GrpcConnectorState, GrpcTimings,
+    };
+    use crate::log_file::LogFileHeaderRule;
 
-    /// A smoke test against the running game, also from WSL2. It tells no
-    /// value of the game.
+    /// Two frames with a field that the definitions do not have
+    const FRAME: &[u8] = &[0x08, 0x01];
+    const OTHER_FRAME: &[u8] = &[0x08, 0x02];
+
+    /// A game on a free port with one stream: it sends the current frame of
+    /// `frame` every 20 milliseconds
+    async fn serve_frames(listener: TcpListener, frame: watch::Receiver<Bytes>) {
+        let (socket, _) = listener.accept().await.expect("a client");
+        let mut connection = h2::server::handshake(socket)
+            .await
+            .expect("an HTTP/2 client");
+        let Some(Ok((_, mut respond))) = connection.accept().await else {
+            return;
+        };
+        let response = http::Response::builder()
+            .status(200)
+            .header(http::header::CONTENT_TYPE, GRPC_CONTENT_TYPE)
+            .body(())
+            .expect("a valid response");
+        let mut stream = respond
+            .send_response(response, false)
+            .expect("the response is sent");
+        let send_frames = async {
+            loop {
+                let message = frame.borrow().clone();
+                let mut framed = vec![0];
+                framed.extend_from_slice(
+                    &u32::try_from(message.len())
+                        .expect("a short message")
+                        .to_be_bytes(),
+                );
+                framed.extend_from_slice(&message);
+                if stream.send_data(framed.into(), false).is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        // The connection sends the data while it waits for a next request
+        tokio::select! {
+            () = send_frames => {}
+            _ = connection.accept() => {}
+        }
+    }
+
+    /// During the pause, the state of the connector does not change: the
+    /// runtime gets no new observation, and the connection stays
+    #[tokio::test]
+    async fn identical_frames_give_no_new_observation_until_a_frame_differs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
+        let address = listener.local_addr().expect("a local address");
+        let (frame, frame_receiver) = watch::channel(Bytes::from_static(FRAME));
+        let _game = AbortOnDrop(tokio::spawn(serve_frames(listener, frame_receiver)));
+
+        let (sender, mut state) = watch::channel(GrpcConnectorState::default());
+        let finder = GameFinder {
+            installation_folder: None,
+            default_address: address,
+            header_rule: LogFileHeaderRule::load().expect("the header rule"),
+        };
+        let repeated_frame_limit = Duration::from_millis(200);
+        let timings = GrpcTimings {
+            start_delay: Duration::from_millis(10),
+            repeated_frame_limit,
+            ..GrpcTimings::new()
+        };
+        let _connector = GrpcConnector::spawn(finder, timings, sender);
+
+        let wait = Duration::from_secs(5);
+        timeout(wait, state.wait_for(|state| state.observation.is_some()))
+            .await
+            .expect("an observation in time")
+            .expect("the connector runs");
+        tokio::time::sleep(repeated_frame_limit * 2).await;
+        let paused = state
+            .borrow_and_update()
+            .observation
+            .clone()
+            .expect("an observation");
+        tokio::time::sleep(repeated_frame_limit * 2).await;
+        assert!(!state.has_changed().expect("the connector runs"));
+        assert_eq!(state.borrow().connection, GrpcConnection::Connected);
+
+        frame.send_replace(Bytes::from_static(OTHER_FRAME));
+        timeout(
+            wait,
+            state.wait_for(|state| {
+                state
+                    .observation
+                    .as_ref()
+                    .is_some_and(|observation| !Arc::ptr_eq(observation, &paused))
+            }),
+        )
+        .await
+        .expect("a new observation in time")
+        .expect("the connector runs");
+    }
+
+    /// Like the main menu of the game: the same frame for longer than the
+    /// limit, then a different frame
+    #[test]
+    fn identical_frames_give_no_values_after_the_limit_until_a_frame_differs() {
+        let limit = Duration::from_secs(10);
+        let start = Instant::now();
+        let mut frames = RepeatedFrames::default();
+        let mut is_paused = |frame: &Bytes, milliseconds: u64| {
+            frames.is_paused(frame, start + Duration::from_millis(milliseconds), limit)
+        };
+        let universe = Bytes::from_static(&[0x0a, 0x02, 0x08, 0x01]);
+        let other = Bytes::from_static(&[0x0a, 0x02, 0x08, 0x02]);
+
+        // In the universe, a frame repeats for a short time
+        for second in 0..20 {
+            let frame = if second % 2 == 0 { &universe } else { &other };
+            assert!(!is_paused(frame, second * 1_000));
+            assert!(!is_paused(frame, second * 1_000 + 999));
+        }
+
+        assert!(!is_paused(&universe, 20_000));
+        assert!(!is_paused(&universe, 29_999));
+        assert!(is_paused(&universe, 30_000));
+        assert!(is_paused(&universe, 90_000));
+
+        // A different frame gives values again, and starts the time again
+        assert!(!is_paused(&other, 90_066));
+        assert!(!is_paused(&universe, 90_133));
+        assert!(!is_paused(&universe, 100_132));
+        assert!(is_paused(&universe, 100_133));
+    }
+
+    /// A smoke test against the running game on the default port, also from
+    /// WSL2. It tells no value of the game.
     #[tokio::test]
     #[ignore = "needs the running game with its gRPC interface"]
     async fn reads_the_values_of_the_running_game() {
         let (sender, mut state) = watch::channel(GrpcConnectorState::default());
-        let _connector = GrpcConnector::spawn(GAME_GRPC_ADDRESS, GrpcTimings::new(), sender);
+        let finder = GameFinder {
+            installation_folder: None,
+            default_address: DEFAULT_GAME_GRPC_ADDRESS,
+            header_rule: LogFileHeaderRule::load().expect("the header rule"),
+        };
+        let _connector = GrpcConnector::spawn(finder, GrpcTimings::new(), sender);
 
         let state = tokio::time::timeout(
             Duration::from_secs(10),

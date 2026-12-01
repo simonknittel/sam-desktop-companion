@@ -1,9 +1,9 @@
-//! The section "Konto" of the tab "Einstellungen", and the login of the
-//! onboarding
+//! The section "Konto" of the tab "Einstellungen" with the state of the
+//! connection to SAM, and the login of the onboarding
 
 use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::IconName;
+use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _,
     div, prelude::FluentBuilder as _,
@@ -11,13 +11,25 @@ use gpui_kit::{
 
 use super::MainWindow;
 use super::components::{
-    ButtonKind, button, definition_row, note, secondary_text, section, truncated_text,
+    ButtonKind, button, definition_row, note, secondary_text, section, status_indicator,
+    truncated_text,
 };
-use crate::companion::{Companion, LoginAttempt};
+use crate::companion::{Companion, ConnectionState, LoginAttempt};
 use crate::texts::{
-    NoteTone, SESSION_ENDED_TEXT, credential_store_problem_text, log_out_error_text,
-    login_error_text,
+    NoteTone, SESSION_ENDED_TEXT, connection_state_text, credential_store_problem_text,
+    log_out_error_text, login_error_text,
 };
+
+/// The state of the connection to SAM
+fn connection_indicator(state: ConnectionState, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let color = match state {
+        ConnectionState::Connected => theme.success,
+        ConnectionState::Connecting => theme.warning,
+        ConnectionState::NotConnected => theme.danger,
+    };
+    status_indicator(color, connection_state_text(state))
+}
 
 fn credential_store_notes(companion: &Companion, cx: &App) -> Option<AnyElement> {
     companion
@@ -48,10 +60,17 @@ impl MainWindow {
             .disabled(companion.is_logging_out())
             .on_click(move |_, _, cx| {
                 entity.update(cx, |companion, cx| companion.log_out(cx));
+            });
+        let actions = h_flex()
+            .gap_4()
+            .items_center()
+            .when_some(companion.connection_state(), |actions, state| {
+                actions.child(connection_indicator(state, cx))
             })
+            .child(log_out)
             .into_any_element();
 
-        section("Konto", Some(log_out), false, cx)
+        section("Konto", Some(actions), false, cx)
             .child(
                 v_flex()
                     .gap_1()

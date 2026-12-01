@@ -12,4 +12,5 @@ pub mod runtime;
 pub mod settings;
 #[cfg(test)]
 mod test_support;
+mod text_file;
 mod tls;

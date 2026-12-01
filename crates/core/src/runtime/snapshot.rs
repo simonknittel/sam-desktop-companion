@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 
-use super::commands::OlderEntriesRequestId;
+use super::commands::{OlderEntriesRequestId, UserConfigurationRequestId};
 use crate::channel::ChannelState;
-use crate::grpc::GrpcConnection;
+use crate::grpc::{GrpcConnection, UserConfigurationState};
 use crate::log_file::EntryWindow;
 use crate::protocol::StateCapabilityId;
 
@@ -42,8 +42,44 @@ pub struct RuntimeSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcConnectorSnapshot {
     pub connection: GrpcConnection,
+    /// `USER.cfg` of each environment folder, sorted by the path of the
+    /// folder. Empty without a readable installation folder.
+    pub environments: Vec<GrpcEnvironment>,
+    /// The result of the last `RuntimeCommand::SetGrpcServer`
+    pub user_configuration_write: Option<UserConfigurationWriteResult>,
     /// In the order of the catalog
     pub capabilities: Vec<StateCapabilityRule>,
+}
+
+/// One environment folder of the installation folder, for the gRPC server of
+/// the game
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrpcEnvironment {
+    /// The name of the folder, for example `LIVE`
+    pub name: String,
+    /// Give it to `RuntimeCommand::SetGrpcServer`
+    pub folder: PathBuf,
+    pub user_configuration: UserConfigurationState,
+    /// The connector is connected to the game of this folder
+    pub is_connected: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UserConfigurationWriteResult {
+    pub request_id: UserConfigurationRequestId,
+    pub write: UserConfigurationWrite,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UserConfigurationWrite {
+    /// The file has the requested lines: the program wrote them, or they
+    /// were there. The game reads them at its next start.
+    Done,
+    /// The program cannot change the file safely, or it is larger than
+    /// 1 MiB (see the module `user_configuration` of the module `grpc`)
+    NotChangeable,
+    /// The diagnostics log tells the kind of the error
+    Failed,
 }
 
 /// The rule of one state capability

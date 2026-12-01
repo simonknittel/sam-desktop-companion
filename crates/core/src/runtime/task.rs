@@ -12,26 +12,31 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use super::commands::{OlderEntriesRequestId, RuntimeCommand};
+use super::commands::{OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId};
 use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, read_installation_folder};
 use super::labels::{load_log_entry_type_categories, load_state_capability_rules};
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
-    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, OlderEntriesError,
-    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus, StateCapabilityRule,
+    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
+    OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
+    StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
     ConnectionTokenSource, FeedEntryKeysQuery, PermittedUploads,
 };
-use crate::grpc::{GrpcConnection, GrpcConnector, GrpcConnectorState, GrpcObservation};
+use crate::grpc::{
+    DetectedGame, EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector,
+    GrpcConnectorState, GrpcObservation, UserConfigurationChange, check_environment_folders,
+    set_grpc_server,
+};
 use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
@@ -39,11 +44,6 @@ use crate::protocol::{
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
     LogEntry, ObservedStateValue, SharedDefinitions, StateCapabilityId, StateValuesContent,
 };
-
-/// The gRPC connector does not detect the game yet: each value has this
-/// environment, and no build number. Thus the owner turns off the
-/// capabilities before playing a different environment.
-const GRPC_GAME_ENVIRONMENT: &str = "LIVE";
 
 /// The runtime gives the channel this number of batches at one time (see
 /// `Outbox`)
@@ -473,11 +473,14 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         ledger: ChannelLedger::default(),
         older: OlderEntriesStage::Idle,
         last_older_request_number: 0,
-        grpc_address: configuration.grpc_address,
+        default_grpc_address: configuration.default_grpc_address,
         grpc_capabilities,
         grpc_connector: None,
         grpc_state: None,
         grpc_connection: GrpcConnection::Stopped,
+        grpc_game: None,
+        user_configurations: Vec::new(),
+        user_configuration_write: None,
     };
     let (snapshot_sender, snapshot) = watch::channel(task.create_snapshot());
     runtime.spawn(task.run(snapshot_sender));
@@ -530,14 +533,19 @@ struct RuntimeTask {
     older: OlderEntriesStage,
     last_older_request_number: u64,
 
-    grpc_address: SocketAddr,
+    default_grpc_address: SocketAddr,
     /// All off: the snapshot sets the rules
     grpc_capabilities: Vec<StateCapabilityRule>,
     /// Runs while the runtime runs
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
-    /// The last connection that the runtime handled
+    /// The last connection that the runtime handled, with its game
     grpc_connection: GrpcConnection,
+    grpc_game: Option<DetectedGame>,
+    /// The last check of `USER.cfg` of the environment folders
+    user_configurations: Vec<EnvironmentUserConfiguration>,
+    /// The result of the last `RuntimeCommand::SetGrpcServer`
+    user_configuration_write: Option<UserConfigurationWriteResult>,
 }
 
 impl RuntimeTask {
@@ -603,6 +611,15 @@ impl RuntimeTask {
                 capability_id,
                 is_on,
             } => self.set_state_capability(capability_id, is_on).await,
+            RuntimeCommand::CheckUserConfigurations => self.check_user_configurations().await,
+            RuntimeCommand::SetGrpcServer {
+                request_id,
+                environment_folder,
+                is_on,
+            } => {
+                self.set_grpc_server(request_id, environment_folder, is_on)
+                    .await;
+            }
             RuntimeCommand::PrepareOlderEntries(window) => self.prepare_older_entries(window),
             RuntimeCommand::ConfirmOlderEntries(request_id) => {
                 self.confirm_older_entries(request_id).await
@@ -636,6 +653,11 @@ impl RuntimeTask {
         for rule in &mut grpc_capabilities {
             rule.is_on = layer.is_state_capability_on(rule.capability_id);
         }
+        let connected_folder = self
+            .grpc_game
+            .as_ref()
+            .filter(|_| self.grpc_connection == GrpcConnection::Connected)
+            .and_then(|game| game.environment_folder.as_ref());
 
         RuntimeSnapshot {
             status,
@@ -647,6 +669,17 @@ impl RuntimeTask {
             oldest_session_start: self.oldest_session_start,
             grpc: GrpcConnectorSnapshot {
                 connection: self.grpc_connection,
+                environments: self
+                    .user_configurations
+                    .iter()
+                    .map(|environment| GrpcEnvironment {
+                        name: environment.name.clone(),
+                        folder: environment.folder.clone(),
+                        user_configuration: environment.state,
+                        is_connected: connected_folder == Some(&environment.folder),
+                    })
+                    .collect(),
+                user_configuration_write: self.user_configuration_write,
                 capabilities: grpc_capabilities,
             },
         }
@@ -721,12 +754,18 @@ impl RuntimeTask {
             layer.start_reading(now);
         }
         let (grpc_state_sender, grpc_state) = watch::channel(GrpcConnectorState::default());
+        let finder = GameFinder {
+            installation_folder: self.folder_state.path().cloned(),
+            default_address: self.default_grpc_address,
+            header_rule: self.rules.header_rule.clone(),
+        };
         self.grpc_connector = Some(GrpcConnector::spawn(
-            self.grpc_address,
+            finder,
             self.timings.grpc.clone(),
             grpc_state_sender,
         ));
         self.grpc_state = Some(grpc_state);
+        self.check_user_configurations().await;
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
         // tries again
@@ -755,6 +794,7 @@ impl RuntimeTask {
         self.grpc_connector = None;
         self.grpc_state = None;
         self.grpc_connection = GrpcConnection::Stopped;
+        self.grpc_game = None;
 
         if self.channel.disconnect().await.is_ok() {
             // Each later state of the channel is from after the disconnect.
@@ -775,6 +815,7 @@ impl RuntimeTask {
         if self.folder_state.path() == Some(&path) {
             let state = check_folder_state_in_background(path).await;
             self.set_folder_state(state).await;
+            self.check_user_configurations().await;
             return;
         }
 
@@ -835,9 +876,11 @@ impl RuntimeTask {
             return;
         };
 
-        let is_connection_change = (state.connection == GrpcConnection::Connected)
-            != (self.grpc_connection == GrpcConnection::Connected);
+        let is_connected = state.connection == GrpcConnection::Connected;
+        let is_connection_change =
+            is_connected != (self.grpc_connection == GrpcConnection::Connected);
         self.grpc_connection = state.connection;
+        self.grpc_game = state.game;
         if is_connection_change {
             self.update_announcement().await;
         }
@@ -857,12 +900,73 @@ impl RuntimeTask {
         tracing::error!("the gRPC connector stopped without a reason");
         let was_connected = self.grpc_connection == GrpcConnection::Connected;
         self.grpc_connection = GrpcConnection::Failed;
+        self.grpc_game = None;
         if was_connected {
             self.update_announcement().await;
         }
     }
 
+    /// Checks `USER.cfg` of each environment folder of the installation
+    /// folder
+    async fn check_user_configurations(&mut self) {
+        let Some(folder) = self.folder_state.path().cloned() else {
+            self.user_configurations.clear();
+            return;
+        };
+        self.user_configurations =
+            tokio::task::spawn_blocking(move || check_environment_folders(&folder))
+                .await
+                .unwrap_or_default();
+    }
+
+    /// Only for an environment folder of the last check, thus never for a
+    /// different path. The log gets no path: it contains the name of the
+    /// user.
+    async fn set_grpc_server(
+        &mut self,
+        request_id: UserConfigurationRequestId,
+        folder: PathBuf,
+        is_on: bool,
+    ) {
+        let is_checked = self
+            .user_configurations
+            .iter()
+            .any(|environment| environment.folder == folder);
+        let write = if is_checked {
+            let result =
+                tokio::task::spawn_blocking(move || set_grpc_server(&folder, is_on, Local::now()))
+                    .await;
+            match result {
+                Ok(Ok(change)) => {
+                    if change == UserConfigurationChange::Written {
+                        tracing::info!(is_on, "the gRPC server in USER.cfg changed");
+                    }
+                    UserConfigurationWrite::Done
+                }
+                Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
+                    tracing::info!("the program cannot change USER.cfg safely");
+                    UserConfigurationWrite::NotChangeable
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(kind = ?error.kind(), "USER.cfg was not written");
+                    UserConfigurationWrite::Failed
+                }
+                Err(_) => {
+                    tracing::error!("the write of USER.cfg stopped with a panic");
+                    UserConfigurationWrite::Failed
+                }
+            }
+        } else {
+            UserConfigurationWrite::Failed
+        };
+        self.user_configuration_write = Some(UserConfigurationWriteResult { request_id, write });
+        self.check_user_configurations().await;
+    }
+
+    /// Each value gets the environment and the build of the game of the
+    /// connection
     async fn observe_states(&self, observation: &GrpcObservation) {
+        let game = self.grpc_game.as_ref();
         let values: Vec<ObservedStateValue> = {
             let layer = lock(&self.layer);
             observation
@@ -876,8 +980,8 @@ impl RuntimeTask {
                         .capability(value.capability_id().capability_id())
                         .version,
                     observed_at: observation.observed_at.clone(),
-                    game_environment: Some(GRPC_GAME_ENVIRONMENT.to_owned()),
-                    game_build: None,
+                    game_environment: game.and_then(|game| game.game_environment.clone()),
+                    game_build: game.and_then(|game| game.game_build.clone()),
                 })
                 .collect()
         };

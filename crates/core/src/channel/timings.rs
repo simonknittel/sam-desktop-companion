@@ -120,7 +120,7 @@ impl ChannelTimings {
 /// same time after a restart of the relay service.
 ///
 /// `failed_attempt_count` starts at 1.
-pub(crate) fn reconnect_delay(
+fn reconnect_delay(
     first_delay: Duration,
     maximum_delay: Duration,
     failed_attempt_count: u32,

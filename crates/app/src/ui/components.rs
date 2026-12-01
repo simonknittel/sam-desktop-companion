@@ -3,13 +3,16 @@
 //! unstyled controls of GPUI Base. Each control has a hover, a focus and an
 //! active state.
 
+use std::ops::Range;
+
 use gpui_kit::base::{Button, Switch, Tab, box_shadow, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled, StyledText, Window,
-    div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled, StyledText, UnderlineStyle, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::texts::NoteTone;
@@ -240,6 +243,127 @@ pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
         .child(div().flex_1().min_w_0().child(text.into()))
 }
 
+type LinkListener = Box<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// A text with links, like the links of SAM (`prose`): the interaction
+/// color, and the lighter interaction color with an underline under the
+/// pointer. The links have no focus and no active state, because the text
+/// of GPUI cannot take the focus. Each link leads to a control that can.
+#[derive(IntoElement)]
+pub struct LinkedText {
+    id: ElementId,
+    text: String,
+    /// The byte ranges of the links in `text`
+    links: Vec<Range<usize>>,
+    on_click: Option<LinkListener>,
+}
+
+impl LinkedText {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            text: String::new(),
+            links: Vec::new(),
+            on_click: None,
+        }
+    }
+
+    pub fn text(mut self, text: &str) -> Self {
+        self.text.push_str(text);
+        self
+    }
+
+    pub fn link(mut self, text: &str) -> Self {
+        let start = self.text.len();
+        self.text.push_str(text);
+        self.links.push(start..self.text.len());
+        self
+    }
+
+    /// The listener gets the index of the link, in the order of the calls
+    /// of [`Self::link`]
+    pub fn on_click(mut self, listener: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(listener));
+        self
+    }
+}
+
+impl RenderOnce for LinkedText {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hovered_link =
+            window.use_keyed_state((self.id.clone(), "hovered-link"), cx, |_, _| None::<usize>);
+        let hovered_index = *hovered_link.read(cx);
+        let theme = cx.theme();
+        let highlights: Vec<(Range<usize>, HighlightStyle)> = self
+            .links
+            .iter()
+            .enumerate()
+            .map(|(index, range)| {
+                let is_hovered = hovered_index == Some(index);
+                let style = HighlightStyle {
+                    color: Some(if is_hovered {
+                        theme.primary_hover
+                    } else {
+                        theme.primary
+                    }),
+                    underline: is_hovered.then_some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: None,
+                        wavy: false,
+                    }),
+                    ..HighlightStyle::default()
+                };
+                (range.clone(), style)
+            })
+            .collect();
+
+        let set_hovered_link = move |link: Option<usize>, cx: &mut App| {
+            hovered_link.update(cx, |hovered_index, cx| {
+                if *hovered_index != link {
+                    *hovered_index = link;
+                    cx.notify();
+                }
+            });
+        };
+        let leave = set_hovered_link.clone();
+        let links = self.links.clone();
+        let mut text = InteractiveText::new(
+            self.id.clone(),
+            StyledText::new(self.text).with_highlights(highlights),
+        )
+        .on_hover(move |character, _, _, cx| {
+            let link = character
+                .and_then(|character| links.iter().position(|link| link.contains(&character)));
+            set_hovered_link(link, cx);
+        });
+        if let Some(on_click) = self.on_click {
+            text = text.on_click(self.links, on_click);
+        }
+
+        // The text tells no end of the hover when the pointer leaves it
+        div()
+            .id((self.id, "hover-area"))
+            .on_hover(move |is_hovered, _, cx| {
+                if !is_hovered {
+                    leave(None, cx);
+                }
+            })
+            .child(text)
+    }
+}
+
+/// A colored dot and a short state, for example "Verbunden"
+pub fn status_indicator(color: Hsla, text: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_2()
+        .items_center()
+        .text_sm()
+        .text_color(SamColors::secondary_text())
+        .child(div().flex_none().size_2().rounded_full().bg(color))
+        .child(text)
+}
+
 /// A heading in uppercase monospace letters
 pub fn heading(text: &str, cx: &App) -> Div {
     div()
@@ -301,12 +425,19 @@ pub fn secondary_text(text: impl Into<SharedString>) -> Div {
         .child(StyledText::new(text.into()))
 }
 
+/// A short summary in the header of a [`collapsible`], for example
+/// "3 von 5 ausgewählt"
+pub fn summary_text(id: impl Into<ElementId>, text: String) -> AnyElement {
+    truncated_text(id, text.into()).into_any_element()
+}
+
 /// Like `SharingPopoverCollapsible`: a part that the owner can close. The
-/// header is a button. `content` runs only for an open part.
+/// header is a button with the summary on its right side, for example
+/// [`summary_text`]. `content` runs only for an open part.
 pub fn collapsible(
     id: impl Into<ElementId>,
     title: &str,
-    summary: Option<SharedString>,
+    summary: Option<AnyElement>,
     is_expanded: bool,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     content: impl FnOnce() -> Vec<AnyElement>,
@@ -340,12 +471,7 @@ pub fn collapsible(
                 .flex()
                 .min_w_0()
                 .text_color(theme.muted_foreground)
-                .when_some(summary, |container, summary| {
-                    container.child(truncated_text(
-                        ElementId::from((id.clone(), "summary")),
-                        summary,
-                    ))
-                }),
+                .children(summary),
         )
         .child(
             Icon::new(chevron)

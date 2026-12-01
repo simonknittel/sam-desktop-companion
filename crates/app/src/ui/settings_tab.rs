@@ -48,17 +48,11 @@ impl MainWindow {
         let tray_entity = self.companion.clone();
         let starts_with_system = companion.starts_with_system();
         let keeps_running_in_tray = companion.keeps_running_in_tray();
-        let tray_hint = match (self.has_tray, keeps_running_in_tray) {
-            (true, true) => {
-                "Wenn du dieses Fenster schließt, läuft der SAM Desktop Companion im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest den SAM Desktop Companion."
-            }
-            (true, false) => {
-                "Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
-            }
-            (false, _) => {
-                "Dieses System zeigt kein Symbol im Infobereich der Taskleiste. Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
-            }
-        };
+        let tray_hint = self.has_tray.then_some(if keeps_running_in_tray {
+            "Wenn du dieses Fenster schließt, läuft der SAM Desktop Companion im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest den SAM Desktop Companion."
+        } else {
+            "Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
+        });
 
         section("System", None, false, cx)
             .child(
@@ -98,7 +92,7 @@ impl MainWindow {
                     cx,
                 ))
             })
-            .child(secondary_text(tray_hint))
+            .children(tray_hint.map(secondary_text))
     }
 }
 

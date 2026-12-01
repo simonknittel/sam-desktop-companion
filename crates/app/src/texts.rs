@@ -170,33 +170,19 @@ pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> Stri
     format!("{} von {}", on_count, capabilities.len())
 }
 
-pub fn grpc_connection_text(connection: GrpcConnection) -> &'static str {
+/// Why the gRPC connector stopped. None while it runs.
+pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'static str> {
     match connection {
-        GrpcConnection::Stopped => "Gestoppt",
-        GrpcConnection::Connecting => "Verbindet …",
-        GrpcConnection::Connected => "Verbunden mit dem Spiel",
-        GrpcConnection::GameNotFound => "Spiel nicht gefunden",
-        GrpcConnection::MessageNotValid | GrpcConnection::Failed => "Angehalten",
-    }
-}
-
-/// The note under the connection. None when the text of the connection is
-/// enough.
-pub fn grpc_connection_note(connection: GrpcConnection) -> Option<(NoteTone, &'static str)> {
-    match connection {
-        GrpcConnection::GameNotFound => Some((
-            NoteTone::Info,
-            "Starte Star Citizen mit der gRPC-Schnittstelle (siehe „Anleitung“). Der Connector verbindet sich dann automatisch.",
-        )),
-        GrpcConnection::MessageNotValid => Some((
-            NoteTone::Error,
-            "Eine Nachricht des Spiels passt nicht zu diesem Programm, zum Beispiel nach einem Update des Spiels. Der Connector liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
-        )),
-        GrpcConnection::Failed => Some((
-            NoteTone::Error,
-            "Der Connector ist mit einem Fehler stehen geblieben. Er liest keine Spieldaten mehr, bis du den SAM Desktop Companion neu startest.",
-        )),
-        GrpcConnection::Stopped | GrpcConnection::Connecting | GrpcConnection::Connected => None,
+        GrpcConnection::MessageNotValid => Some(
+            "Diese Version des SAM Desktop Companions kann die Daten von Star Citizen nicht lesen. Hole dir eine neue Version.",
+        ),
+        GrpcConnection::Failed => Some(
+            "Beim Lesen der Live-Daten ist ein Fehler passiert. Starte den SAM Desktop Companion neu.",
+        ),
+        GrpcConnection::Stopped
+        | GrpcConnection::Connecting
+        | GrpcConnection::Connected
+        | GrpcConnection::GameNotFound => None,
     }
 }
 
@@ -229,7 +215,7 @@ pub fn connection_state_text(state: ConnectionState) -> &'static str {
 }
 
 /// The tooltip of the tray icon: the state of the connection, with the
-/// words of the title bar. Before the setup, only the program name.
+/// words of the section "Konto". Before the setup, only the program name.
 pub fn tray_tooltip(connection_state: Option<ConnectionState>) -> String {
     match connection_state {
         Some(state) => format!("{PROGRAM_NAME}: {}", connection_state_text(state)),
@@ -276,7 +262,7 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
             "Du bist abgemeldet, aber SAM hat das nicht bestätigt. Entferne die Anmeldung bei Bedarf in SAM im Sharing-Popover unter „Runtimes“ › „Desktop Companion“."
         }
         LogOutError::NotRemoved => {
-            "Du bist abgemeldet, aber die Anmeldung konnte nicht aus dem Schlüsselbund des Systems entfernt werden."
+            "Du bist abgemeldet, aber die Anmeldung konnte nicht aus dem Keyring des Systems entfernt werden."
         }
     }
 }
@@ -284,10 +270,10 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
 pub fn credential_store_problem_text(problem: CredentialStoreProblem) -> &'static str {
     match problem {
         CredentialStoreProblem::NotAvailable => {
-            "Der Schlüsselbund des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du den SAM Desktop Companion beendest."
+            "Der Keyring des Systems ist nicht verfügbar. Deine Anmeldung gilt nur, bis du den SAM Desktop Companion beendest."
         }
         CredentialStoreProblem::NotSaved => {
-            "Der Schlüsselbund des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du den SAM Desktop Companion beendest."
+            "Der Keyring des Systems hat deine Anmeldung nicht gespeichert. Sie gilt nur, bis du den SAM Desktop Companion beendest."
         }
     }
 }

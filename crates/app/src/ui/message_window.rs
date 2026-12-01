@@ -7,6 +7,7 @@ use gpui_kit::{
     Styled as _, Window, WindowBounds, WindowOptions, px, size,
 };
 
+use super::background::sam_background;
 use super::components::{ButtonKind, button, heading, secondary_text};
 use super::title_bar::{TITLE_BAR_HEIGHT, TitleBar, titlebar_options};
 
@@ -24,7 +25,8 @@ impl Render for MessageWindow {
         v_flex()
             .size_full()
             .bg(cx.theme().background)
-            .child(TitleBar::default())
+            .child(sam_background())
+            .child(TitleBar)
             .child(
                 v_flex()
                     .flex_1()
