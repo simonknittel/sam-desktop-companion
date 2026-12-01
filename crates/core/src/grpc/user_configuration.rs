@@ -7,9 +7,18 @@
 //!
 //! - A setting is a line `key=value`. Spaces around `=` are allowed. The
 //!   letter case of a key has no effect.
-//! - A line that starts with `;`, `--`, `//` or `#` is a comment.
+//! - A line that starts with `;`, `--`, `//` or `#` is a comment. One of
+//!   these markers after a space starts a comment at the end of a line, for
+//!   example `grpc.client.server.port = 2943 ; my port`.
 //! - The last line of a key wins.
 //! - `true` and `1` turn a switch on.
+//!
+//! The program does not change a file that it cannot read safely: a file in
+//! UTF-16 (a byte order mark of UTF-16, or a NUL byte), and a file with a
+//! key of the gRPC server in a line without `=`, for example
+//! `grpc.client.server.port 2943` in the style of the console of the game.
+//! The game can possibly read such a line, thus the effect of an added line
+//! is not known.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -36,6 +45,9 @@ const TELEMETRY_ENABLED_KEY: &str = "server.game.telemetry.enabled";
 const ON_VALUE: &str = "true";
 
 const COMMENT_PREFIXES: [&[u8]; 4] = [b";", b"--", b"//", b"#"];
+
+/// Little endian and big endian. The program reads only UTF-8.
+const UTF16_BYTE_ORDER_MARKS: [&[u8]; 2] = [b"\xFF\xFE", b"\xFE\xFF"];
 
 /// Far above the size of a normal `USER.cfg`, so that a broken file cannot
 /// fill the memory
@@ -133,7 +145,9 @@ pub enum UserConfigurationState {
     /// The environment folder has no `USER.cfg`: the gRPC server of the game
     /// is off
     Missing,
-    /// The file cannot be read, or it is larger than 1 MiB
+    /// The file cannot be read, it is larger than 1 MiB, or the program
+    /// cannot change it safely (see the rules of the module
+    /// `user_configuration`)
     NotReadable,
     Read(GrpcServerLines),
 }
@@ -160,35 +174,57 @@ pub(crate) struct EnvironmentUserConfiguration {
     pub(crate) state: UserConfigurationState,
 }
 
-/// A setting line: the key, and the position of the value in the line
-/// without the spaces around it
-struct Setting<'line> {
-    key: &'line [u8],
-    value: Range<usize>,
+fn is_comment(text: &[u8]) -> bool {
+    COMMENT_PREFIXES
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
 }
 
+/// The end of the line before a comment at its end: a comment marker after
+/// a space
+fn end_before_comment(line: &[u8]) -> usize {
+    (1..line.len())
+        .find(|&index| line[index - 1].is_ascii_whitespace() && is_comment(&line[index..]))
+        .unwrap_or(line.len())
+}
+
+/// A setting line: the key, and the position of the value in the line
+/// without the spaces around it and without a comment at the end
+struct Setting<'line> {
+    key: &'line [u8],
+    /// None for a line without `=`. Then the key is the first word of the
+    /// line, for example in `grpc.client.server.port 2943`.
+    value: Option<Range<usize>>,
+}
+
+/// None for an empty line and for a comment
 fn parse_setting(line: &[u8]) -> Option<Setting<'_>> {
-    let trimmed = line.trim_ascii();
-    if trimmed.is_empty()
-        || COMMENT_PREFIXES
-            .iter()
-            .any(|prefix| trimmed.starts_with(prefix))
-    {
+    let content = &line[..end_before_comment(line)];
+    let trimmed = content.trim_ascii();
+    if trimmed.is_empty() || is_comment(trimmed) {
         return None;
     }
-    let equals_sign = line.iter().position(|&byte| byte == b'=')?;
-    let after_equals_sign = &line[equals_sign + 1..];
+    let Some(equals_sign) = content.iter().position(|&byte| byte == b'=') else {
+        return Some(Setting {
+            key: trimmed
+                .split(u8::is_ascii_whitespace)
+                .next()
+                .unwrap_or(trimmed),
+            value: None,
+        });
+    };
+    let after_equals_sign = &content[equals_sign + 1..];
     let value_start =
         equals_sign + 1 + (after_equals_sign.len() - after_equals_sign.trim_ascii_start().len());
-    let value_end = line.trim_ascii_end().len().max(value_start);
+    let value_end = content.trim_ascii_end().len().max(value_start);
     Some(Setting {
-        key: line[..equals_sign].trim_ascii(),
-        value: value_start..value_end,
+        key: content[..equals_sign].trim_ascii(),
+        value: Some(value_start..value_end),
     })
 }
 
-/// The lines of the text without `\n`, as ranges of the text. A `\r` of a
-/// line end stays in the line: it is a space for the settings.
+/// The lines of the text without their line ends (`\n` or `\r\n`), as
+/// ranges of the text
 fn line_ranges(text: &[u8]) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut start = 0;
     std::iter::from_fn(move || {
@@ -199,40 +235,15 @@ fn line_ranges(text: &[u8]) -> impl Iterator<Item = Range<usize>> + '_ {
             .iter()
             .position(|&byte| byte == b'\n')
             .map_or(text.len(), |offset| start + offset);
-        let line = start..end;
+        let line_end = if text[start..end].ends_with(b"\r") {
+            end - 1
+        } else {
+            end
+        };
+        let line = start..line_end;
         start = end + 1;
         Some(line)
     })
-}
-
-/// The position of the value of the last line of each key in the text, in
-/// the order of `ServerLine::ALL`
-#[derive(Default)]
-struct ServerSettings([Option<Range<usize>>; 3]);
-
-impl ServerSettings {
-    fn value(&self, line: ServerLine) -> Option<Range<usize>> {
-        self.0[line as usize].clone()
-    }
-}
-
-fn find_server_settings(text: &[u8]) -> ServerSettings {
-    let mut settings = ServerSettings::default();
-    for line in line_ranges(text) {
-        let Some(setting) = parse_setting(&text[line.clone()]) else {
-            continue;
-        };
-        let Some(server_line) = ServerLine::ALL.into_iter().find(|server_line| {
-            setting
-                .key
-                .eq_ignore_ascii_case(server_line.key().as_bytes())
-        }) else {
-            continue;
-        };
-        settings.0[server_line as usize] =
-            Some(line.start + setting.value.start..line.start + setting.value.end);
-    }
-    settings
 }
 
 fn unquoted(value: &[u8]) -> &[u8] {
@@ -263,21 +274,6 @@ fn to_port_line(value: Option<&[u8]>) -> PortLine {
         .map_or(PortLine::NotValid, PortLine::Valid)
 }
 
-fn to_server_lines(text: &[u8], settings: &ServerSettings) -> GrpcServerLines {
-    let value = |line: ServerLine| settings.value(line).map(|range| &text[range]);
-    GrpcServerLines {
-        server_enabled: to_switch_line(value(ServerLine::ServerEnabled)),
-        port: to_port_line(value(ServerLine::Port)),
-        telemetry_enabled: to_switch_line(value(ServerLine::TelemetryEnabled)),
-    }
-}
-
-/// A file can contain bytes that are not UTF-8, for example in a comment
-pub(crate) fn parse_grpc_server_lines(file: &[u8]) -> GrpcServerLines {
-    let (_, text) = split_byte_order_mark(file);
-    to_server_lines(text, &find_server_settings(text))
-}
-
 /// The line end of the file. A file without a line end gets the line end of
 /// Windows.
 fn line_end_of(text: &[u8]) -> &'static [u8] {
@@ -288,50 +284,108 @@ fn line_end_of(text: &[u8]) -> &'static [u8] {
     }
 }
 
-/// The file with the gRPC server and the telemetry on. It changes the value
-/// of the last line of each key that is off (or of a port that is not
-/// valid), and adds each missing line at the end. All other bytes stay: the
-/// other lines, the line ends, a byte order mark and a valid port of the
-/// owner. None when the file has all lines.
-pub(crate) fn add_grpc_server_lines(file: &[u8]) -> Option<Vec<u8>> {
-    let (byte_order_mark, text) = split_byte_order_mark(file);
-    let settings = find_server_settings(text);
-    let changes = server_line_changes(&to_server_lines(text, &settings));
-    if changes.is_empty() {
-        return None;
+/// A `USER.cfg` that the program can read and change. It can contain bytes
+/// that are not UTF-8, for example in a comment.
+struct UserConfigurationFile<'file> {
+    byte_order_mark: &'file [u8],
+    text: &'file [u8],
+    /// The position of the value of the last line of each key in the text,
+    /// in the order of `ServerLine::ALL`
+    values: [Option<Range<usize>>; 3],
+}
+
+impl<'file> UserConfigurationFile<'file> {
+    /// None for a file that the program cannot change safely (see the rules
+    /// of the module)
+    fn parse(file: &'file [u8]) -> Option<Self> {
+        if UTF16_BYTE_ORDER_MARKS
+            .iter()
+            .any(|byte_order_mark| file.starts_with(byte_order_mark))
+            || file.contains(&0)
+        {
+            return None;
+        }
+        let (byte_order_mark, text) = split_byte_order_mark(file);
+        let mut values: [Option<Range<usize>>; 3] = Default::default();
+        for line in line_ranges(text) {
+            let Some(setting) = parse_setting(&text[line.clone()]) else {
+                continue;
+            };
+            let Some(server_line) = ServerLine::ALL.into_iter().find(|server_line| {
+                setting
+                    .key
+                    .eq_ignore_ascii_case(server_line.key().as_bytes())
+            }) else {
+                continue;
+            };
+            let value = setting.value?;
+            values[server_line as usize] = Some(line.start + value.start..line.start + value.end);
+        }
+        Some(Self {
+            byte_order_mark,
+            text,
+            values,
+        })
     }
 
-    let mut changed_values: Vec<(Range<usize>, String)> = Vec::new();
-    let mut added_lines = Vec::new();
-    for (line, value) in changes {
-        match settings.value(line) {
-            Some(range) => changed_values.push((range, value)),
-            None => added_lines.push(format!("{}={value}", line.key())),
-        }
+    fn value_range(&self, line: ServerLine) -> Option<Range<usize>> {
+        self.values[line as usize].clone()
     }
-    changed_values.sort_by_key(|(range, _)| range.start);
 
-    let mut output = Vec::with_capacity(file.len() + 128);
-    output.extend_from_slice(byte_order_mark);
-    let mut position = 0;
-    for (range, value) in &changed_values {
-        output.extend_from_slice(&text[position..range.start]);
-        output.extend_from_slice(value.as_bytes());
-        position = range.end;
+    fn server_lines(&self) -> GrpcServerLines {
+        let value = |line: ServerLine| self.value_range(line).map(|range| &self.text[range]);
+        GrpcServerLines {
+            server_enabled: to_switch_line(value(ServerLine::ServerEnabled)),
+            port: to_port_line(value(ServerLine::Port)),
+            telemetry_enabled: to_switch_line(value(ServerLine::TelemetryEnabled)),
+        }
     }
-    output.extend_from_slice(&text[position..]);
 
-    if !added_lines.is_empty() {
-        let line_end = line_end_of(text);
-        if !text.is_empty() && !text.ends_with(b"\n") {
-            output.extend_from_slice(line_end);
+    /// The file with the gRPC server and the telemetry on. It changes the
+    /// value of the last line of each key that is off (or of a port that is
+    /// not valid), and adds each missing line at the end. All other bytes
+    /// stay: the other lines, the line ends, the comments at the end of a
+    /// line, a byte order mark and a valid port of the owner. None when the
+    /// file has all lines.
+    fn with_grpc_server_lines(&self) -> Option<Vec<u8>> {
+        let changes = server_line_changes(&self.server_lines());
+        if changes.is_empty() {
+            return None;
         }
-        for line in added_lines {
-            output.extend_from_slice(line.as_bytes());
-            output.extend_from_slice(line_end);
+
+        let mut changed_values: Vec<(Range<usize>, String)> = Vec::new();
+        let mut added_lines = Vec::new();
+        for (line, value) in changes {
+            match self.value_range(line) {
+                Some(range) => changed_values.push((range, value)),
+                None => added_lines.push(format!("{}={value}", line.key())),
+            }
         }
+        changed_values.sort_by_key(|(range, _)| range.start);
+
+        let text = self.text;
+        let mut output = Vec::with_capacity(self.byte_order_mark.len() + text.len() + 128);
+        output.extend_from_slice(self.byte_order_mark);
+        let mut position = 0;
+        for (range, value) in &changed_values {
+            output.extend_from_slice(&text[position..range.start]);
+            output.extend_from_slice(value.as_bytes());
+            position = range.end;
+        }
+        output.extend_from_slice(&text[position..]);
+
+        if !added_lines.is_empty() {
+            let line_end = line_end_of(text);
+            if !text.is_empty() && !text.ends_with(b"\n") {
+                output.extend_from_slice(line_end);
+            }
+            for line in added_lines {
+                output.extend_from_slice(line.as_bytes());
+                output.extend_from_slice(line_end);
+            }
+        }
+        Some(output)
     }
-    Some(output)
 }
 
 /// It reads the file system: run it outside of the async tasks
@@ -340,7 +394,10 @@ pub(super) fn read_user_configuration(environment_folder: &Path) -> UserConfigur
         &environment_folder.join(USER_CONFIGURATION_FILE_NAME),
         MAXIMUM_FILE_BYTES,
     ) {
-        Ok(file) => UserConfigurationState::Read(parse_grpc_server_lines(&file)),
+        Ok(file) => UserConfigurationFile::parse(&file)
+            .map_or(UserConfigurationState::NotReadable, |file| {
+                UserConfigurationState::Read(file.server_lines())
+            }),
         Err(error) if error.kind() == io::ErrorKind::NotFound => UserConfigurationState::Missing,
         Err(_) => UserConfigurationState::NotReadable,
     }
@@ -378,11 +435,12 @@ pub(crate) enum UserConfigurationChange {
 }
 
 /// Turns on the gRPC server and the telemetry in `USER.cfg` of the
-/// environment folder (see [`add_grpc_server_lines`]). First it copies an
-/// existing file to `USER.cfg.<time>.bak` next to it, then it writes the
-/// file atomically. It makes the file when it does not exist, but never the
-/// environment folder. It reads the file system: run it outside of the async
-/// tasks.
+/// environment folder (see `UserConfigurationFile::with_grpc_server_lines`).
+/// First it copies an existing file to `USER.cfg.<time>.bak` next to it,
+/// then it writes the file atomically. It makes the file when it does not
+/// exist, but never the environment folder. A file that the program cannot
+/// change safely gives an error of the kind `InvalidData`. It reads the file
+/// system: run it outside of the async tasks.
 pub(crate) fn enable_grpc_server(
     environment_folder: &Path,
     now: DateTime<Local>,
@@ -396,7 +454,14 @@ pub(crate) fn enable_grpc_server(
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
-    let Some(content) = add_grpc_server_lines(previous.as_deref().unwrap_or_default()) else {
+    let file =
+        UserConfigurationFile::parse(previous.as_deref().unwrap_or_default()).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the program cannot change the file safely",
+            )
+        })?;
+    let Some(content) = file.with_grpc_server_lines() else {
         return Ok(UserConfigurationChange::NotNecessary);
     };
 
@@ -440,13 +505,13 @@ fn write_backup(
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::io;
 
     use chrono::{Local, TimeZone as _};
 
     use super::{
-        GrpcServerLines, PortLine, SwitchLine, UserConfigurationChange, UserConfigurationState,
-        add_grpc_server_lines, enable_grpc_server, parse_grpc_server_lines,
-        read_user_configuration,
+        GrpcServerLines, PortLine, SwitchLine, UserConfigurationChange, UserConfigurationFile,
+        UserConfigurationState, enable_grpc_server, read_user_configuration,
     };
     use crate::test_support::TemporaryFolder;
 
@@ -459,23 +524,35 @@ mod tests {
     /// Like the file of the owner, with the byte order mark of an editor
     const OWNER_FILE: &[u8] = b"\xEF\xBB\xBFg_language = english\r\n\r\ngrpc.client.server.enabled = true\r\ngrpc.client.server.port = 2942\r\nserver.game.telemetry.enabled = true\r\n";
 
+    fn read(file: &[u8]) -> GrpcServerLines {
+        UserConfigurationFile::parse(file)
+            .expect("a file that the program can change")
+            .server_lines()
+    }
+
+    fn write(file: &[u8]) -> Option<Vec<u8>> {
+        UserConfigurationFile::parse(file)
+            .expect("a file that the program can change")
+            .with_grpc_server_lines()
+    }
+
     #[test]
     fn reads_the_lines_of_the_server() {
-        assert_eq!(parse_grpc_server_lines(OWNER_FILE), COMPLETE);
+        assert_eq!(read(OWNER_FILE), COMPLETE);
         assert!(COMPLETE.missing_lines().is_empty());
 
-        // Comments, other spaces, the letter case of a key, quotes, and the
-        // last line of a key
+        // Comments, other spaces, the letter case of a key, quotes, the last
+        // line of a key, and a comment at the end of a line
         let file = b"-- grpc.client.server.enabled = true\r\n\
             ; server.game.telemetry.enabled = true\n\
             GRPC.Client.Server.Enabled\t=\t1\n\
             grpc.client.server.port=2941\n\
-            grpc.client.server.port = \"2943\"  \n\
+            grpc.client.server.port = \"2943\"  ; mein Port\n\
             server.game.telemetry.enabled = TRUE\n\
             // grpc.client.server.port = 2944\n\
             # server.game.telemetry.enabled = 0";
         assert_eq!(
-            parse_grpc_server_lines(file),
+            read(file),
             GrpcServerLines {
                 server_enabled: SwitchLine::On,
                 port: PortLine::Valid(2943),
@@ -486,8 +563,8 @@ mod tests {
 
     #[test]
     fn tells_the_lines_that_are_missing_or_off() {
-        let lines = parse_grpc_server_lines(
-            b"grpc.client.server.enabled = true\r\ngrpc.client.server.enabled = false\r\ngrpc.client.server.port = 0\r\nserver.game.telemetry.enabled\r\n",
+        let lines = read(
+            b"grpc.client.server.enabled = true\r\ngrpc.client.server.enabled = false\r\ngrpc.client.server.port = 0\r\n",
         );
         assert_eq!(
             lines,
@@ -509,9 +586,9 @@ mod tests {
             UserConfigurationState::Missing.missing_lines(),
             lines.missing_lines()
         );
-        assert_eq!(parse_grpc_server_lines(b"").port, PortLine::Missing);
+        assert_eq!(read(b"").port, PortLine::Missing);
         assert_eq!(
-            parse_grpc_server_lines(b"grpc.client.server.port = 65536").port,
+            read(b"grpc.client.server.port = 65536").port,
             PortLine::NotValid
         );
     }
@@ -519,35 +596,104 @@ mod tests {
     #[test]
     fn the_writer_keeps_each_other_byte_and_the_port_of_the_owner() {
         // A comment that is not UTF-8 (Latin-1), a value that is off with a
-        // space after it, the port of the owner, and a last line without a
-        // line end
-        let file = b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = false \r\ngrpc.client.server.port = 2943\r\nr_DisplayInfo = 3";
-        let written = add_grpc_server_lines(file).unwrap();
+        // comment after it, the port of the owner with a comment, and a last
+        // line without a line end
+        let file = b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = false // aus \r\ngrpc.client.server.port = 2943 ; mein Port\r\nr_DisplayInfo = 3";
+        let written = write(file).unwrap();
         assert_eq!(
             written,
-            b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = true \r\ngrpc.client.server.port = 2943\r\nr_DisplayInfo = 3\r\nserver.game.telemetry.enabled=true\r\n"
+            b"\xEF\xBB\xBF; Einstellungen f\xFCr mich\r\ng_language = english\r\ngrpc.client.server.enabled = true // aus \r\ngrpc.client.server.port = 2943 ; mein Port\r\nr_DisplayInfo = 3\r\nserver.game.telemetry.enabled=true\r\n"
         );
         assert_eq!(
-            parse_grpc_server_lines(&written),
+            read(&written),
             GrpcServerLines {
                 port: PortLine::Valid(2943),
                 ..COMPLETE
             }
         );
-        assert_eq!(add_grpc_server_lines(&written), None);
-        assert_eq!(add_grpc_server_lines(OWNER_FILE), None);
+        assert_eq!(write(&written), None);
+        assert_eq!(write(OWNER_FILE), None);
     }
 
     #[test]
     fn the_writer_uses_the_line_end_of_the_file() {
         assert_eq!(
-            add_grpc_server_lines(b"g_language = english\ngrpc.client.server.port = x\n").unwrap(),
-            b"g_language = english\ngrpc.client.server.port = 2942\ngrpc.client.server.enabled=true\nserver.game.telemetry.enabled=true\n"
+            write(b"g_language = english\ngrpc.client.server.port = x -- alt\n").unwrap(),
+            b"g_language = english\ngrpc.client.server.port = 2942 -- alt\ngrpc.client.server.enabled=true\nserver.game.telemetry.enabled=true\n"
         );
         assert_eq!(
-            add_grpc_server_lines(b"").unwrap(),
+            write(b"").unwrap(),
             b"grpc.client.server.enabled=true\r\ngrpc.client.server.port=2942\r\nserver.game.telemetry.enabled=true\r\n"
         );
+    }
+
+    #[test]
+    fn the_writer_puts_a_value_into_an_empty_value_before_the_line_end() {
+        assert_eq!(
+            write(b"grpc.client.server.port =\r\ngrpc.client.server.enabled = \r\nserver.game.telemetry.enabled=1\r\n").unwrap(),
+            b"grpc.client.server.port =2942\r\ngrpc.client.server.enabled = true\r\nserver.game.telemetry.enabled=1\r\n"
+        );
+        assert_eq!(
+            write(b"grpc.client.server.port =\ngrpc.client.server.enabled = \nserver.game.telemetry.enabled=1").unwrap(),
+            b"grpc.client.server.port =2942\ngrpc.client.server.enabled = true\nserver.game.telemetry.enabled=1"
+        );
+    }
+
+    #[test]
+    fn does_not_change_a_file_that_it_cannot_read_safely() {
+        let utf16 = |byte_order_mark: [u8; 2], to_bytes: fn(u16) -> [u8; 2]| -> Vec<u8> {
+            byte_order_mark
+                .into_iter()
+                .chain(
+                    "grpc.client.server.enabled=true\r\n"
+                        .encode_utf16()
+                        .flat_map(to_bytes),
+                )
+                .collect()
+        };
+        let little_endian = utf16([0xFF, 0xFE], u16::to_le_bytes);
+        let big_endian = utf16([0xFE, 0xFF], u16::to_be_bytes);
+        let without_byte_order_mark = little_endian[2..].to_vec();
+        for file in [
+            little_endian.as_slice(),
+            big_endian.as_slice(),
+            without_byte_order_mark.as_slice(),
+            // A key of the server in the style of the console, and a key
+            // without a value
+            b"g_language = english\r\ngrpc.client.server.port 2943 ; = mein Port\r\n",
+            b"Server.Game.Telemetry.Enabled\r\n",
+        ] {
+            assert!(
+                UserConfigurationFile::parse(file).is_none(),
+                "{}",
+                String::from_utf8_lossy(file)
+            );
+        }
+        // A different key in the style of the console
+        assert_eq!(read(b"r_DisplayInfo 3\r\n").port, PortLine::Missing);
+
+        let folder = TemporaryFolder::new("user-configuration");
+        let environment = folder.create_folder("StarCitizen/LIVE");
+        let path = environment.join("USER.cfg");
+        fs::write(&path, &little_endian).unwrap();
+        assert_eq!(
+            read_user_configuration(&environment),
+            UserConfigurationState::NotReadable
+        );
+        assert!(
+            UserConfigurationState::NotReadable
+                .missing_lines()
+                .is_empty()
+        );
+        assert_eq!(
+            enable_grpc_server(&environment, Local::now())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(fs::read(&path).unwrap(), little_endian);
+        // No backup copy
+        assert_eq!(fs::read_dir(&environment).unwrap().count(), 1);
     }
 
     #[test]
