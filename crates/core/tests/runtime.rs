@@ -1664,22 +1664,26 @@ fn backup_copies(environment_folder: &Path) -> Vec<String> {
 async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
+    // The connector takes LIVE, the only folder with `Game.log`. The test
+    // changes only the other folders, because a written file has the port
+    // of a game that can run on this computer.
+    computer.write_build_manifest("EPTU", "13300000");
     let mut runtime = computer.spawn_runtime(&relay);
     let snapshot = runtime
-        .wait_for(|snapshot| !snapshot.grpc.environments.is_empty())
+        .wait_for(|snapshot| environment_names(snapshot) == ["EPTU", "LIVE"])
         .await;
-    let live = environment(&snapshot, "LIVE");
-    assert_eq!(live.user_configuration, UserConfigurationState::Missing);
-    assert!(!live.is_connected);
+    let eptu = environment(&snapshot, "EPTU");
+    assert_eq!(eptu.user_configuration, UserConfigurationState::Missing);
+    assert!(!eptu.is_connected);
     assert_eq!(snapshot.grpc.user_configuration_write, None);
 
-    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &live.folder, true).await;
+    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &eptu.folder, true).await;
     assert_eq!(write, UserConfigurationWrite::Done);
     assert_eq!(
-        environment(&snapshot, "LIVE").user_configuration,
+        environment(&snapshot, "EPTU").user_configuration,
         UserConfigurationState::Read(COMPLETE_SERVER_LINES)
     );
-    assert!(backup_copies(&live.folder).is_empty());
+    assert!(backup_copies(&eptu.folder).is_empty());
 
     // A new environment folder with the port of the owner. The check finds
     // it when the owner opens the tab.
@@ -1688,7 +1692,7 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
     runtime.send(RuntimeCommand::CheckUserConfigurations);
     let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU"])
+        .wait_for(|snapshot| environment_names(snapshot) == ["EPTU", "LIVE", "PTU"])
         .await;
     let ptu_folder = environment(&snapshot, "PTU").folder.clone();
     assert_eq!(
