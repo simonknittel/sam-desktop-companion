@@ -96,20 +96,20 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
         .unwrap_or_else(|_| finder.default_game())
 }
 
-/// The cycle of the tries: the fast tries of `GrpcTimings`, then one try
-/// after each slow delay. A start and the end of a connection start a new
-/// cycle. Only a message that does not match the definitions ends the task.
+/// One try after the start delay of `GrpcTimings`, then the cycle of the
+/// tries: one try after each delay of the cycle, then one try after each
+/// later delay. The end of a connection starts the cycle again. Only a
+/// message that does not match the definitions ends the task.
 async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<GrpcConnectorState>) {
     let finder = Arc::new(finder);
     let mut out_of_range = OutOfRangeCounts::default();
     publish(&state, GrpcConnection::Connecting, None);
-    // The tries of the cycle after a delay
-    let mut scheduled_attempt_count = 0;
-    let mut delay = timings.attempt_delay(scheduled_attempt_count);
+    let mut delay = timings.start_delay;
+    // The tries of the cycle that started
+    let mut cycle_attempt_count = 0;
 
     loop {
         tokio::time::sleep(delay).await;
-        scheduled_attempt_count += 1;
 
         let game = find_game(&finder).await;
         let end = read_stream(&game, &timings, &state, &mut out_of_range).await;
@@ -124,16 +124,17 @@ async fn run(finder: GameFinder, timings: GrpcTimings, state: watch::Sender<Grpc
                 return;
             }
             StreamEnd::NotReached => {
-                if scheduled_attempt_count == timings.fast_attempt_delays.len() {
+                if cycle_attempt_count == timings.attempt_delays.len() {
                     tracing::info!("the gRPC connector does not reach the game");
                 }
             }
             StreamEnd::Ended => {
-                scheduled_attempt_count = 0;
+                cycle_attempt_count = 0;
                 tracing::info!("the stream of the gRPC interface of the game ended");
             }
         }
-        delay = timings.attempt_delay(scheduled_attempt_count);
+        delay = timings.attempt_delay(cycle_attempt_count);
+        cycle_attempt_count += 1;
         let next_attempt_at = TimeDelta::from_std(delay)
             .ok()
             .and_then(|delay| Utc::now().checked_add_signed(delay));

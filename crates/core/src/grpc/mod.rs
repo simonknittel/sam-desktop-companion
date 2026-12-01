@@ -48,11 +48,13 @@ pub struct GrpcTimings {
     /// ended. The recordings have gaps of a maximum of 292 milliseconds
     /// between two frames.
     pub idle_timeout: Duration,
-    /// The delays before the fast tries of a cycle. A cycle starts at the
-    /// start of the connector and at the end of a connection.
-    pub fast_attempt_delays: Vec<Duration>,
+    /// The delay before the first try after the start of the connector
+    pub start_delay: Duration,
+    /// The delays before the first tries of a cycle. A cycle starts after
+    /// the first try and at the end of a connection.
+    pub attempt_delays: Vec<Duration>,
     /// The delay before each later try of a cycle
-    pub slow_attempt_delay: Duration,
+    pub later_attempt_delay: Duration,
 }
 
 impl GrpcTimings {
@@ -60,24 +62,21 @@ impl GrpcTimings {
         Self {
             connect_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
-            fast_attempt_delays: vec![
-                Duration::from_secs(1),
-                Duration::from_secs(2),
-                Duration::from_secs(4),
-            ],
+            start_delay: Duration::from_secs(1),
             // The program does not detect the process of the game. Thus it
             // finds a started game at the next try.
-            slow_attempt_delay: Duration::from_secs(5 * 60),
+            attempt_delays: vec![Duration::from_secs(60), Duration::from_secs(2 * 60)],
+            later_attempt_delay: Duration::from_secs(3 * 60),
         }
     }
 
     /// The delay before the try with the index in its cycle (0 is the first
-    /// try): the fast delays, then the slow delay
+    /// try): `attempt_delays`, then `later_attempt_delay`
     pub(crate) fn attempt_delay(&self, index: usize) -> Duration {
-        self.fast_attempt_delays
+        self.attempt_delays
             .get(index)
             .copied()
-            .unwrap_or(self.slow_attempt_delay)
+            .unwrap_or(self.later_attempt_delay)
     }
 }
 
@@ -140,9 +139,10 @@ mod tests {
     use super::GrpcTimings;
 
     #[test]
-    fn a_cycle_has_three_fast_tries_and_then_one_try_every_5_minutes() {
+    fn a_cycle_tries_after_1_and_2_minutes_and_then_every_3_minutes() {
         let timings = GrpcTimings::new();
-        let delays: Vec<Duration> = (0..6).map(|index| timings.attempt_delay(index)).collect();
-        assert_eq!(delays, [1, 2, 4, 300, 300, 300].map(Duration::from_secs));
+        assert_eq!(timings.start_delay, Duration::from_secs(1));
+        let delays: Vec<Duration> = (0..5).map(|index| timings.attempt_delay(index)).collect();
+        assert_eq!(delays, [60, 120, 180, 180, 180].map(Duration::from_secs));
     }
 }

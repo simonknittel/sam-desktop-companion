@@ -690,8 +690,9 @@ impl TestComputer {
     ) -> TestRuntime {
         let grpc_timings = GrpcTimings {
             idle_timeout: Duration::from_millis(300),
-            fast_attempt_delays: [100, 100, 200].map(Duration::from_millis).to_vec(),
-            slow_attempt_delay: Duration::from_millis(200),
+            start_delay: Duration::from_millis(100),
+            attempt_delays: [100, 200].map(Duration::from_millis).to_vec(),
+            later_attempt_delay: Duration::from_millis(200),
             ..GrpcTimings::new()
         };
         self.spawn_runtime_with_grpc_timings(
@@ -1565,17 +1566,18 @@ fn time_to_next_attempt(snapshot: &RuntimeSnapshot) -> Option<TimeDelta> {
         .map(|next_attempt_at| next_attempt_at - Utc::now())
 }
 
-/// The end of a connection starts a new cycle with the fast tries, also
-/// when a slow try made the connection
+/// The end of a connection starts the cycle again, also when a later try
+/// made the connection
 #[tokio::test]
-async fn the_end_of_a_connection_starts_the_fast_tries_again() {
+async fn the_end_of_a_connection_starts_the_cycle_again() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let game_address = address_without_game();
     let grpc_timings = GrpcTimings {
         idle_timeout: Duration::from_millis(300),
-        fast_attempt_delays: [200, 200, 200].map(Duration::from_millis).to_vec(),
-        slow_attempt_delay: Duration::from_secs(2),
+        start_delay: Duration::from_millis(200),
+        attempt_delays: [200, 200].map(Duration::from_millis).to_vec(),
+        later_attempt_delay: Duration::from_secs(2),
         ..GrpcTimings::new()
     };
     let mut runtime = computer.spawn_runtime_with_grpc_timings(
@@ -1584,12 +1586,12 @@ async fn the_end_of_a_connection_starts_the_fast_tries_again() {
         Some(computer.installation_folder()),
         grpc_timings,
     );
-    // Between the fast delays and the slow delay
-    let fast_limit = TimeDelta::seconds(1);
-    let is_fast_attempt_next =
-        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < fast_limit);
+    // Between the delays of the cycle and the later delay
+    let cycle_limit = TimeDelta::seconds(1);
+    let is_cycle_attempt_next =
+        |snapshot: &RuntimeSnapshot| time_to_next_attempt(snapshot).map(|time| time < cycle_limit);
     runtime
-        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(false))
+        .wait_for(|snapshot| is_cycle_attempt_next(snapshot) == Some(false))
         .await;
 
     let game = FakeGame::start_on(
@@ -1604,7 +1606,7 @@ async fn the_end_of_a_connection_starts_the_fast_tries_again() {
 
     drop(game);
     runtime
-        .wait_for(|snapshot| is_fast_attempt_next(snapshot) == Some(true))
+        .wait_for(|snapshot| is_cycle_attempt_next(snapshot) == Some(true))
         .await;
     runtime.handle.quit().await;
 }
