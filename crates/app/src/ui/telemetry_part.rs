@@ -13,20 +13,12 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
-    px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
 };
 
-use super::components::{
-    ButtonKind, button, collapsible, note, secondary_text, status_indicator, truncated_text,
-};
+use super::components::{ButtonKind, button, collapsible, note, secondary_text, status_indicator};
 use super::{MainWindow, Part};
 use crate::texts::NoteTone;
-
-/// Wide enough for the names of the environment folders of the launcher,
-/// for example LIVE, PTU and HOTFIX. A longer name ends with an ellipsis,
-/// and its tooltip shows the full name.
-const ENVIRONMENT_NAME_WIDTH: Pixels = px(72.);
 
 /// The telemetry of one environment folder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,10 +136,7 @@ impl MainWindow {
                 .into_any_element(),
             ]
         } else {
-            grpc.environments
-                .iter()
-                .map(|environment| self.render_environment_row(environment, cx))
-                .collect()
+            vec![self.render_environment_rows(&grpc.environments, cx)]
         };
         collapsible(
             "grpc-settings",
@@ -163,7 +152,40 @@ impl MainWindow {
         .into_any_element()
     }
 
-    fn render_environment_row(
+    /// Two columns: the names, as wide as the longest name (for example
+    /// TECH-PREVIEW), and the states with their buttons. Each cell has the
+    /// height of a button, thus the cells of a row stay on one line.
+    fn render_environment_rows(
+        &self,
+        environments: &[GrpcEnvironment],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let names = environments.iter().map(|environment| {
+            div()
+                .flex()
+                .h_8()
+                .items_center()
+                .whitespace_nowrap()
+                .text_color(cx.theme().muted_foreground)
+                .child(environment.name.clone())
+        });
+        h_flex()
+            .items_start()
+            .gap_3()
+            .text_sm()
+            .child(v_flex().flex_none().gap_3().children(names))
+            .child(
+                v_flex().flex_1().min_w_0().gap_3().children(
+                    environments
+                        .iter()
+                        .map(|environment| self.render_environment_state(environment, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// The state of the telemetry of the environment folder, and its button
+    fn render_environment_state(
         &self,
         environment: &GrpcEnvironment,
         cx: &Context<Self>,
@@ -193,29 +215,11 @@ impl MainWindow {
         )));
 
         h_flex()
+            .h_8()
             .gap_2()
             .items_center()
             .justify_between()
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .items_center()
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .w(ENVIRONMENT_NAME_WIDTH)
-                            .text_color(theme.muted_foreground)
-                            .child(truncated_text(
-                                ElementId::from((id.clone(), "name")),
-                                environment.name.clone().into(),
-                            )),
-                    )
-                    .child(status_indicator(color, state.text())),
-            )
+            .child(status_indicator(color, state.text()))
             .child(button(id, None, label, kind, cx).on_click(cx.listener(
                 move |view, _, window, cx| {
                     view.open_telemetry_dialog(change.clone(), window, cx);
