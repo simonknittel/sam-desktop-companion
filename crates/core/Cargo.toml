@@ -53,8 +53,3 @@ windows-native-keyring-store = "=1.1.0"
 # zbus that the other crates of the program already use.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["rt-async-io-crypto-rust"] }
-
-[dev-dependencies]
-# The exact value of each number of the shared test data. Without the feature,
-# a number can be one step of the float away.
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }

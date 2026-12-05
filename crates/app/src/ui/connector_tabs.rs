@@ -78,7 +78,7 @@ impl MainWindow {
                     .text("Live-Daten werden nur hochgeladen, wenn du sie unter ")
                     .link("Daten hochladen")
                     .text(" einschaltest.")
-                    .on_click(show_part(Part::GrpcCapabilities)),
+                    .on_click(show_part(Part::GrpcUpload)),
             ),
         ]
     }
@@ -153,18 +153,18 @@ impl MainWindow {
             content.push(note(NoteTone::Error, text, cx).into_any_element());
         }
         content.push(self.render_grpc_settings_part(grpc, cx));
-        content.push(self.render_grpc_capabilities_part(grpc, cx));
+        content.push(self.render_grpc_upload_part(grpc, cx));
         v_flex().gap_3().children(content).into_any_element()
     }
 
-    fn render_grpc_capabilities_part(
+    fn render_grpc_upload_part(
         &self,
         grpc: &GrpcConnectorSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
         let summary = if grpc.is_upload_on { "An" } else { "Aus" };
-        let toggle = self.toggle_listener(Part::GrpcCapabilities, cx);
-        let is_open = self.is_open(Part::GrpcCapabilities);
+        let toggle = self.toggle_listener(Part::GrpcUpload, cx);
+        let is_open = self.is_open(Part::GrpcUpload);
         let content = if is_open {
             let entity = self.companion.clone();
             vec![
@@ -173,7 +173,7 @@ impl MainWindow {
                 )
                 .into_any_element(),
                 switch_row(
-                    "grpc-upload",
+                    "grpc-upload-switch",
                     "Live-Daten hochladen".into(),
                     grpc.is_upload_on,
                     false,
@@ -188,19 +188,16 @@ impl MainWindow {
             Vec::new()
         };
         collapsible(
-            "grpc-capabilities",
+            "grpc-upload",
             "Daten hochladen",
-            Some(summary_text(
-                "grpc-capabilities-summary",
-                summary.to_owned(),
-            )),
+            Some(summary_text("grpc-upload-summary", summary.to_owned())),
             is_open,
             toggle,
             || content,
             cx,
         )
-        .id("grpc-capabilities-part")
-        .anchor_scroll(self.part_anchor(Part::GrpcCapabilities))
+        .id("grpc-upload-part")
+        .anchor_scroll(self.part_anchor(Part::GrpcUpload))
         .into_any_element()
     }
 

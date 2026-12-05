@@ -171,8 +171,6 @@ protocol_enum! {
     /// The capabilities of the catalog
     pub enum CapabilityId {
         LogEntries = "log_entries",
-        /// The relay service derives the states from the frames of the gRPC
-        /// connector
         PlayerStatus = "player_status",
         WalletBalance = "wallet_balance",
     }

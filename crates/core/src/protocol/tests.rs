@@ -16,7 +16,6 @@ use super::{
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
-use crate::test_support::with_float_numbers;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
@@ -75,12 +74,7 @@ fn gives_the_validity_of_each_shared_protocol_message() {
             if let Some(content) = expected["content"].as_object_mut() {
                 content.remove("unknown_field");
             }
-            assert_eq!(
-                with_float_numbers(serialized),
-                with_float_numbers(expected),
-                "{}",
-                case.description
-            );
+            assert_eq!(serialized, expected, "{}", case.description);
         }
     }
 }

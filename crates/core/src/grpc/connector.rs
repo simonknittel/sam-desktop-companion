@@ -72,7 +72,8 @@ enum StreamEnd {
     NotReached,
     /// The stream ended after one or more valid frames
     Ended,
-    /// A message does not match the definitions
+    /// The framing of a message is not valid: a compressed message, or a
+    /// message above 1 MiB (see `framing.rs`)
     MessageNotValid,
 }
 
@@ -100,7 +101,7 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
 /// One try after the start delay of `GrpcTimings`, then the cycle of the
 /// tries: one try after each delay of the cycle, then one try after each
 /// later delay. The end of a connection starts the cycle again. Only a
-/// message that does not match the definitions ends the task.
+/// message whose framing is not valid ends the task.
 async fn run(finder: GameFinder, timings: GrpcTimings, output: GrpcConnectorOutput) {
     let finder = Arc::new(finder);
     let state = &output.state;

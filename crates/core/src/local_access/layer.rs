@@ -59,7 +59,8 @@ fn to_milliseconds(time: DateTime<Utc>) -> DateTime<Utc> {
 /// A frame of the gRPC connector goes up only while the switch of the
 /// connector is on, and no switch of the organization turned off the
 /// capabilities. The switch is for all capabilities of the connector: SAM
-/// decodes the frames (decision 19 of the plan of SAM).
+/// decodes the frames (decisions 47 and 48 of
+/// <https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#decisions>).
 ///
 /// One copy of the program runs for each settings folder, thus the layer
 /// keeps the rules in memory and writes each change to its file. After a
