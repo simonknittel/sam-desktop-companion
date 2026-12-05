@@ -214,14 +214,13 @@ mod tests {
         }
     }
 
-    /// `build_and_version` is the build and the version of the game
     fn game(
         port: u16,
         environment: Option<&str>,
-        build_and_version: (Option<&str>, Option<&str>),
+        build: Option<&str>,
+        version: Option<&str>,
         environment_folder: Option<PathBuf>,
     ) -> DetectedGame {
-        let (build, version) = build_and_version;
         DetectedGame {
             address: SocketAddr::new(DEFAULT_ADDRESS.ip(), port),
             game_environment: environment.map(str::to_owned),
@@ -260,7 +259,8 @@ mod tests {
             game(
                 2944,
                 Some("PTU"),
-                (Some("13248297"), Some(VERSION)),
+                Some("13248297"),
+                Some(VERSION),
                 Some(installation.join("PTU"))
             )
         );
@@ -278,7 +278,8 @@ mod tests {
             game(
                 2942,
                 Some("LIVE"),
-                (Some("13220821"), None),
+                Some("13220821"),
+                None,
                 Some(installation.join("LIVE"))
             )
         );
@@ -310,7 +311,8 @@ mod tests {
             game(
                 2945,
                 Some("TECH-PREVIEW"),
-                (Some("13300001"), Some(VERSION)),
+                Some("13300001"),
+                Some(VERSION),
                 Some(installation.join("TECH-PREVIEW"))
             )
         );
@@ -319,10 +321,10 @@ mod tests {
     #[test]
     fn without_an_environment_folder_the_game_has_the_default_port() {
         let folder = TemporaryFolder::new("game-detection");
-        assert_eq!(finder(None).find(), game(2942, None, (None, None), None));
+        assert_eq!(finder(None).find(), game(2942, None, None, None, None));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, (None, None), None)
+            game(2942, None, None, None, None)
         );
 
         // No environment folder has a `Game.log`
@@ -336,7 +338,7 @@ mod tests {
         );
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, (None, None), None)
+            game(2942, None, None, None, None)
         );
     }
 
@@ -354,13 +356,13 @@ mod tests {
         let environment_folder = Some(folder.path("StarCitizen/Live Copy"));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, (None, None), environment_folder.clone())
+            game(2943, None, None, None, environment_folder.clone())
         );
 
         write_environment(&folder, "Live Copy", 0, None, "not JSON");
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, (None, None), environment_folder)
+            game(2943, None, None, None, environment_folder)
         );
     }
 }

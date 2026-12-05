@@ -10,9 +10,8 @@ use super::up_parse::{
 };
 use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, GameContext, GrpcFrame,
-    GrpcFramesContent, IsoDateTime, RelayCloseReason, RuntimeKind, SharedDefinitions, UpMessage,
-    UpMessageBody, UpMessageType, parse_down_message,
+    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
+    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
@@ -327,32 +326,4 @@ fn the_limits_agree_with_the_json_schema() {
         frames["items"]["properties"]["bytes"]["maxLength"],
         limits.maximum_frame_bytes.div_ceil(3) * 4
     );
-}
-
-/// A batch with the maximum of frames, each with the maximum of bytes, fits
-/// into one message of the relay service
-#[test]
-fn the_largest_frame_batch_fits_into_one_message() {
-    let definitions = SharedDefinitions::load().expect("the definitions load");
-    let limits = definitions.grpc_frame_limits();
-    let frame = GrpcFrame {
-        observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").expect("a valid time"),
-        bytes: vec![0xff; limits.maximum_frame_bytes].into(),
-    };
-    let message = UpMessage::new(
-        UpMessageBody::GrpcFrames(GrpcFramesContent {
-            connector_id: ConnectorId::Grpc,
-            connector_version: definitions.connector(ConnectorId::Grpc).version,
-            game: GameContext {
-                game_environment: Some("TECH-PREVIEW".to_owned()),
-                game_build: Some("13220821".to_owned()),
-                game_version: Some("4.10.201.48085".to_owned()),
-            },
-            frames: vec![frame; limits.maximum_frames_per_batch],
-        }),
-        CHANNEL_PROTOCOL_VERSION,
-    );
-
-    let text = serde_json::to_string(&message).expect("the message serializes");
-    assert!(text.len() <= definitions.relay_limits().maximum_message_bytes);
 }

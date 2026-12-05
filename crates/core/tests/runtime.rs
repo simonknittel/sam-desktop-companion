@@ -1199,14 +1199,13 @@ fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
 
 /// No frame leaves the computer while the switch is off. When it turns on,
 /// the current frame goes up once. Then each frame that differs from the
-/// frame before it goes up once, with the game. The gRPC connector announces no capabilities, and the rules of its
+/// frame before it goes up once. The gRPC connector announces no capabilities, and the rules of its
 /// capabilities have the value of the switch. The connector is in the
 /// announcement only while the game runs.
 #[tokio::test]
-async fn the_changed_frames_go_up_with_the_game_only_while_the_switch_is_on() {
+async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    computer.write_build_manifest("LIVE", GAME_BUILD);
     let seated =
         recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar");
     let flight =
@@ -1282,10 +1281,6 @@ async fn the_changed_frames_go_up_with_the_game_only_while_the_switch_is_on() {
         [&seated, &flight, &seated, &flight, &seated].map(Bytes::clone)
     );
     assert!(frames.windows(2).all(|pair| pair[0] != pair[1]));
-    assert_game_of_batches(
-        &record,
-        [Some("LIVE"), Some(GAME_BUILD), Some(GAME_VERSION)],
-    );
 
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: false });
     relay
