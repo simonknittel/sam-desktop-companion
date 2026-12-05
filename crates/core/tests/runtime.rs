@@ -1325,12 +1325,18 @@ async fn a_frame_above_the_limit_does_not_go_up() {
     let runtime = computer.spawn_runtime_with_game(&relay, game.address);
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
 
+    // The upload can start at each frame of the game. Without the check of
+    // the size, each three frames that follow each other contain the frame
+    // above the limit.
     relay
         .wait_for(|record| record.uploaded_frames().len() >= 3)
         .await;
-    assert_eq!(
-        relay.record().uploaded_frames()[..3],
-        [&largest_frame, &small_frame, &largest_frame].map(Bytes::clone)
+    let frames = relay.record().uploaded_frames();
+    assert!(frames.contains(&largest_frame) && frames.contains(&small_frame));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.len() <= maximum_frame_bytes)
     );
     runtime.handle.quit().await;
 }
