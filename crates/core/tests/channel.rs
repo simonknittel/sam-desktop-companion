@@ -524,6 +524,60 @@ async fn sends_the_grpc_frames_again_after_a_temporary_refusal_but_not_after_a_l
     second_connection.assert_no_message(SETTLE_TIME).await;
 }
 
+/// After a batch of frames that the relay service refused as not valid,
+/// for example of a connector version that a later SAM refuses, no frame
+/// goes up until the next connection. The relay service counts each refusal
+/// as an error and closes the connection after some errors.
+#[tokio::test]
+async fn stops_the_grpc_frames_until_the_next_connection_after_a_batch_that_is_not_valid() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let upload_interval = Duration::from_millis(
+        channel
+            .definitions
+            .grpc_frame_limits()
+            .minimum_upload_interval_milliseconds,
+    );
+
+    let mut connection = channel.connect(&mut relay).await;
+    channel
+        .client
+        .observe_grpc_frame(create_grpc_frame(1))
+        .await
+        .expect("the channel runs");
+    let upload = connection.receive().await;
+    assert_eq!(upload.message_type, "grpc_frames");
+    connection
+        .send(common::refused(
+            &upload,
+            AcknowledgementErrorCode::MessageNotValid,
+        ))
+        .await;
+    // Then the rate permits the next batch at once
+    tokio::time::sleep(upload_interval).await;
+    channel
+        .client
+        .observe_grpc_frame(create_grpc_frame(2))
+        .await
+        .expect("the channel runs");
+    connection.assert_no_message(SETTLE_TIME).await;
+
+    // A lost connection without a reason
+    drop(connection);
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    channel
+        .wait_for_state(|state| state.status == ChannelStatus::Connected)
+        .await;
+    channel
+        .client
+        .observe_grpc_frame(create_grpc_frame(3))
+        .await
+        .expect("the channel runs");
+    let upload = second_connection.receive().await;
+    assert_eq!(upload.message_type, "grpc_frames");
+}
+
 #[tokio::test]
 async fn renews_the_token_over_the_open_connection() {
     let mut relay = FakeRelay::start(load_definitions()).await;

@@ -79,6 +79,9 @@ struct Connection {
     pending_announcement: Option<(MessageId, AnnounceContent)>,
     /// The client sends batches only for the parts of this announcement
     acknowledged_announcement: Option<AnnounceContent>,
+    /// The relay service refused a frame batch as not valid (see
+    /// `handle_refused_grpc_frames()`)
+    is_grpc_upload_stopped: bool,
     /// Quick changes of the connectors or of the local access layer do not
     /// send more `announce` messages than the relay service accepts
     announce_rate_limiter: RateLimiter,
@@ -107,6 +110,7 @@ impl Connection {
             renewal: None,
             pending_announcement: None,
             acknowledged_announcement: None,
+            is_grpc_upload_stopped: false,
             handshake_deadline: None,
             heartbeat_at: None,
             token_renewal_at: None,
@@ -544,6 +548,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.definitions.connector(ConnectorId::Grpc).version,
         ) && !self.state.is_program_turned_off()
             && self.permitted_uploads.permits_grpc_upload()
+            && !self
+                .connection
+                .as_ref()
+                .is_some_and(|connection| connection.is_grpc_upload_stopped)
     }
 
     /// Without a connection, no frame waits: the frames of a stopped runtime
@@ -606,37 +614,54 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
-    /// batches of the feed entries
+    /// batches of the feed entries. After a batch that is not valid, no frame
+    /// goes up until the next connection: a later SAM can refuse each batch,
+    /// for example of an older connector version, and the errors would close
+    /// the connection after `maximum_errors_per_minute` of the relay limits,
+    /// also for the log entries.
     fn handle_refused_grpc_frames(
         &mut self,
         frames: Vec<ObservedGrpcFrame>,
         error_code: AcknowledgementErrorCode,
     ) {
-        tracing::warn!(
-            %error_code,
-            frame_count = frames.len(),
-            "the relay service refused gRPC frames"
-        );
+        let frame_count = frames.len();
         let now = Instant::now();
-        match error_code {
+        let pause = match error_code {
             AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {}
+            | AcknowledgementErrorCode::EntriesNotValid => {
+                tracing::warn!(
+                    %error_code,
+                    frame_count,
+                    "the relay service refused gRPC frames: no frame goes up until the next connection"
+                );
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.is_grpc_upload_stopped = true;
+                }
+                self.grpc_frames.clear();
+                return;
+            }
             // The frames wait for the `ack` of a new `announce`
             AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                self.grpc_frames.return_to_front(frames);
                 if let Some(connection) = self.connection.as_mut() {
                     connection.acknowledged_announcement = None;
                 }
                 self.send_announcement();
+                None
             }
-            AcknowledgementErrorCode::RateLimitExceeded => {
-                self.grpc_frames.return_to_front(frames);
-                self.grpc_rate_limiter.pause(now, self.grpc_upload_interval);
-            }
+            AcknowledgementErrorCode::RateLimitExceeded => Some(self.grpc_upload_interval),
             AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                self.grpc_frames.return_to_front(frames);
-                self.grpc_rate_limiter.pause(now, self.timings.retry_delay);
+                Some(self.timings.retry_delay)
             }
+        };
+
+        tracing::warn!(
+            %error_code,
+            frame_count,
+            "the relay service refused gRPC frames with a temporary error"
+        );
+        self.grpc_frames.return_to_front(frames);
+        if let Some(pause) = pause {
+            self.grpc_rate_limiter.pause(now, pause);
         }
         self.send_grpc_frames();
     }
