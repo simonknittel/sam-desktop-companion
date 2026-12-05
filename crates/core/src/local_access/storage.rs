@@ -12,12 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
 
-/// A file of a different version gives the defaults, except version 1 (see
-/// `validate()`)
-const STORAGE_VERSION: u32 = 2;
-
-/// The version with a rule for each state capability
-const STORAGE_VERSION_WITH_STATE_RULES: u32 = 1;
+/// A file of a different version gives the defaults
+const STORAGE_VERSION: u32 = 1;
 
 /// Far above the number of log entry types (50 in 2026-11)
 const MAXIMUM_STORED_TYPE_RULES: usize = 1_000;
@@ -62,7 +58,8 @@ pub struct InvalidCitizenIdError;
 struct StoredFile {
     version: u32,
     log_entry_types: Vec<StoredTypeRule>,
-    /// Since version 2
+    /// Optional, thus an older program and this program can read the file
+    /// of the other program. Without the field, the switch is off.
     #[serde(default)]
     grpc_upload_turned_on_at: Option<String>,
 }
@@ -158,15 +155,10 @@ impl LocalAccessFile {
     }
 }
 
-/// A file of version 1 keeps the rules of the log entry types. The switch of
-/// the gRPC connector replaces the rules of the state capabilities, and is
-/// off: the owner turns it on again after the update.
 fn validate(stored: StoredFile) -> Result<(TurnedOnAtByType, GrpcUploadTurnedOnAt), LoadProblem> {
-    let grpc_upload_turned_on_at = match stored.version {
-        STORAGE_VERSION => stored.grpc_upload_turned_on_at,
-        STORAGE_VERSION_WITH_STATE_RULES => None,
-        _ => return Err(LoadProblem::InvalidValue("version")),
-    };
+    if stored.version != STORAGE_VERSION {
+        return Err(LoadProblem::InvalidValue("version"));
+    }
     if stored.log_entry_types.len() > MAXIMUM_STORED_TYPE_RULES {
         return Err(LoadProblem::InvalidValue("log_entry_types"));
     }
@@ -184,7 +176,8 @@ fn validate(stored: StoredFile) -> Result<(TurnedOnAtByType, GrpcUploadTurnedOnA
             ))
         })
         .collect::<Result<_, _>>()?;
-    let grpc_upload_turned_on_at = grpc_upload_turned_on_at
+    let grpc_upload_turned_on_at = stored
+        .grpc_upload_turned_on_at
         .map(|turned_on_at| to_time(&turned_on_at, "grpc_upload_turned_on_at"))
         .transpose()?;
     Ok((turned_on_at_by_type, grpc_upload_turned_on_at))

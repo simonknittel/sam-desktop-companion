@@ -142,7 +142,7 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
 #[test]
 fn the_grpc_switch_is_off_after_the_update_and_keeps_its_value_after_a_restart() {
     let computer = Computer::new();
-    // The file of the version with a rule for each state capability
+    // The file of an older program, with a rule for each state capability
     fs::write(
         computer.file_path(),
         "{\"version\": 1, \"log_entry_types\": [{\"type\": \"ownDeath\", \"turned_on_at\": \"2026-11-23T17:00:00.000Z\"}], \"state_capabilities\": [\"player_vitals\", \"wallet_balance\"]}",
@@ -154,6 +154,10 @@ fn the_grpc_switch_is_off_after_the_update_and_keeps_its_value_after_a_restart()
 
     layer.set_grpc_upload(true, computer.now).unwrap();
     drop(layer);
+    // An older program can still read the file
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(computer.file_path()).unwrap()).unwrap();
+    assert_eq!(stored["version"], 1);
 
     let mut layer = computer.start_program();
     assert!(layer.permits_grpc_upload());
