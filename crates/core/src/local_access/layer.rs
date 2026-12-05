@@ -1,7 +1,7 @@
 //! The local access layer (see "Local access layer" of the concept and
 //! `localAccessLayer.ts` of SAM): the rules of `log_entries` for each log
 //! entry type, the rule for the automatic upload (decision 27), and the
-//! rules of the state capabilities.
+//! switch of the gRPC connector.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -10,10 +10,9 @@ use std::path::Path;
 use chrono::{DateTime, SubsecRound, Utc};
 
 use super::storage::{
-    InvalidCitizenIdError, LoadProblem, LocalAccessFile, StateCapabilities, TurnedOnAtByType,
+    GrpcUploadTurnedOnAt, InvalidCitizenIdError, LoadProblem, LocalAccessFile, TurnedOnAtByType,
 };
 use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
-use crate::protocol::StateCapabilityId;
 
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,14 +56,16 @@ fn to_milliseconds(time: DateTime<Utc>) -> DateTime<Utc> {
 /// automatically, also not after a restart. A different installation folder
 /// restarts the reading.
 ///
-/// A value of a state capability goes up only while the capability is on,
-/// and no switch turned off the capability.
+/// A frame of the gRPC connector goes up only while the switch of the
+/// connector is on, and no switch of the organization turned off the
+/// capabilities. The switch is for all capabilities of the connector: SAM
+/// decodes the frames (decision 19 of the plan of SAM).
 ///
 /// One copy of the program runs for each settings folder, thus the layer
 /// keeps the rules in memory and writes each change to its file. After a
-/// failed write, the rules go back to their default (all types and all
-/// state capabilities off), like in the browser storage. Thus a failed write
-/// never keeps a value that permits an upload.
+/// failed write, the rules go back to their default (all types and the
+/// switch off), like in the browser storage. Thus a failed write never keeps
+/// a value that permits an upload.
 #[derive(Debug)]
 pub struct LocalAccessLayer {
     file: LocalAccessFile,
@@ -72,7 +73,7 @@ pub struct LocalAccessLayer {
     /// One rule for all versions of a type, under its oldest version
     rule_types: HashSet<String>,
     turned_on_at_by_type: TurnedOnAtByType,
-    state_capabilities: StateCapabilities,
+    grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
     /// None while the program does not read live
     reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
@@ -95,11 +96,11 @@ impl LocalAccessLayer {
             .collect();
         let rule_types = oldest_type_by_type.values().cloned().collect();
 
-        let ((turned_on_at_by_type, state_capabilities), problem) = match file.load() {
-            Ok(Some((stored_rules, state_capabilities))) => (
+        let ((turned_on_at_by_type, grpc_upload_turned_on_at), problem) = match file.load() {
+            Ok(Some((stored_rules, grpc_upload_turned_on_at))) => (
                 (
                     to_rules(stored_rules, &oldest_type_by_type),
-                    state_capabilities,
+                    grpc_upload_turned_on_at,
                 ),
                 None,
             ),
@@ -112,7 +113,7 @@ impl LocalAccessLayer {
             oldest_type_by_type,
             rule_types,
             turned_on_at_by_type,
-            state_capabilities,
+            grpc_upload_turned_on_at,
             reads_live_since: None,
             relay_state: RelayUploadState::Unknown,
         };
@@ -153,39 +154,27 @@ impl LocalAccessLayer {
             }
         }
 
-        self.set_rules(turned_on_at_by_type, self.state_capabilities.clone())
+        self.set_rules(turned_on_at_by_type, self.grpc_upload_turned_on_at)
     }
 
-    pub fn is_state_capability_on(&self, capability_id: StateCapabilityId) -> bool {
-        self.state_capabilities.contains(&capability_id)
+    pub fn is_grpc_upload_on(&self) -> bool {
+        self.grpc_upload_turned_on_at.is_some()
     }
 
-    pub fn set_state_capability(
-        &mut self,
-        capability_id: StateCapabilityId,
-        is_on: bool,
-    ) -> io::Result<()> {
-        let mut state_capabilities = self.state_capabilities.clone();
-        if is_on {
-            state_capabilities.insert(capability_id);
+    /// The switch of the gRPC connector keeps the time when it turned on
+    pub fn set_grpc_upload(&mut self, is_on: bool, now: DateTime<Utc>) -> io::Result<()> {
+        let grpc_upload_turned_on_at = if is_on {
+            self.grpc_upload_turned_on_at.or(Some(to_milliseconds(now)))
         } else {
-            state_capabilities.remove(&capability_id);
-        }
-        self.set_rules(self.turned_on_at_by_type.clone(), state_capabilities)
+            None
+        };
+        self.set_rules(self.turned_on_at_by_type.clone(), grpc_upload_turned_on_at)
     }
 
-    /// A state capability has no filter
-    pub fn state_rule_summary(&self, capability_id: StateCapabilityId) -> CapabilityRuleSummary {
-        CapabilityRuleSummary {
-            is_on: self.is_state_capability_on(capability_id),
-            is_filtered: false,
-        }
-    }
-
-    /// The values of the capability can go up now. Ask right before each
+    /// The frames of the gRPC connector can go up now. Ask right before each
     /// send.
-    pub fn permits_state_upload(&self, capability_id: StateCapabilityId) -> bool {
-        self.relay_state != RelayUploadState::Stopped && self.is_state_capability_on(capability_id)
+    pub fn permits_grpc_upload(&self) -> bool {
+        self.relay_state != RelayUploadState::Stopped && self.is_grpc_upload_on()
     }
 
     /// The time since which the program reads live. None while it does not
@@ -276,27 +265,27 @@ impl LocalAccessLayer {
     fn set_rules(
         &mut self,
         turned_on_at_by_type: TurnedOnAtByType,
-        state_capabilities: StateCapabilities,
+        grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
     ) -> io::Result<()> {
         if turned_on_at_by_type == self.turned_on_at_by_type
-            && state_capabilities == self.state_capabilities
+            && grpc_upload_turned_on_at == self.grpc_upload_turned_on_at
         {
             return Ok(());
         }
         self.turned_on_at_by_type = turned_on_at_by_type;
-        self.state_capabilities = state_capabilities;
+        self.grpc_upload_turned_on_at = grpc_upload_turned_on_at;
 
         // After a failed write, all is off and the file goes away. When the
         // removal also fails, the old file stays: the error of the write
         // tells the caller.
         let Err(error) = self
             .file
-            .save(&self.turned_on_at_by_type, &self.state_capabilities)
+            .save(&self.turned_on_at_by_type, self.grpc_upload_turned_on_at)
         else {
             return Ok(());
         };
         self.turned_on_at_by_type.clear();
-        self.state_capabilities.clear();
+        self.grpc_upload_turned_on_at = None;
         let _ = self.file.remove();
         Err(error)
     }

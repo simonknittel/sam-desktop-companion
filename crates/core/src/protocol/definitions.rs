@@ -1,6 +1,6 @@
 //! The shared definitions of SAM in `shared/definitions/`: the close codes,
-//! the rules to connect again, the catalog and the limits of the relay
-//! service.
+//! the rules to connect again, the catalog, the limits of the frame batches
+//! of the gRPC connector and the limits of the relay service.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
@@ -9,7 +9,7 @@
 
 use serde::Deserialize;
 
-use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason, StateCapabilityId};
+use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason};
 
 const PROTOCOL_FILE: &str = "protocol.json";
 const CATALOG_FILE: &str = "catalog.json";
@@ -57,27 +57,38 @@ struct CatalogFile {
 struct CapabilityEntry {
     id: String,
     version: u32,
-    minimum_upload_interval_milliseconds: u64,
     #[serde(flatten)]
     kind: CapabilityKindEntry,
 }
 
-/// The fields of each kind. A kind that this program does not know (for
-/// example "action") gives no values.
+/// The fields of each kind that this program reads. A kind that this
+/// program does not know (for example "action") gives no values.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CapabilityKindEntry {
     Feed(FeedLimits),
-    State(StateLimits),
+    State(StateEntry),
     #[serde(other)]
     Other,
 }
 
+/// The relay service derives the values of the states from the frames of
+/// the gRPC connector. The program reads only the stale time.
+#[derive(Deserialize)]
+struct StateEntry {
+    stale_after_milliseconds: u64,
+}
+
+/// The limits of the frame batches are only in the entry of the gRPC
+/// connector
 #[derive(Deserialize)]
 struct ConnectorEntry {
     id: String,
     version: u32,
     capability_ids: Vec<String>,
+    minimum_upload_interval_milliseconds: Option<u64>,
+    maximum_frames_per_batch: Option<usize>,
+    maximum_frame_bytes: Option<usize>,
 }
 
 /// The values of `catalog.json` for one capability that each kind has
@@ -86,29 +97,30 @@ pub struct CapabilityDefinition {
     pub id: CapabilityId,
     /// The current version. A released version does not change.
     pub version: u32,
-    /// A runtime sends a maximum of one batch (a feed) or one value (a
-    /// state) of the capability in this interval, with a burst of
-    /// `RelayLimits::upload_burst_batches`
-    pub minimum_upload_interval_milliseconds: u64,
 }
 
 /// The limits of the kind "feed". `log_entries` is the only feed capability.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct FeedLimits {
+    /// A runtime sends a maximum of one batch in this interval, with a burst
+    /// of `RelayLimits::upload_burst_batches`
+    pub minimum_upload_interval_milliseconds: u64,
     pub maximum_entries_per_batch: usize,
     /// In UTF-16 code units
     pub maximum_raw_line_length: usize,
 }
 
-/// The limits of the kind "state"
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct StateLimits {
-    /// A runtime sends the value of the state again after this interval, also
-    /// without a change. Thus a consumer can tell a value without a change
-    /// from a stale value.
-    pub maximum_upload_interval_milliseconds: u64,
-    /// A consumer shows a value as stale after this age. The relay service
-    /// moves an older time of an observation to this limit.
+/// The limits of the frame batches of the gRPC connector (`grpc_frames`)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrpcFrameLimits {
+    /// The relay service accepts a maximum of one batch in this interval,
+    /// with a burst of `RelayLimits::upload_burst_batches`
+    pub minimum_upload_interval_milliseconds: u64,
+    pub maximum_frames_per_batch: usize,
+    /// The bytes of one frame before Base64
+    pub maximum_frame_bytes: usize,
+    /// The shortest stale time of the states of the connector. The relay
+    /// service moves the time of an older frame to this limit.
     pub stale_after_milliseconds: u64,
 }
 
@@ -150,7 +162,7 @@ pub struct SharedDefinitions {
     reconnect_after_close_without_reason: bool,
     capabilities: [CapabilityDefinition; CapabilityId::COUNT],
     log_entries_limits: FeedLimits,
-    state_limits: [StateLimits; StateCapabilityId::COUNT],
+    grpc_frame_limits: GrpcFrameLimits,
     connectors: [ConnectorDefinition; ConnectorId::COUNT],
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
@@ -195,6 +207,43 @@ fn collect_by_variant<Key: ProtocolEnum, Value: Clone, const COUNT: usize>(
     })
 }
 
+/// The limits of the entry of the gRPC connector, and the shortest stale
+/// time of its states
+fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, DefinitionsError> {
+    let missing = |name| DefinitionsError::Missing {
+        name,
+        value: ConnectorId::Grpc.as_str(),
+    };
+    let connector = catalog
+        .connectors
+        .iter()
+        .find(|entry| entry.id == ConnectorId::Grpc.as_str())
+        .ok_or(missing("connector"))?;
+    let stale_after_milliseconds = catalog
+        .capabilities
+        .iter()
+        .filter(|entry| connector.capability_ids.contains(&entry.id))
+        .filter_map(|entry| match &entry.kind {
+            CapabilityKindEntry::State(state) => Some(state.stale_after_milliseconds),
+            CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
+        })
+        .min()
+        .ok_or(missing("state capability"))?;
+
+    Ok(GrpcFrameLimits {
+        minimum_upload_interval_milliseconds: connector
+            .minimum_upload_interval_milliseconds
+            .ok_or(missing("minimum upload interval"))?,
+        maximum_frames_per_batch: connector
+            .maximum_frames_per_batch
+            .ok_or(missing("maximum of frames in a batch"))?,
+        maximum_frame_bytes: connector
+            .maximum_frame_bytes
+            .ok_or(missing("maximum of bytes in a frame"))?,
+        stale_after_milliseconds,
+    })
+}
+
 impl SharedDefinitions {
     /// Reads the copy of the shared definitions that is compiled into the
     /// program
@@ -225,8 +274,6 @@ impl SharedDefinitions {
                     CapabilityDefinition {
                         id,
                         version: entry.version,
-                        minimum_upload_interval_milliseconds: entry
-                            .minimum_upload_interval_milliseconds,
                     },
                 ))
             }),
@@ -247,21 +294,11 @@ impl SharedDefinitions {
                 name: "feed capability",
                 value: CapabilityId::LogEntries.as_str(),
             })?;
-        let state_limits = collect_by_variant::<StateCapabilityId, _, { StateCapabilityId::COUNT }>(
-            catalog
-                .capabilities
-                .iter()
-                .filter_map(|entry| match &entry.kind {
-                    CapabilityKindEntry::State(limits) => Some((entry.id.clone(), limits.clone())),
-                    CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
-                }),
-            "state capability",
-        )?;
         let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::COUNT }>(
-            catalog.connectors.into_iter().filter_map(|entry| {
+            catalog.connectors.iter().filter_map(|entry| {
                 let id = ConnectorId::from_protocol_value(&entry.id)?;
                 Some((
-                    entry.id,
+                    entry.id.clone(),
                     ConnectorDefinition {
                         id,
                         version: entry.version,
@@ -275,6 +312,7 @@ impl SharedDefinitions {
             }),
             "connector",
         )?;
+        let grpc_frame_limits = read_grpc_frame_limits(&catalog)?;
 
         Ok(Self {
             close_codes,
@@ -282,7 +320,7 @@ impl SharedDefinitions {
             reconnect_after_close_without_reason: protocol.reconnect_after_close_without_reason,
             capabilities,
             log_entries_limits,
-            state_limits,
+            grpc_frame_limits,
             connectors,
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
@@ -322,8 +360,8 @@ impl SharedDefinitions {
         &self.log_entries_limits
     }
 
-    pub fn state_limits(&self, id: StateCapabilityId) -> &StateLimits {
-        &self.state_limits[id.index()]
+    pub fn grpc_frame_limits(&self) -> &GrpcFrameLimits {
+        &self.grpc_frame_limits
     }
 
     pub fn connector(&self, id: ConnectorId) -> &ConnectorDefinition {

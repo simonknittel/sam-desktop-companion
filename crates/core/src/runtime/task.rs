@@ -20,21 +20,21 @@ use tokio::time::Instant;
 use super::commands::{OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId};
 use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, read_installation_folder};
-use super::labels::{load_log_entry_type_categories, load_state_capability_rules};
+use super::labels::load_log_entry_type_categories;
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
     GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
     OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-    StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
+    UserConfigurationWrite, UserConfigurationWriteResult,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
-    ConnectionTokenSource, FeedEntryKeysQuery, PermittedUploads,
+    ConnectionTokenSource, FeedEntryKeysQuery, ObservedGrpcFrame, PermittedUploads,
 };
 use crate::grpc::{
     DetectedGame, EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector,
-    GrpcConnectorState, GrpcObservation, UserConfigurationChange, check_environment_folders,
+    GrpcConnectorOutput, GrpcConnectorState, UserConfigurationChange, check_environment_folders,
     set_grpc_server,
 };
 use crate::local_access::{LocalAccessLayer, RelayUploadState};
@@ -42,12 +42,16 @@ use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_l
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
     ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, ObservedStateValue, SharedDefinitions, StateCapabilityId, StateValuesContent,
+    LogEntry, SharedDefinitions,
 };
 
 /// The runtime gives the channel this number of batches at one time (see
 /// `Outbox`)
 const BATCHES_IN_CHANNEL: usize = 2;
+
+/// The frames of the gRPC connector that wait for the runtime. The game
+/// sends approximately 16 to 19 frames each second.
+const GRPC_FRAME_CAPACITY: usize = 64;
 
 /// The keys of the relay service. None when the check failed.
 type RelayKeys = Option<HashSet<String>>;
@@ -218,8 +222,8 @@ impl PermittedUploads for LayerPermittedUploads {
         entries
     }
 
-    fn permits_state(&self, capability_id: StateCapabilityId) -> bool {
-        lock(&self.0).permits_state_upload(capability_id)
+    fn permits_grpc_upload(&self) -> bool {
+        lock(&self.0).permits_grpc_upload()
     }
 }
 
@@ -269,7 +273,9 @@ fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
 
 /// The connectors that can read their interface now, and the rules of all
 /// capabilities. The gRPC connector can read its interface while it is
-/// connected to the game.
+/// connected to the game. It announces no capabilities: the relay service
+/// takes them from the catalog, because SAM decodes the frames. Each of its
+/// capabilities has the rule of the switch of the connector.
 fn create_announcement(
     definitions: &SharedDefinitions,
     source: &FeedEntriesSource,
@@ -294,14 +300,7 @@ fn create_announcement(
         connectors.push(AnnouncedConnector {
             id: connector.id,
             version: connector.version,
-            capabilities: connector
-                .capability_ids
-                .iter()
-                .map(|&capability_id| AnnouncedCapability {
-                    id: capability_id,
-                    version: definitions.capability(capability_id).version,
-                })
-                .collect(),
+            capabilities: Vec::new(),
         });
     }
 
@@ -310,14 +309,17 @@ fn create_announcement(
         is_on: summary.is_on,
         is_filtered: summary.is_filtered,
     }];
-    capability_rules.extend(StateCapabilityId::ALL.iter().map(|&capability_id| {
-        let summary = layer.state_rule_summary(capability_id);
-        CapabilityRule {
-            capability_id: capability_id.capability_id(),
-            is_on: summary.is_on,
-            is_filtered: summary.is_filtered,
-        }
-    }));
+    capability_rules.extend(
+        definitions
+            .connector(ConnectorId::Grpc)
+            .capability_ids
+            .iter()
+            .map(|&capability_id| CapabilityRule {
+                capability_id,
+                is_on: layer.is_grpc_upload_on(),
+                is_filtered: false,
+            }),
+    );
 
     AnnounceContent {
         connectors,
@@ -359,6 +361,16 @@ async fn wait_for_grpc_state(state: &mut Option<watch::Receiver<GrpcConnectorSta
     }
 }
 
+/// None when the connector task ended
+async fn wait_for_grpc_frame(
+    frames: &mut Option<mpsc::Receiver<ObservedGrpcFrame>>,
+) -> Option<ObservedGrpcFrame> {
+    match frames {
+        Some(frames) => frames.recv().await,
+        None => pending().await,
+    }
+}
+
 async fn sleep_until(deadline: Option<Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -376,6 +388,8 @@ enum Event {
     ReadTimer,
     /// False when the connector task ended
     GrpcState(bool),
+    /// None when the connector task ended
+    GrpcFrame(Option<ObservedGrpcFrame>),
 }
 
 /// Starts the channel task and the runtime task on the current tokio runtime
@@ -394,7 +408,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let definitions = Arc::new(SharedDefinitions::load()?);
     let rules = Arc::new(LogFileRules::load(&definitions)?);
     let type_categories = load_log_entry_type_categories().map_err(RuntimeSpawnError::Labels)?;
-    let grpc_capabilities = load_state_capability_rules().map_err(RuntimeSpawnError::Labels)?;
     let (layer, load_problem) = LocalAccessLayer::load(
         &configuration.settings_folder,
         &configuration.citizen_id,
@@ -474,9 +487,9 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         older: OlderEntriesStage::Idle,
         last_older_request_number: 0,
         default_grpc_address: configuration.default_grpc_address,
-        grpc_capabilities,
         grpc_connector: None,
         grpc_state: None,
+        grpc_frames: None,
         grpc_connection: GrpcConnection::Stopped,
         grpc_game: None,
         user_configurations: Vec::new(),
@@ -534,11 +547,10 @@ struct RuntimeTask {
     last_older_request_number: u64,
 
     default_grpc_address: SocketAddr,
-    /// All off: the snapshot sets the rules
-    grpc_capabilities: Vec<StateCapabilityRule>,
     /// Runs while the runtime runs
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
+    grpc_frames: Option<mpsc::Receiver<ObservedGrpcFrame>>,
     /// The last connection that the runtime handled, with its game
     grpc_connection: GrpcConnection,
     grpc_game: Option<DetectedGame>,
@@ -566,6 +578,7 @@ impl RuntimeTask {
                 keys = wait_for_keys(self.older.relay_check()) => Event::OlderEntriesKeys(keys),
                 () = sleep_until(self.read_at) => Event::ReadTimer,
                 is_running = wait_for_grpc_state(&mut self.grpc_state) => Event::GrpcState(is_running),
+                frame = wait_for_grpc_frame(&mut self.grpc_frames) => Event::GrpcFrame(frame),
             };
 
             let flow = self.handle_event(event).await;
@@ -595,6 +608,8 @@ impl RuntimeTask {
             Event::ReadTimer => self.start_read(),
             Event::GrpcState(true) => self.handle_grpc_state().await,
             Event::GrpcState(false) => self.handle_grpc_end().await,
+            Event::GrpcFrame(Some(frame)) => self.handle_grpc_frame(frame).await,
+            Event::GrpcFrame(None) => self.grpc_frames = None,
         }
         ControlFlow::Continue(())
     }
@@ -607,10 +622,7 @@ impl RuntimeTask {
             RuntimeCommand::SetLogEntryTypes { entry_types, is_on } => {
                 self.set_log_entry_types(&entry_types, is_on).await
             }
-            RuntimeCommand::SetStateCapability {
-                capability_id,
-                is_on,
-            } => self.set_state_capability(capability_id, is_on).await,
+            RuntimeCommand::SetGrpcUpload { is_on } => self.set_grpc_upload(is_on).await,
             RuntimeCommand::CheckUserConfigurations => self.check_user_configurations().await,
             RuntimeCommand::SetGrpcServer {
                 request_id,
@@ -649,10 +661,6 @@ impl RuntimeTask {
             rule.is_on = layer.is_log_entry_type_on(&rule.entry_type);
         }
 
-        let mut grpc_capabilities = self.grpc_capabilities.clone();
-        for rule in &mut grpc_capabilities {
-            rule.is_on = layer.is_state_capability_on(rule.capability_id);
-        }
         let connected_folder = self
             .grpc_game
             .as_ref()
@@ -680,7 +688,7 @@ impl RuntimeTask {
                     })
                     .collect(),
                 user_configuration_write: self.user_configuration_write,
-                capabilities: grpc_capabilities,
+                is_upload_on: layer.is_grpc_upload_on(),
             },
         }
     }
@@ -754,6 +762,7 @@ impl RuntimeTask {
             layer.start_reading(now);
         }
         let (grpc_state_sender, grpc_state) = watch::channel(GrpcConnectorState::default());
+        let (grpc_frame_sender, grpc_frames) = mpsc::channel(GRPC_FRAME_CAPACITY);
         let finder = GameFinder {
             installation_folder: self.folder_state.path().cloned(),
             default_address: self.default_grpc_address,
@@ -762,9 +771,14 @@ impl RuntimeTask {
         self.grpc_connector = Some(GrpcConnector::spawn(
             finder,
             self.timings.grpc.clone(),
-            grpc_state_sender,
+            GrpcConnectorOutput {
+                state: grpc_state_sender,
+                frames: grpc_frame_sender,
+                maximum_frame_bytes: self.definitions.grpc_frame_limits().maximum_frame_bytes,
+            },
         ));
         self.grpc_state = Some(grpc_state);
+        self.grpc_frames = Some(grpc_frames);
         self.check_user_configurations().await;
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
@@ -793,6 +807,7 @@ impl RuntimeTask {
         self.outbox.clear();
         self.grpc_connector = None;
         self.grpc_state = None;
+        self.grpc_frames = None;
         self.grpc_connection = GrpcConnection::Stopped;
         self.grpc_game = None;
 
@@ -855,8 +870,9 @@ impl RuntimeTask {
         self.flush_outbox().await;
     }
 
-    async fn set_state_capability(&mut self, capability_id: StateCapabilityId, is_on: bool) {
-        self.update_layer(|layer| layer.set_state_capability(capability_id, is_on));
+    async fn set_grpc_upload(&mut self, is_on: bool) {
+        let now = Utc::now();
+        self.update_layer(|layer| layer.set_grpc_upload(is_on, now));
         // The change replaced the file that was not valid
         if self.problem == Some(RuntimeProblem::LocalAccessNotLoaded) {
             self.problem = None;
@@ -865,8 +881,7 @@ impl RuntimeTask {
     }
 
     /// The gRPC connector is in the announcement only while it is connected
-    /// to the game. The channel gets the newest values of the capabilities
-    /// that are on.
+    /// to the game
     async fn handle_grpc_state(&mut self) {
         let Some(state) = self
             .grpc_state
@@ -884,9 +899,22 @@ impl RuntimeTask {
         if is_connection_change {
             self.update_announcement().await;
         }
-        if let Some(observation) = state.observation {
-            self.observe_states(&observation).await;
+    }
+
+    /// The connector publishes the state of a connection before its first
+    /// frame. Thus the announcement with the connector goes to the channel
+    /// before the frame, also when the loop takes the frame first. The
+    /// channel asks the local access layer.
+    async fn handle_grpc_frame(&mut self, frame: ObservedGrpcFrame) {
+        let has_new_state = self
+            .grpc_state
+            .as_ref()
+            .is_some_and(|state| state.has_changed().unwrap_or(false));
+        if has_new_state {
+            self.handle_grpc_state().await;
         }
+        // The channel task stops only when the runtime drops its handle
+        let _ = self.channel.observe_grpc_frame(frame).await;
     }
 
     /// The connector task ended. The runtime handled its last state before.
@@ -961,41 +989,6 @@ impl RuntimeTask {
         };
         self.user_configuration_write = Some(UserConfigurationWriteResult { request_id, write });
         self.check_user_configurations().await;
-    }
-
-    /// Each value gets the environment and the build of the game of the
-    /// connection
-    async fn observe_states(&self, observation: &GrpcObservation) {
-        let game = self.grpc_game.as_ref();
-        let values: Vec<ObservedStateValue> = {
-            let layer = lock(&self.layer);
-            observation
-                .values
-                .iter()
-                .filter(|value| layer.permits_state_upload(value.capability_id()))
-                .map(|value| ObservedStateValue {
-                    value: value.clone(),
-                    capability_version: self
-                        .definitions
-                        .capability(value.capability_id().capability_id())
-                        .version,
-                    observed_at: observation.observed_at.clone(),
-                    game_environment: game.and_then(|game| game.game_environment.clone()),
-                    game_build: game.and_then(|game| game.game_build.clone()),
-                })
-                .collect()
-        };
-        if values.is_empty() {
-            return;
-        }
-
-        let content = StateValuesContent {
-            connector_id: ConnectorId::Grpc,
-            connector_version: self.definitions.connector(ConnectorId::Grpc).version,
-            values,
-        };
-        // The channel task stops only when the runtime drops its handle
-        let _ = self.channel.observe_states(content).await;
     }
 
     /// One read at a time. A read that is requested during a read runs after
