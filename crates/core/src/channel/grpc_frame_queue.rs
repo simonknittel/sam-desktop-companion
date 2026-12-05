@@ -1,26 +1,6 @@
 //! The frames of the gRPC connector that wait for their batch, and the
-//! batches that wait for their `ack` (see "The gRPC connector" of the
-//! concept):
-//!
-//! - A frame that is byte-identical to the last frame that entered the
-//!   queue does not go up. The comparison starts again after a refused
-//!   batch, and when the queue is cleared (see `clear()`). Thus after a gap,
-//!   the current frame goes up once.
-//! - A frame above `maximum_frame_bytes` does not go up: the relay service
-//!   refuses a batch with such a frame.
-//! - A batch has all waiting frames in the order of their arrival, with the
-//!   game of the oldest frame. The queue is empty between two connections
-//!   of the connector, thus all frames of a batch have the same game.
-//! - The queue keeps the newest `maximum_frames_per_batch` frames. The
-//!   channel sends a maximum of one batch in each interval of the relay
-//!   service, thus more frames in one interval do not go up.
-//! - A frame that is older than the stale time of the states does not go
-//!   up, also not after a refusal: the relay service would move its time.
-//! - A batch that the relay service refused with a temporary error goes
-//!   back in front of the waiting frames.
-//!
-//! The diagnostics log gets the counts of the dropped frames, never their
-//! content.
+//! batches that wait for their `ack`. The rules are in "gRPC connector" of
+//! `README.md`.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -132,8 +112,8 @@ impl GrpcFrameQueue {
         self.last_frame_bytes = None;
     }
 
-    /// Without a connection or without the permission of the local access
-    /// layer, no frame waits
+    /// Without a connection, or while the upload is not permitted, no frame
+    /// waits
     pub(crate) fn clear(&mut self) {
         let sent_count: usize = self
             .sent_batches

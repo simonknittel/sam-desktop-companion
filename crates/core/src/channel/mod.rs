@@ -236,12 +236,7 @@ pub enum ChannelCommand {
     /// capability, and keeps each batch until its `ack`. The queue has no
     /// limit: the runtime gives the channel only a few batches at a time.
     SendFeedEntries(FeedEntriesContent),
-    /// One frame of the gRPC connector. The channel sends a maximum of one
-    /// batch in each upload interval of the connector, when the relay
-    /// service accepted an announcement that contains the connector (see
-    /// `grpc_frame_queue.rs`). Without a connection, or while the local
-    /// access layer or the switch of the organization do not permit the
-    /// upload, the frames do not wait.
+    /// One frame of the gRPC connector (see "gRPC connector" of `README.md`)
     ObserveGrpcFrame(ObservedGrpcFrame),
     /// The channel requests the pages one after the other at the rate of
     /// the relay service, also across a reconnect. Each page has its own

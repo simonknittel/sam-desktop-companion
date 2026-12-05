@@ -565,8 +565,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     /// Removes the waiting frames when the upload is not permitted now. Else
-    /// sends one batch when the acknowledged announcement contains the
-    /// connector and the rate permits, and schedules the next batch.
+    /// sends the waiting frames as one batch when the acknowledged
+    /// announcement contains the connector. While the rate does not permit
+    /// it, the timer sends the batch later.
     fn send_grpc_frames(&mut self) {
         self.grpc_upload_at = None;
         if !self.is_grpc_upload_permitted() {
@@ -615,10 +616,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
     /// batches of the feed entries. After a batch that is not valid, no frame
-    /// goes up until the next connection: a later SAM can refuse each batch,
-    /// for example of an older connector version, and the errors would close
-    /// the connection after `maximum_errors_per_minute` of the relay limits,
-    /// also for the log entries.
+    /// goes up until the next connection (see "gRPC connector" of
+    /// `README.md`).
     fn handle_refused_grpc_frames(
         &mut self,
         frames: Vec<ObservedGrpcFrame>,
