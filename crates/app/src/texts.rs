@@ -11,9 +11,7 @@ use companion_core::login::{
     TokenRequestError,
 };
 use companion_core::protocol::RelayCloseReason;
-use companion_core::runtime::{
-    LogEntryTypeCategory, OlderEntriesError, RuntimeProblem, StateCapabilityRule,
-};
+use companion_core::runtime::{LogEntryTypeCategory, OlderEntriesError, RuntimeProblem};
 
 use crate::PROGRAM_NAME;
 use crate::companion::{ConnectionState, FolderSelectionProblem, PreparationProblem};
@@ -113,7 +111,7 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
 pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
     match problem {
         RuntimeProblem::LocalAccessNotLoaded => {
-            "Deine Einstellungen der Typen und Spieldaten konnten nicht gelesen werden. Alle Typen und Spieldaten sind aus. Die nächste Änderung speichert sie neu."
+            "Deine Einstellungen der Typen und Live-Daten konnten nicht gelesen werden. Alle Typen und die Live-Daten sind aus. Die nächste Änderung speichert sie neu."
         }
         RuntimeProblem::LocalAccessNotSaved => {
             "Deine Einstellungen konnten nicht gespeichert werden. Die Änderung wurde zurückgenommen."
@@ -162,12 +160,6 @@ pub fn log_entry_type_count_text(categories: &[LogEntryTypeCategory]) -> String 
     let types = categories.iter().flat_map(|category| &category.types);
     let on_count = types.clone().filter(|rule| rule.is_on).count();
     format!("{} von {}", on_count, types.count())
-}
-
-/// The state capabilities that are on
-pub fn state_capability_count_text(capabilities: &[StateCapabilityRule]) -> String {
-    let on_count = capabilities.iter().filter(|rule| rule.is_on).count();
-    format!("{} von {}", on_count, capabilities.len())
 }
 
 /// Why the gRPC connector stopped. None while it runs.

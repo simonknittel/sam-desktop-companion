@@ -23,7 +23,6 @@ use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{
     NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
-    state_capability_count_text,
 };
 use crate::theme::SamColors;
 
@@ -76,9 +75,9 @@ impl MainWindow {
             guide_topic(
                 "Upload",
                 LinkedText::new("grpc-guide-upload")
-                    .text("Hochgeladen werden nur die Daten, die du unter ")
+                    .text("Live-Daten werden nur hochgeladen, wenn du sie unter ")
                     .link("Daten hochladen")
-                    .text(" auswählst.")
+                    .text(" einschaltest.")
                     .on_click(show_part(Part::GrpcCapabilities)),
             ),
         ]
@@ -136,7 +135,7 @@ impl MainWindow {
         };
         let mut content = vec![
             secondary_text(
-                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt daraus die ausgewählten Daten hoch.",
+                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt sie hoch, wenn du das erlaubst.",
             )
             .into_any_element(),
             collapsible(
@@ -163,44 +162,38 @@ impl MainWindow {
         grpc: &GrpcConnectorSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let summary = format!(
-            "{} ausgewählt",
-            state_capability_count_text(&grpc.capabilities)
-        );
+        let summary = if grpc.is_upload_on { "An" } else { "Aus" };
         let toggle = self.toggle_listener(Part::GrpcCapabilities, cx);
         let is_open = self.is_open(Part::GrpcCapabilities);
         let content = if is_open {
-            let mut content = vec![
-                secondary_text("Wähle, welche Daten du hochladen möchtest.").into_any_element(),
-            ];
-            content.extend(grpc.capabilities.iter().map(|rule| {
-                let entity = self.companion.clone();
-                let capability_id = rule.capability_id;
+            let entity = self.companion.clone();
+            vec![
+                secondary_text(
+                    "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand. SAM speichert es dauerhaft.",
+                )
+                .into_any_element(),
                 switch_row(
-                    ElementId::from(SharedString::from(format!(
-                        "capability-{}",
-                        capability_id.as_str()
-                    ))),
-                    rule.title.clone().into(),
-                    rule.is_on,
+                    "grpc-upload",
+                    "Live-Daten hochladen".into(),
+                    grpc.is_upload_on,
                     false,
                     cx,
                 )
                 .on_change(move |is_on, _, _, cx| {
-                    entity.update(cx, |companion, _| {
-                        companion.set_state_capability(capability_id, is_on);
-                    });
+                    entity.update(cx, |companion, _| companion.set_grpc_upload(is_on));
                 })
-                .into_any_element()
-            }));
-            content
+                .into_any_element(),
+            ]
         } else {
             Vec::new()
         };
         collapsible(
             "grpc-capabilities",
             "Daten hochladen",
-            Some(summary_text("grpc-capabilities-summary", summary)),
+            Some(summary_text(
+                "grpc-capabilities-summary",
+                summary.to_owned(),
+            )),
             is_open,
             toggle,
             || content,
