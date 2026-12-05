@@ -1,7 +1,7 @@
 """Records the raw messages of TelemetryStream of the gRPC interface of the
 game client, without a decode. It is the recorder of the research of LIVE
-4.10.3 (src/grpc/telemetry.rs of the core crate), for the research of a
-different build, for example the PTU.
+4.10.3 (the field map in docs/remote-control-program/grpc-interface.md of
+SAM), for the research of a different build, for example the PTU.
 
 Usage: record-grpc-telemetry.py <output.jsonl> <seconds> <scenario text> [address]
 
