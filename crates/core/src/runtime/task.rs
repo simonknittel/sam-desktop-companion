@@ -774,7 +774,6 @@ impl RuntimeTask {
             GrpcConnectorOutput {
                 state: grpc_state_sender,
                 frames: grpc_frame_sender,
-                maximum_frame_bytes: self.definitions.grpc_frame_limits().maximum_frame_bytes,
             },
         ));
         self.grpc_state = Some(grpc_state);

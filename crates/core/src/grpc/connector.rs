@@ -51,8 +51,6 @@ pub(crate) struct GrpcConnectorOutput {
     /// The task waits while the channel is full. It publishes the state of a
     /// new connection before its first frame.
     pub(crate) frames: mpsc::Sender<ObservedGrpcFrame>,
-    /// A larger frame does not go up (`maximum_frame_bytes` of the catalog)
-    pub(crate) maximum_frame_bytes: usize,
 }
 
 impl GrpcConnector {
@@ -216,16 +214,6 @@ async fn open_stream(address: SocketAddr) -> Result<OpenStream, OpenError> {
     })
 }
 
-/// The frames of one stream that do not go up, for the log. The log gets
-/// only the counts, never a frame.
-#[derive(Default)]
-struct StreamCounts {
-    /// Byte-identical to the frame before it
-    repeated: u64,
-    /// Larger than `maximum_frame_bytes`
-    too_large: u64,
-}
-
 async fn read_stream(
     game: &DetectedGame,
     timings: &GrpcTimings,
@@ -249,8 +237,6 @@ async fn read_stream(
     // message
     let mut has_frames = false;
     let mut decoder = MessageDecoder::default();
-    let mut previous_message: Option<Bytes> = None;
-    let mut counts = StreamCounts::default();
     let end = loop {
         let chunk = match tokio::time::timeout(timings.idle_timeout, stream.body.data()).await {
             Ok(Some(Ok(chunk))) => chunk,
@@ -297,18 +283,6 @@ async fn read_stream(
                     current.game = Some(game.clone());
                 });
             }
-            if previous_message.as_ref() == Some(&message) {
-                counts.repeated += 1;
-                continue;
-            }
-            previous_message = Some(message.clone());
-            if message.len() > output.maximum_frame_bytes {
-                if counts.too_large == 0 {
-                    tracing::warn!("a frame of the gRPC interface is too large to go up");
-                }
-                counts.too_large += 1;
-                continue;
-            }
             let Some(observed_at) = observed_at.clone() else {
                 continue;
             };
@@ -330,13 +304,6 @@ async fn read_stream(
         }
     };
 
-    if counts.repeated + counts.too_large > 0 {
-        tracing::info!(
-            repeated = counts.repeated,
-            too_large = counts.too_large,
-            "the gRPC connector did not give all frames of the stream"
-        );
-    }
     match end {
         Some(end) => end,
         None if has_frames => StreamEnd::Ended,
@@ -366,11 +333,7 @@ mod tests {
             default_address: DEFAULT_GAME_GRPC_ADDRESS,
             header_rule: LogFileHeaderRule::load().expect("the header rule"),
         };
-        let output = GrpcConnectorOutput {
-            state,
-            frames,
-            maximum_frame_bytes: usize::MAX,
-        };
+        let output = GrpcConnectorOutput { state, frames };
         let _connector = GrpcConnector::spawn(finder, GrpcTimings::new(), output);
 
         let frame = tokio::time::timeout(Duration::from_secs(10), frame_receiver.recv())

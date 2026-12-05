@@ -1197,9 +1197,9 @@ fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
     }
 }
 
-/// No frame leaves the computer while the switch is off. While it is on,
-/// each frame that differs from the frame before it goes up once, with the
-/// game. The gRPC connector announces no capabilities, and the rules of its
+/// No frame leaves the computer while the switch is off. When it turns on,
+/// the current frame goes up once. Then each frame that differs from the
+/// frame before it goes up once, with the game. The gRPC connector announces no capabilities, and the rules of its
 /// capabilities have the value of the switch. The connector is in the
 /// announcement only while the game runs.
 #[tokio::test]
@@ -1246,7 +1246,7 @@ async fn the_changed_frames_go_up_with_the_game_only_while_the_switch_is_on() {
     tokio::time::sleep(SETTLE_TIME).await;
     assert!(relay.record().frame_batches.is_empty());
 
-    // The repeats of the frame do not go up
+    // The current frame goes up once, its repeats do not go up
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     relay
         .wait_for(|record| {
@@ -1256,8 +1256,15 @@ async fn the_changed_frames_go_up_with_the_game_only_while_the_switch_is_on() {
                 .is_some_and(|announcement| announces_grpc_upload(announcement, true))
         })
         .await;
-    tokio::time::sleep(SETTLE_TIME).await;
-    assert!(relay.record().frame_batches.is_empty());
+    relay
+        .wait_for(|record| !record.frame_batches.is_empty())
+        .await;
+    // Longer than the upload interval
+    tokio::time::sleep(SETTLE_TIME * 3).await;
+    assert_eq!(
+        relay.record().uploaded_frames(),
+        std::slice::from_ref(&seated)
+    );
 
     game.change_frames(vec![
         flight.clone(),
@@ -1266,13 +1273,13 @@ async fn the_changed_frames_go_up_with_the_game_only_while_the_switch_is_on() {
         seated.clone(),
     ]);
     relay
-        .wait_for(|record| record.uploaded_frames().len() >= 4)
+        .wait_for(|record| record.uploaded_frames().len() >= 5)
         .await;
     let record = relay.record();
     let frames = record.uploaded_frames();
     assert_eq!(
-        frames[..4],
-        [&flight, &seated, &flight, &seated].map(Bytes::clone)
+        frames[..5],
+        [&seated, &flight, &seated, &flight, &seated].map(Bytes::clone)
     );
     assert!(frames.windows(2).all(|pair| pair[0] != pair[1]));
     assert_game_of_batches(
@@ -1310,10 +1317,12 @@ async fn a_frame_above_the_limit_does_not_go_up() {
     let computer = TestComputer::new();
     let maximum_frame_bytes = DEFINITIONS.grpc_frame_limits().maximum_frame_bytes;
     let largest_frame = Bytes::from(vec![0x0a; maximum_frame_bytes]);
+    let small_frame = Bytes::from_static(&[0x0a]);
     let game = FakeGame::start(
         vec![
             largest_frame.clone(),
             vec![0x0a; maximum_frame_bytes + 1].into(),
+            small_frame.clone(),
         ],
         AfterFrames::Repeat,
     )
@@ -1322,14 +1331,11 @@ async fn a_frame_above_the_limit_does_not_go_up() {
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
 
     relay
-        .wait_for(|record| record.uploaded_frames().len() >= 2)
+        .wait_for(|record| record.uploaded_frames().len() >= 3)
         .await;
-    assert!(
-        relay
-            .record()
-            .uploaded_frames()
-            .iter()
-            .all(|frame| *frame == largest_frame)
+    assert_eq!(
+        relay.record().uploaded_frames()[..3],
+        [&largest_frame, &small_frame, &largest_frame].map(Bytes::clone)
     );
     runtime.handle.quit().await;
 }

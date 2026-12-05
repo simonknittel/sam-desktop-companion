@@ -2,6 +2,12 @@
 //! batches that wait for their `ack` (see "The gRPC connector" of the
 //! concept):
 //!
+//! - A frame that is byte-identical to the last frame that entered the
+//!   queue does not go up. The comparison starts again after a refused
+//!   batch, and when the queue is cleared (see `clear()`). Thus after a gap,
+//!   the current frame goes up once.
+//! - A frame above `maximum_frame_bytes` does not go up: the relay service
+//!   refuses a batch with such a frame.
 //! - A batch has all waiting frames in the order of their arrival, with the
 //!   game of the oldest frame. The queue is empty between two connections
 //!   of the connector, thus all frames of a batch have the same game.
@@ -19,6 +25,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
@@ -27,6 +34,7 @@ use crate::protocol::{GrpcFrameLimits, MessageId};
 /// The frames that did not go up since the last log
 #[derive(Default)]
 struct DroppedFrameCounts {
+    too_large: u64,
     above_batch_limit: u64,
     stale: u64,
     /// At the end of the connection, or when the upload is not permitted
@@ -35,21 +43,31 @@ struct DroppedFrameCounts {
 
 pub(crate) struct GrpcFrameQueue {
     maximum_frame_count: usize,
+    maximum_frame_bytes: usize,
     stale_after: Duration,
+    /// The bytes of the last frame that entered the queue
+    last_frame_bytes: Option<Bytes>,
     waiting: VecDeque<ObservedGrpcFrame>,
     /// In the order of the sending
     sent_batches: Vec<(MessageId, Vec<ObservedGrpcFrame>)>,
     dropped: DroppedFrameCounts,
+    /// The repeated frames since the last clear, for one info line at the
+    /// clear. The game repeats frames often (in the main menu 15 times each
+    /// second), thus they are not in the warn line of the dropped frames.
+    repeated_count: u64,
 }
 
 impl GrpcFrameQueue {
     pub(crate) fn new(limits: &GrpcFrameLimits) -> Self {
         Self {
             maximum_frame_count: limits.maximum_frames_per_batch,
+            maximum_frame_bytes: limits.maximum_frame_bytes,
             stale_after: Duration::from_millis(limits.stale_after_milliseconds),
+            last_frame_bytes: None,
             waiting: VecDeque::new(),
             sent_batches: Vec::new(),
             dropped: DroppedFrameCounts::default(),
+            repeated_count: 0,
         }
     }
 
@@ -58,6 +76,17 @@ impl GrpcFrameQueue {
     }
 
     pub(crate) fn push(&mut self, frame: ObservedGrpcFrame) {
+        let bytes = &frame.frame.bytes;
+        if bytes.len() > self.maximum_frame_bytes {
+            self.dropped.too_large += 1;
+            return;
+        }
+        if self.last_frame_bytes.as_ref() == Some(bytes) {
+            self.repeated_count += 1;
+            return;
+        }
+
+        self.last_frame_bytes = Some(bytes.clone());
         self.waiting.push_back(frame);
         self.keep_newest();
     }
@@ -100,6 +129,7 @@ impl GrpcFrameQueue {
             self.waiting.push_front(frame);
         }
         self.keep_newest();
+        self.last_frame_bytes = None;
     }
 
     /// Without a connection or without the permission of the local access
@@ -113,17 +143,27 @@ impl GrpcFrameQueue {
         self.dropped.not_sent += (self.waiting.len() + sent_count) as u64;
         self.waiting.clear();
         self.sent_batches.clear();
+        self.last_frame_bytes = None;
         self.log_dropped();
+        if self.repeated_count > 0 {
+            tracing::info!(
+                repeated = self.repeated_count,
+                "the channel left out repeated gRPC frames"
+            );
+            self.repeated_count = 0;
+        }
     }
 
     fn log_dropped(&mut self) {
         let DroppedFrameCounts {
+            too_large,
             above_batch_limit,
             stale,
             not_sent,
         } = std::mem::take(&mut self.dropped);
-        if above_batch_limit + stale + not_sent > 0 {
+        if too_large + above_batch_limit + stale + not_sent > 0 {
             tracing::warn!(
+                too_large,
                 above_batch_limit,
                 stale,
                 not_sent,
@@ -195,5 +235,39 @@ mod tests {
                 .take_waiting(start + stale_after + Duration::from_millis(1))
                 .is_empty()
         );
+    }
+
+    /// After a gap, the current frame goes up once, also when it is the
+    /// same as the last frame before the gap
+    #[test]
+    fn leaves_out_the_repeats_of_the_last_frame_that_entered_the_queue() {
+        let limits = SharedDefinitions::load()
+            .unwrap()
+            .grpc_frame_limits()
+            .clone();
+        let mut queue = GrpcFrameQueue::new(&limits);
+        let start = Instant::now();
+
+        for byte in [1, 1, 2, 1, 1] {
+            queue.push(frame(byte, start));
+        }
+        let frames = queue.take_waiting(start);
+        assert_eq!(bytes_of(&frames), [1, 2, 1]);
+        queue.push(frame(1, start));
+        assert!(!queue.has_waiting());
+
+        // The newer frames can push a refused batch out of the queue, thus
+        // the current frame goes up also after it
+        let message_id = MessageId::generate();
+        queue.mark_sent(message_id.clone(), frames);
+        let refused_frames = queue.take_sent(&message_id).unwrap();
+        queue.return_to_front(refused_frames);
+        queue.push(frame(1, start));
+        assert_eq!(bytes_of(&queue.take_waiting(start)), [1, 2, 1, 1]);
+
+        // The end of a connection
+        queue.clear();
+        queue.push(frame(1, start));
+        assert_eq!(bytes_of(&queue.take_waiting(start)), [1]);
     }
 }
