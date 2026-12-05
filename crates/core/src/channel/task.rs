@@ -586,52 +586,55 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.grpc_upload_at = Some(batch_at);
             return;
         }
-        let Some((message_id, game, frames)) = self.grpc_frames.take_batch(now) else {
+        let frames = self.grpc_frames.take_waiting(now);
+        let Some(game) = frames.first().map(|frame| (*frame.game).clone()) else {
             return;
         };
 
         self.grpc_rate_limiter.record(now);
-        connection.send(&UpMessage {
-            id: message_id,
-            protocol_version: CHANNEL_PROTOCOL_VERSION,
-            body: UpMessageBody::GrpcFrames(GrpcFramesContent {
+        let message = UpMessage::new(
+            UpMessageBody::GrpcFrames(GrpcFramesContent {
                 connector_id: ConnectorId::Grpc,
                 connector_version,
                 game,
-                frames,
+                frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
             }),
-        });
-        if self.grpc_frames.has_waiting() {
-            self.grpc_upload_at = self.grpc_rate_limiter.next_allowed_after(now);
-        }
+            CHANNEL_PROTOCOL_VERSION,
+        );
+        connection.send(&message);
+        self.grpc_frames.mark_sent(message.id, frames);
     }
 
     /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
     /// batches of the feed entries
     fn handle_refused_grpc_frames(
         &mut self,
-        message_id: &MessageId,
+        frames: Vec<ObservedGrpcFrame>,
         error_code: AcknowledgementErrorCode,
     ) {
-        tracing::warn!(%error_code, "the relay service refused gRPC frames");
+        tracing::warn!(
+            %error_code,
+            frame_count = frames.len(),
+            "the relay service refused gRPC frames"
+        );
         let now = Instant::now();
         match error_code {
             AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => self.grpc_frames.refuse(message_id),
+            | AcknowledgementErrorCode::EntriesNotValid => {}
             // The frames wait for the `ack` of a new `announce`
             AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                self.grpc_frames.send_again(message_id);
+                self.grpc_frames.return_to_front(frames);
                 if let Some(connection) = self.connection.as_mut() {
                     connection.acknowledged_announcement = None;
                 }
                 self.send_announcement();
             }
             AcknowledgementErrorCode::RateLimitExceeded => {
-                self.grpc_frames.send_again(message_id);
+                self.grpc_frames.return_to_front(frames);
                 self.grpc_rate_limiter.pause(now, self.grpc_upload_interval);
             }
             AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                self.grpc_frames.send_again(message_id);
+                self.grpc_frames.return_to_front(frames);
                 self.grpc_rate_limiter.pause(now, self.timings.retry_delay);
             }
         }
@@ -971,10 +974,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        if self.grpc_frames.is_sent(&message_id) {
-            match error_code {
-                None => self.grpc_frames.accept(&message_id),
-                Some(error_code) => self.handle_refused_grpc_frames(&message_id, error_code),
+        if let Some(frames) = self.grpc_frames.take_sent(&message_id) {
+            if let Some(error_code) = error_code {
+                self.handle_refused_grpc_frames(frames, error_code);
             }
             return;
         }

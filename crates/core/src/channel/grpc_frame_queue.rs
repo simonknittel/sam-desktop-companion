@@ -2,7 +2,9 @@
 //! batches that wait for their `ack` (see "The gRPC connector" of the
 //! concept):
 //!
-//! - A batch has the frames of one game in the order of their arrival.
+//! - A batch has all waiting frames in the order of their arrival, with the
+//!   game of the oldest frame. The queue is empty between two connections
+//!   of the connector, thus all frames of a batch have the same game.
 //! - The queue keeps the newest `maximum_frames_per_batch` frames. The
 //!   channel sends a maximum of one batch in each interval of the relay
 //!   service, thus more frames in one interval do not go up.
@@ -20,18 +22,13 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
-use crate::protocol::{GameContext, GrpcFrame, GrpcFrameLimits, MessageId};
-
-/// The batches without an `ack` that the queue keeps. The relay service
-/// answers each message, thus only a lost answer gets to this limit.
-const MAXIMUM_SENT_BATCHES: usize = 16;
+use crate::protocol::{GrpcFrameLimits, MessageId};
 
 /// The frames that did not go up since the last log
 #[derive(Default)]
 struct DroppedFrameCounts {
     above_batch_limit: u64,
     stale: u64,
-    refused: u64,
     /// At the end of the connection, or when the upload is not permitted
     not_sent: u64,
 }
@@ -40,8 +37,8 @@ pub(crate) struct GrpcFrameQueue {
     maximum_frame_count: usize,
     stale_after: Duration,
     waiting: VecDeque<ObservedGrpcFrame>,
-    /// The batches without an `ack`, the oldest first
-    sent: VecDeque<(MessageId, Vec<ObservedGrpcFrame>)>,
+    /// In the order of the sending
+    sent_batches: Vec<(MessageId, Vec<ObservedGrpcFrame>)>,
     dropped: DroppedFrameCounts,
 }
 
@@ -51,7 +48,7 @@ impl GrpcFrameQueue {
             maximum_frame_count: limits.maximum_frames_per_batch,
             stale_after: Duration::from_millis(limits.stale_after_milliseconds),
             waiting: VecDeque::new(),
-            sent: VecDeque::new(),
+            sent_batches: Vec::new(),
             dropped: DroppedFrameCounts::default(),
         }
     }
@@ -72,64 +69,33 @@ impl GrpcFrameQueue {
         }
     }
 
-    /// Takes the waiting frames of the game of the oldest frame, without the
-    /// stale frames, and keeps them until the answer to the message with the
-    /// returned id
-    pub(crate) fn take_batch(
-        &mut self,
-        now: Instant,
-    ) -> Option<(MessageId, GameContext, Vec<GrpcFrame>)> {
+    /// Takes all waiting frames, without the stale frames
+    pub(crate) fn take_waiting(&mut self, now: Instant) -> Vec<ObservedGrpcFrame> {
         let waiting_count = self.waiting.len();
         self.waiting
             .retain(|frame| now.saturating_duration_since(frame.received_at) <= self.stale_after);
         self.dropped.stale += (waiting_count - self.waiting.len()) as u64;
         self.log_dropped();
-
-        let game = self.waiting.front()?.game.clone();
-        let batch_length = self
-            .waiting
-            .iter()
-            .take_while(|frame| frame.game == game)
-            .count();
-        let frames: Vec<ObservedGrpcFrame> = self.waiting.drain(..batch_length).collect();
-        let content = frames.iter().map(|frame| frame.frame.clone()).collect();
-        let message_id = MessageId::generate();
-        self.sent.push_back((message_id.clone(), frames));
-        if self.sent.len() > MAXIMUM_SENT_BATCHES {
-            self.sent.pop_front();
-        }
-        Some((message_id, (*game).clone(), content))
+        self.waiting.drain(..).collect()
     }
 
-    pub(crate) fn is_sent(&self, message_id: &MessageId) -> bool {
-        self.sent.iter().any(|(sent_id, _)| sent_id == message_id)
+    pub(crate) fn mark_sent(&mut self, message_id: MessageId, frames: Vec<ObservedGrpcFrame>) {
+        self.sent_batches.push((message_id, frames));
     }
 
-    fn take_sent(&mut self, message_id: &MessageId) -> Option<Vec<ObservedGrpcFrame>> {
+    /// Removes the frames of an `ack`. None for a different message.
+    pub(crate) fn take_sent(&mut self, message_id: &MessageId) -> Option<Vec<ObservedGrpcFrame>> {
         let position = self
-            .sent
+            .sent_batches
             .iter()
-            .position(|(sent_id, _)| sent_id == message_id)?;
-        self.sent.remove(position).map(|(_, frames)| frames)
+            .position(|(sent_message_id, _)| sent_message_id == message_id)?;
+        let (_, frames) = self.sent_batches.remove(position);
+        Some(frames)
     }
 
-    /// The relay service accepted the batch
-    pub(crate) fn accept(&mut self, message_id: &MessageId) {
-        self.take_sent(message_id);
-    }
-
-    /// The relay service refused the batch for good
-    pub(crate) fn refuse(&mut self, message_id: &MessageId) {
-        if let Some(frames) = self.take_sent(message_id) {
-            self.dropped.refused += frames.len() as u64;
-        }
-    }
-
-    /// The relay service refused the batch with a temporary error
-    pub(crate) fn send_again(&mut self, message_id: &MessageId) {
-        let Some(frames) = self.take_sent(message_id) else {
-            return;
-        };
+    /// Puts the frames of a refused batch back to the front, to send them
+    /// again
+    pub(crate) fn return_to_front(&mut self, frames: Vec<ObservedGrpcFrame>) {
         for frame in frames.into_iter().rev() {
             self.waiting.push_front(frame);
         }
@@ -139,10 +105,14 @@ impl GrpcFrameQueue {
     /// Without a connection or without the permission of the local access
     /// layer, no frame waits
     pub(crate) fn clear(&mut self) {
-        let sent_count: usize = self.sent.iter().map(|(_, frames)| frames.len()).sum();
+        let sent_count: usize = self
+            .sent_batches
+            .iter()
+            .map(|(_, frames)| frames.len())
+            .sum();
         self.dropped.not_sent += (self.waiting.len() + sent_count) as u64;
         self.waiting.clear();
-        self.sent.clear();
+        self.sent_batches.clear();
         self.log_dropped();
     }
 
@@ -150,14 +120,12 @@ impl GrpcFrameQueue {
         let DroppedFrameCounts {
             above_batch_limit,
             stale,
-            refused,
             not_sent,
         } = std::mem::take(&mut self.dropped);
-        if above_batch_limit + stale + refused + not_sent > 0 {
+        if above_batch_limit + stale + not_sent > 0 {
             tracing::warn!(
                 above_batch_limit,
                 stale,
-                refused,
                 not_sent,
                 "the channel dropped gRPC frames"
             );
@@ -170,11 +138,11 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::protocol::{IsoDateTime, SharedDefinitions};
+    use crate::protocol::{GameContext, GrpcFrame, IsoDateTime, SharedDefinitions};
 
-    fn frame(game: &Arc<GameContext>, byte: u8, received_at: Instant) -> ObservedGrpcFrame {
+    fn frame(byte: u8, received_at: Instant) -> ObservedGrpcFrame {
         ObservedGrpcFrame {
-            game: Arc::clone(game),
+            game: Arc::new(GameContext::default()),
             frame: GrpcFrame {
                 observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").unwrap(),
                 bytes: vec![byte].into(),
@@ -183,47 +151,49 @@ mod tests {
         }
     }
 
-    fn bytes_of(frames: &[GrpcFrame]) -> Vec<u8> {
-        frames.iter().map(|frame| frame.bytes[0]).collect()
+    fn bytes_of(frames: &[ObservedGrpcFrame]) -> Vec<u8> {
+        frames.iter().map(|frame| frame.frame.bytes[0]).collect()
     }
 
     #[test]
-    fn a_batch_has_the_newest_frames_of_one_game_and_no_stale_frame() {
+    fn a_batch_has_the_newest_frames_and_no_stale_frame() {
         let limits = SharedDefinitions::load()
             .unwrap()
             .grpc_frame_limits()
             .clone();
         let stale_after = Duration::from_millis(limits.stale_after_milliseconds);
         let mut queue = GrpcFrameQueue::new(&limits);
-        let live = Arc::new(GameContext {
-            game_environment: Some("LIVE".to_owned()),
-            ..GameContext::default()
-        });
         let start = Instant::now();
 
         // More frames in one interval than one batch can have
         let frame_count = u8::try_from(limits.maximum_frames_per_batch + 2).unwrap();
         for byte in 0..frame_count {
-            queue.push(frame(&live, byte, start));
+            queue.push(frame(byte, start));
         }
-        let (message_id, game, frames) = queue.take_batch(start).unwrap();
-        assert_eq!(game, *live);
+        let frames = queue.take_waiting(start);
         assert_eq!(bytes_of(&frames), (2..frame_count).collect::<Vec<_>>());
 
-        // A refused batch goes up again before the newer frames, but not
-        // after the stale time
-        queue.send_again(&message_id);
-        let ptu = Arc::new(GameContext {
-            game_environment: Some("PTU".to_owned()),
-            ..GameContext::default()
-        });
-        queue.push(frame(&ptu, 100, start + stale_after));
-        queue.push(frame(&live, 101, start + stale_after));
-        let later = start + stale_after + Duration::from_millis(1);
-        let (_, game, frames) = queue.take_batch(later).unwrap();
-        assert_eq!((game, bytes_of(&frames)), ((*ptu).clone(), vec![100]));
-        let (_, game, frames) = queue.take_batch(later).unwrap();
-        assert_eq!((game, bytes_of(&frames)), ((*live).clone(), vec![101]));
-        assert!(queue.take_batch(later).is_none());
+        // A refused batch goes up again before the newer frames, but the
+        // newest frames win over it
+        let message_id = MessageId::generate();
+        queue.mark_sent(message_id.clone(), frames);
+        let refused_frames = queue.take_sent(&message_id).unwrap();
+        queue.return_to_front(refused_frames);
+        queue.push(frame(100, start));
+        let frames = queue.take_waiting(start);
+        assert_eq!(
+            bytes_of(&frames),
+            (3..frame_count).chain([100]).collect::<Vec<_>>()
+        );
+
+        // Not after the stale time
+        queue.mark_sent(message_id.clone(), frames);
+        let refused_frames = queue.take_sent(&message_id).unwrap();
+        queue.return_to_front(refused_frames);
+        assert!(
+            queue
+                .take_waiting(start + stale_after + Duration::from_millis(1))
+                .is_empty()
+        );
     }
 }
