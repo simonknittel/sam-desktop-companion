@@ -35,5 +35,7 @@ pub(crate) use file_system::{
     LogFileListing, list_environment_folders, list_log_files,
 };
 pub(crate) use header::LogFileHeaderRule;
+#[cfg(test)]
+pub(crate) use header::ValueCheck;
 pub(crate) use reader::{LogFile, LogFileReader, RawMatch};
 pub(crate) use selection::{find_oldest_session_start, local_time_to_utc, select_log_files};

@@ -3,7 +3,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
-use serde::ser::{SerializeMap, SerializeStruct};
+use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
 #[cfg(test)]
@@ -168,14 +168,19 @@ pub struct GameContext {
 }
 
 /// One message of `TelemetryStream` of the gRPC interface of the game
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct GrpcFrame {
     /// The time when the connector received the frame: the frames contain no
     /// time
     pub observed_at: IsoDateTime,
     /// The message without a change and without the 5 bytes of the framing
     /// of gRPC
+    #[serde(serialize_with = "serialize_base64")]
     pub bytes: Bytes,
+}
+
+fn serialize_base64<S: Serializer>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&STANDARD.encode(bytes))
 }
 
 /// Without the bytes: they contain all data of the game, also the wallet
@@ -187,15 +192,6 @@ impl std::fmt::Debug for GrpcFrame {
             .field("observed_at", &self.observed_at)
             .field("byte_length", &self.bytes.len())
             .finish()
-    }
-}
-
-impl Serialize for GrpcFrame {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
-        map.serialize_entry("observed_at", &self.observed_at)?;
-        map.serialize_entry("bytes", &STANDARD.encode(&self.bytes))?;
-        map.end()
     }
 }
 

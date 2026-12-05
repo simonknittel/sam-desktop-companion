@@ -702,14 +702,21 @@ impl RuntimeTask {
         });
     }
 
-    /// A failed write sets the problem, a successful write ends it
+    /// A failed write sets the problem. A successful write ends it, and
+    /// replaces a file that was not loaded.
     fn update_layer(&mut self, change: impl FnOnce(&mut LocalAccessLayer) -> io::Result<()>) {
         let result = change(&mut lock(&self.layer));
         match result {
-            Ok(()) if self.problem == Some(RuntimeProblem::LocalAccessNotSaved) => {
-                self.problem = None;
+            Ok(()) => {
+                if matches!(
+                    self.problem,
+                    Some(
+                        RuntimeProblem::LocalAccessNotSaved | RuntimeProblem::LocalAccessNotLoaded
+                    )
+                ) {
+                    self.problem = None;
+                }
             }
-            Ok(()) => {}
             Err(error) => {
                 if self.problem != Some(RuntimeProblem::LocalAccessNotSaved) {
                     tracing::warn!(kind = ?error.kind(), "the local access layer was not saved");
@@ -860,11 +867,6 @@ impl RuntimeTask {
         let now = Utc::now();
         let entry_types: Vec<&str> = entry_types.iter().map(String::as_str).collect();
         self.update_layer(|layer| layer.set_log_entry_types(&entry_types, is_on, now));
-        // The change replaced the file that was not valid
-        if self.problem == Some(RuntimeProblem::LocalAccessNotLoaded) {
-            self.problem = None;
-        }
-
         self.update_announcement().await;
         self.flush_outbox().await;
     }
@@ -872,10 +874,6 @@ impl RuntimeTask {
     async fn set_grpc_upload(&mut self, is_on: bool) {
         let now = Utc::now();
         self.update_layer(|layer| layer.set_grpc_upload(is_on, now));
-        // The change replaced the file that was not valid
-        if self.problem == Some(RuntimeProblem::LocalAccessNotLoaded) {
-            self.problem = None;
-        }
         self.update_announcement().await;
     }
 

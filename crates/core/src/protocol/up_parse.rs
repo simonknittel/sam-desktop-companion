@@ -21,7 +21,7 @@ use super::parse::{
     text_with_length,
 };
 use super::values::{ConnectionToken, FeedEntryKey, IsoDateTime, RuntimeId, RuntimeVersion};
-use crate::log_file::{HeaderField, LogFileRules};
+use crate::log_file::{HeaderField, LogFileRules, ValueCheck};
 
 /// Far above the catalog. The limits bound the work for one message.
 pub(super) const MAXIMUM_ANNOUNCED_CONNECTORS: usize = 16;
@@ -128,19 +128,30 @@ fn parse_log_entry(
     })
 }
 
+/// A nullable text that passes the check
+fn checked_value(
+    content: &Map<String, Value>,
+    name: &str,
+    check: &ValueCheck,
+) -> FieldResult<Option<String>> {
+    match field(content, name)? {
+        Value::Null => Ok(None),
+        Value::String(value) if check.accepts(value) => Ok(Some(value.clone())),
+        _ => Err(FieldNotValid),
+    }
+}
+
 /// A nullable text with the check of the header rule of the log files
 fn header_value(
-    entry: &Map<String, Value>,
+    content: &Map<String, Value>,
     header_field: HeaderField,
     rules: &LogFileRules,
 ) -> FieldResult<Option<String>> {
-    match field(entry, header_field.as_str())? {
-        Value::Null => Ok(None),
-        Value::String(value) if rules.header_rule.value_check(header_field).accepts(value) => {
-            Ok(Some(value.clone()))
-        }
-        _ => Err(FieldNotValid),
-    }
+    checked_value(
+        content,
+        header_field.as_str(),
+        rules.header_rule.value_check(header_field),
+    )
 }
 
 /// A discriminated union on `capability_id` with one option: `log_entries`
@@ -208,17 +219,6 @@ fn parse_feed_entry_keys_request(
     })
 }
 
-/// A nullable text with the check of the game version
-fn game_version(content: &Map<String, Value>, rules: &LogFileRules) -> FieldResult<Option<String>> {
-    match field(content, "game_version")? {
-        Value::Null => Ok(None),
-        Value::String(value) if rules.header_rule.game_version_check().accepts(value) => {
-            Ok(Some(value.clone()))
-        }
-        _ => Err(FieldNotValid),
-    }
-}
-
 /// Base64 with the padding, of a maximum of `maximum_frame_bytes`
 fn parse_grpc_frame(value: &Value, definitions: &SharedDefinitions) -> FieldResult<GrpcFrame> {
     let frame = object(value)?;
@@ -255,7 +255,11 @@ fn parse_grpc_frames(
         game: GameContext {
             game_environment: header_value(content, HeaderField::GameEnvironment, rules)?,
             game_build: header_value(content, HeaderField::GameBuild, rules)?,
-            game_version: game_version(content, rules)?,
+            game_version: checked_value(
+                content,
+                "game_version",
+                rules.header_rule.game_version_check(),
+            )?,
         },
         frames: each(
             array(
