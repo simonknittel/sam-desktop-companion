@@ -1,6 +1,8 @@
 //! The header of a log file (decision 17, `logFileHeader.ts` of SAM): the
 //! game environment and the build number that each entry of the file gets.
-//! The rule is in `shared/definitions/README.md`.
+//! The rule is in `shared/definitions/README.md`. The same file has the
+//! check of the game version, which the gRPC connector applies to `Version`
+//! of `build_manifest.id`.
 
 use std::fmt;
 
@@ -41,21 +43,25 @@ impl fmt::Display for HeaderField {
     }
 }
 
+/// The name of the check of the game version in the definitions
+const GAME_VERSION: &str = "game_version";
+
 #[derive(Debug, thiserror::Error)]
 pub enum HeaderRuleError {
     #[error("{LOG_FILE_HEADER_FILE} does not agree with the expected structure")]
     InvalidJson(#[source] serde_json::Error),
     #[error("the header field {field} has the flags {flags:?}, but the rule supports no flags")]
     UnsupportedFlags { field: HeaderField, flags: String },
-    #[error("an expression of the header field {field} cannot be translated")]
+    /// `field` is a header field or `game_version`
+    #[error("an expression of {field} cannot be translated")]
     UntranslatableExpression {
-        field: HeaderField,
+        field: &'static str,
         #[source]
         source: TranslationError,
     },
-    #[error("an expression of the header field {field} does not compile")]
+    #[error("an expression of {field} does not compile")]
     InvalidExpression {
-        field: HeaderField,
+        field: &'static str,
         #[source]
         source: Box<fancy_regex::Error>,
     },
@@ -69,6 +75,13 @@ pub enum HeaderRuleError {
 struct HeaderRuleDefinition {
     line_count: u64,
     fields: Vec<HeaderFieldDefinition>,
+    game_version: ValueCheckDefinition,
+}
+
+#[derive(Deserialize)]
+struct ValueCheckDefinition {
+    value_source: String,
+    maximum_value_length: usize,
 }
 
 #[derive(Deserialize)]
@@ -76,8 +89,8 @@ struct HeaderFieldDefinition {
     field: HeaderField,
     source: String,
     flags: String,
-    value_source: String,
-    maximum_value_length: usize,
+    #[serde(flatten)]
+    value_check: ValueCheckDefinition,
 }
 
 /// The values of the header of one log file. None: no header line gave a
@@ -111,6 +124,16 @@ pub(crate) struct ValueCheck {
 }
 
 impl ValueCheck {
+    fn new(
+        field: &'static str,
+        definition: &ValueCheckDefinition,
+    ) -> Result<Self, HeaderRuleError> {
+        Ok(Self {
+            expression: compile(field, &definition.value_source)?,
+            maximum_length: definition.maximum_value_length,
+        })
+    }
+
     pub fn accepts(&self, value: &str) -> bool {
         utf16_length(value) <= self.maximum_length
             && self.expression.is_match(value).unwrap_or(false)
@@ -132,7 +155,7 @@ impl HeaderFieldRule {
                 flags: definition.flags.clone(),
             });
         }
-        let line_expression = compile(field, &definition.source)?;
+        let line_expression = compile(field.as_str(), &definition.source)?;
         if !line_expression
             .capture_names()
             .any(|name| name == Some(VALUE_GROUP))
@@ -142,10 +165,7 @@ impl HeaderFieldRule {
 
         Ok(Self {
             line_expression,
-            value_check: ValueCheck {
-                expression: compile(field, &definition.value_source)?,
-                maximum_length: definition.maximum_value_length,
-            },
+            value_check: ValueCheck::new(field.as_str(), &definition.value_check)?,
         })
     }
 
@@ -160,7 +180,7 @@ impl HeaderFieldRule {
 
 /// Without flags, `^` and `$` match only at the start and at the end of the
 /// line
-fn compile(field: HeaderField, source: &str) -> Result<Regex, HeaderRuleError> {
+fn compile(field: &'static str, source: &str) -> Result<Regex, HeaderRuleError> {
     let translation = translate(source, LineAnchors::WholeText)
         .map_err(|source| HeaderRuleError::UntranslatableExpression { field, source })?;
     Regex::new(&translation).map_err(|source| HeaderRuleError::InvalidExpression {
@@ -175,6 +195,7 @@ pub(crate) struct LogFileHeaderRule {
     line_count: u64,
     game_environment: HeaderFieldRule,
     game_build: HeaderFieldRule,
+    game_version: ValueCheck,
 }
 
 impl LogFileHeaderRule {
@@ -197,6 +218,7 @@ impl LogFileHeaderRule {
             line_count: definition.line_count,
             game_environment: find_rule(HeaderField::GameEnvironment)?,
             game_build: find_rule(HeaderField::GameBuild)?,
+            game_version: ValueCheck::new(GAME_VERSION, &definition.game_version)?,
         })
     }
 
@@ -207,6 +229,12 @@ impl LogFileHeaderRule {
             HeaderField::GameEnvironment => &self.game_environment.value_check,
             HeaderField::GameBuild => &self.game_build.value_check,
         }
+    }
+
+    /// The check of `Version` of `build_manifest.id`, for example
+    /// `4.10.201.48085`
+    pub fn game_version_check(&self) -> &ValueCheck {
+        &self.game_version
     }
 
     /// Adds the values of the header lines in `text` to `header`. The first
