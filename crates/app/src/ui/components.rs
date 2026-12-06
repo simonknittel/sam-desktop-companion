@@ -217,6 +217,16 @@ pub fn truncated_text(id: impl Into<ElementId>, text: SharedString) -> impl Into
 
 /// Like `Note` of SAM: a colored top border and a light background
 pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
+    note_with_actions(tone, text, Vec::new(), cx)
+}
+
+/// A [`note`] with a row of buttons below the text
+pub fn note_with_actions(
+    tone: NoteTone,
+    text: impl Into<SharedString>,
+    actions: Vec<AnyElement>,
+    cx: &App,
+) -> Div {
     let theme = cx.theme();
     let (color, icon) = match tone {
         NoteTone::Info => (theme.info, IconName::Info),
@@ -240,7 +250,16 @@ pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
                 .pt(px(2.))
                 .child(Icon::new(icon).size_4().text_color(color)),
         )
-        .child(div().flex_1().min_w_0().child(text.into()))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_3()
+                .child(div().child(text.into()))
+                .when(!actions.is_empty(), |content| {
+                    content.child(h_flex().flex_wrap().gap_2().children(actions))
+                }),
+        )
 }
 
 /// A link like the links of SAM (`prose`), which can also take the focus.

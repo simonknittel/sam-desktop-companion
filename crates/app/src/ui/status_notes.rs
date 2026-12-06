@@ -3,6 +3,8 @@
 //! close or a refusal of the relay, a problem of the runtime, and settings
 //! that were not saved
 
+use companion_core::channel::ChannelCloseReason;
+use companion_core::protocol::RelayCloseReason;
 use gpui_kit::{AnyElement, App, IntoElement as _};
 
 use super::MainWindow;
@@ -24,7 +26,13 @@ impl MainWindow {
         if let Some(snapshot) = companion.snapshot() {
             if let Some(reason) = shown_close_reason(&snapshot.channel) {
                 let (tone, text) = close_reason_note(reason);
-                notes.push(note(tone, text, cx).into_any_element());
+                notes.push(
+                    if reason == ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary) {
+                        self.render_update_necessary_note(tone, text, cx)
+                    } else {
+                        note(tone, text, cx).into_any_element()
+                    },
+                );
             }
             if let Some(problem) = snapshot.problem {
                 notes.push(
