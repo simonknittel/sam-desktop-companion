@@ -16,4 +16,5 @@ The issues of the program (for example a bug report) go into this repository. Th
 - Never write tokens, raw log lines, handles of citizens or paths of the user (they contain the name of the user) into a log.
 - WSL2 cannot build the Windows program: GPUI compiles its shaders with `fxc.exe` of the Windows SDK. Use `scripts/run-on-windows.sh`, or the Windows job of the continuous integration.
 - The release builds of Windows and Linux must stay reproducible ([docs/reproducible-builds.md](./docs/reproducible-builds.md)). When you change `windows-toolchain.json`, also change the installation steps in that document. When you change `linux-toolchain.json`, also change the Debian version and the tool versions in that document. After a change of the build (for example a new build script or a new tool), start the workflow `Reproducibility`.
+- Releases: see [docs/releasing.md](./docs/releasing.md). The release manifest is a contract with all published programs: add only fields to schema 1 ([docs/updates.md](./docs/updates.md)). The release notes are German.
 - Use a separate Git worktree for each change.

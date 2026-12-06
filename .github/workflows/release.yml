@@ -1,0 +1,231 @@
+# Builds, compares and signs a release of the program, and makes a draft
+# release on GitHub. The owner writes the German notes and publishes the
+# draft. See docs/releasing.md.
+#
+# Start it manually on main. It releases the version of Cargo.toml. Each
+# program is built twice in different environments with the Cargo profile
+# dist (build-twice.yml, like the workflow Reproducibility), and the release
+# stops when the two files are different. Only the job "Sign" gets the secret key of the
+# releases: it runs in the environment release, which needs the approval of
+# the owner.
+
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the version
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+
+    steps:
+      - name: Stop outside of main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Start the release on main."
+          exit 1
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Read and check the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if ! [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::The version $version of Cargo.toml is not MAJOR.MINOR.PATCH."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
+            echo "::error::The tag v$version exists. Change the version in Cargo.toml first."
+            exit 1
+          fi
+
+          # The newest published release. GitHub answers 404 when there is
+          # none.
+          if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest-error")"; then
+            latest="${latest#v}"
+            highest="$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)"
+            if [[ "$version" == "$latest" || "$highest" != "$version" ]]; then
+              echo "::error::The version $version is not higher than the newest release $latest."
+              exit 1
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/latest-error"; then
+            cat "$RUNNER_TEMP/latest-error"
+            exit 1
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version of the commit $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build twice
+    needs: check
+    uses: ./.github/workflows/build-twice.yml
+    with:
+      artifact-prefix: release
+    secrets:
+      SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+
+  sign:
+    name: Sign
+    needs: [check, build]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    # The secret key of the releases is only in this environment. The owner
+    # approves each job of the environment.
+    environment: release
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*-a
+
+      # minisign 0.12 of the author. Its signature was verified with the key
+      # of the author (RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3)
+      # before the SHA-256 was pinned.
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/minisign.tar.gz"
+          curl --fail --silent --show-error --location --retry 5 --output "$archive" \
+            https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz
+          echo "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73  $archive" | sha256sum --check --strict
+          mkdir "$RUNNER_TEMP/minisign"
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP/minisign" --strip-components 2 minisign-linux/x86_64/minisign
+          echo "MINISIGN=$RUNNER_TEMP/minisign/minisign" >> "$GITHUB_ENV"
+
+      - name: Write the release manifest
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          python3 -I scripts/write-release-manifest.py --version "$VERSION" --commit "$GITHUB_SHA" \
+            --output-folder signed \
+            release-windows-a/sam-desktop-companion.exe \
+            release-linux-a/sam-desktop-companion-x86_64.AppImage
+          cat signed/release-manifest.json
+
+      - name: Sign the release manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$MINISIGN_SECRET_KEY" ]]; then
+            echo "::error::The environment release has no secret MINISIGN_SECRET_KEY."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key"
+          # Without a password: minisign must not wait for an input
+          "$MINISIGN" -S -s "$key" -m signed/release-manifest.json \
+            -t "sam-desktop-companion $VERSION" < /dev/null
+
+      - name: Verify the signature with the keys of the program
+        run: |
+          set -euo pipefail
+          # The program accepts only prehashed signatures (algorithm "ED")
+          algorithm="$(sed -n 2p signed/release-manifest.json.minisig | base64 --decode | head -c 2)"
+          if [[ "$algorithm" != "ED" ]]; then
+            echo "::error::The signature is not prehashed."
+            exit 1
+          fi
+          for key in release-keys/*.pub; do
+            if "$MINISIGN" -V -q -p "$key" -m signed/release-manifest.json; then
+              echo "The key $(basename "$key" .pub) verifies the signature."
+              exit 0
+            fi
+          done
+          echo "::error::No key of release-keys/ verifies the signature."
+          exit 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-signed
+          path: |
+            signed/release-manifest.json
+            signed/release-manifest.json.minisig
+            signed/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: Make the draft release
+    needs: [check, sign]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Required to make the draft release
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The files of build a, and the signed files
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*-a
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-signed
+          path: release-signed
+
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+
+          # Also a draft of the same version: a draft has no tag yet
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | .html_url")"
+          if [[ -n "$existing" ]]; then
+            echo "::error::A release of $tag exists: $existing. Delete the draft, or change the version."
+            exit 1
+          fi
+
+          # The SHA-256 of the files must agree with the signed manifest
+          (cd release-windows-a && sha256sum --check --ignore-missing ../release-signed/SHA256SUMS)
+          (cd release-linux-a && sha256sum --check --ignore-missing ../release-signed/SHA256SUMS)
+
+          python3 -I - <<'EOF'
+          import pathlib
+
+          rows = []
+          for line in pathlib.Path("release-signed/SHA256SUMS").read_text(encoding="utf-8").splitlines():
+              checksum, name = line.split("  ", 1)
+              rows.append(f"| `{name}` | `{checksum}` |")
+          template = pathlib.Path(".github/release-notes-template.md").read_text(encoding="utf-8")
+          if template.count("__CHECKSUMS__") != 1:
+              raise SystemExit("The template must have the placeholder of the checksums exactly once.")
+          pathlib.Path("release-notes.md").write_text(template.replace("__CHECKSUMS__", "\n".join(rows)), encoding="utf-8")
+          EOF
+
+          url="$(gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Version $VERSION" --notes-file release-notes.md \
+            release-windows-a/sam-desktop-companion.exe \
+            release-windows-a/sam-desktop-companion-windows-build.json \
+            release-linux-a/sam-desktop-companion-x86_64.AppImage \
+            release-linux-a/sam-desktop-companion-linux-build.json \
+            release-signed/release-manifest.json \
+            release-signed/release-manifest.json.minisig \
+            release-signed/SHA256SUMS \
+            THIRD-PARTY-LICENSES.html)"
+          echo "Draft release: $url. Write the notes and publish it (see docs/releasing.md)." >> "$GITHUB_STEP_SUMMARY"
