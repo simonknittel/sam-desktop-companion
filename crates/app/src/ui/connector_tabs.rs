@@ -29,24 +29,45 @@ fn guide_topic(title: &str, text: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-fn guide_topics() -> Vec<AnyElement> {
-    vec![
-        guide_topic(
-            "Ordner",
-            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Environments darin, zum Beispiel LIVE und PTU. In jedem Environment liegen die Datei Game.log und der Ordner logbackups.",
-        ),
-        guide_topic(
-            "Upload",
-            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen hochladen“ auswählst.",
-        ),
-        guide_topic(
-            "Ältere Einträge",
-            "Automatisch hochgeladen werden nur neue Einträge ab dem Start des SAM Desktop Companions, solange er läuft. Ohne Verbindung zu SAM warten sie, bis die Verbindung wieder besteht. Was du erlebst, während er nicht läuft, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
-        ),
-    ]
-}
-
 impl MainWindow {
+    /// The topics of the guide of the game logs tab. Their links show a part
+    /// of the tab. `has_older_entries`: the tab shows the part of the older
+    /// entries.
+    fn game_logs_guide_topics(
+        &self,
+        has_older_entries: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        /// The parts of the links, in the order of the links
+        const UPLOAD_LINKED_PARTS: [Part; 2] = [Part::Types, Part::OlderEntries];
+
+        let upload = LinkedText::new("game-logs-guide-upload")
+            .text("Es werden nur Einträge der Typen hochgeladen, die du unter ")
+            .link("Typen hochladen")
+            .text(" auswählst. Ältere Einträge kannst du unter ");
+        let upload = if has_older_entries {
+            upload.link("Ältere Game Logs hochladen")
+        } else {
+            upload.text("„Ältere Game Logs hochladen“")
+        };
+        let view = cx.weak_entity();
+        let upload = upload
+            .text(" nachträglich hochladen.")
+            .on_click(move |index, window, cx| {
+                if let Some(&part) = UPLOAD_LINKED_PARTS.get(index) {
+                    let _ = view.update(cx, |view, cx| view.show_part(part, window, cx));
+                }
+            });
+
+        vec![
+            guide_topic(
+                "Ordner",
+                "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Environments darin, zum Beispiel LIVE und PTU. In jedem Environment liegen die Datei Game.log und der Ordner logbackups.",
+            ),
+            guide_topic("Upload", upload),
+        ]
+    }
+
     /// The topics of the guide of the gRPC tab. Their links show a part of
     /// the tab.
     fn grpc_guide_topics(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -200,6 +221,14 @@ impl MainWindow {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let toggle_guide = self.toggle_listener(Part::Guide, cx);
+        let is_guide_open = self.is_open(Part::Guide);
+        // Only the log files of the selected folder have entries to upload
+        let has_older_entries = snapshot.installation_folder.path().is_some();
+        let guide_topics = if is_guide_open {
+            self.game_logs_guide_topics(has_older_entries, cx)
+        } else {
+            Vec::new()
+        };
         let mut content = vec![
             secondary_text(
                 "Dieser Connector liest die Log-Dateien von Star Citizen und lädt daraus neue Einträge der ausgewählten Typen hoch.",
@@ -209,9 +238,9 @@ impl MainWindow {
                 "guide",
                 "Anleitung",
                 None,
-                self.is_open(Part::Guide),
+                is_guide_open,
                 toggle_guide,
-                guide_topics,
+                || guide_topics,
                 cx,
             )
             .into_any_element(),
@@ -220,8 +249,7 @@ impl MainWindow {
         content.extend(self.render_folder_selection_note(cx));
         content.push(self.render_types_part(snapshot, cx).into_any_element());
 
-        // Only the log files of the selected folder have entries to upload
-        if snapshot.installation_folder.path().is_some() {
+        if has_older_entries {
             content.push(self.render_older_entries_part(snapshot, cx));
         }
         content
@@ -251,6 +279,8 @@ impl MainWindow {
             || content,
             cx,
         )
+        .id("types-part")
+        .anchor_scroll(self.part_anchor(Part::Types))
         .into_any_element()
     }
 }

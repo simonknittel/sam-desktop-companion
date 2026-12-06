@@ -132,7 +132,12 @@ impl ConnectorTab {
 }
 
 /// The parts that a link of a guide shows
-const LINKED_PARTS: [Part; 2] = [Part::GrpcSettings, Part::GrpcUpload];
+const LINKED_PARTS: [Part; 4] = [
+    Part::Types,
+    Part::OlderEntries,
+    Part::GrpcSettings,
+    Part::GrpcUpload,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
