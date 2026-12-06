@@ -106,7 +106,7 @@ fn current_program_path() -> io::Result<PathBuf> {
 }
 
 /// The program file in the AppImage (`scripts/linux-release/build-in-container.sh`)
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 const APP_IMAGE_PROGRAM_PATH: &str = "usr/bin/sam-desktop-companion";
 
 /// The AppImage file of a program in an AppImage. The runtime of the
@@ -130,7 +130,7 @@ fn app_image_path() -> Option<PathBuf> {
 /// Only the program file of the AppImage layout in `APPDIR` is the program
 /// of `APPIMAGE`. Else the entries and an update would use the file of a
 /// different program.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn is_program_of_app_image(
     app_image: &std::path::Path,
     app_folder: &std::path::Path,
@@ -223,6 +223,8 @@ fn quote_exec_argument(argument: &str) -> String {
 mod tests {
     use super::*;
 
+    // Linux paths are not absolute on Windows
+    #[cfg(target_os = "linux")]
     #[test]
     fn only_a_program_in_the_folder_of_the_app_image_uses_the_app_image_file() {
         let app_image = PathBuf::from("/home/name/Programs/sam-desktop-companion-x86_64.AppImage");
