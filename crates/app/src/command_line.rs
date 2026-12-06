@@ -105,8 +105,13 @@ fn current_program_path() -> io::Result<PathBuf> {
     std::env::current_exe()
 }
 
+/// The program file in the AppImage (`scripts/linux-release/build-in-container.sh`)
+#[cfg(any(target_os = "linux", test))]
+const APP_IMAGE_PROGRAM_PATH: &str = "usr/bin/sam-desktop-companion";
+
 /// The AppImage file of a program in an AppImage. The runtime of the
-/// AppImage sets `APPIMAGE` and `APPDIR`.
+/// AppImage sets `APPIMAGE` and `APPDIR`. Only a regular file, not a
+/// symbolic link, because an update replaces the file.
 #[cfg(target_os = "linux")]
 fn app_image_path() -> Option<PathBuf> {
     let app_image = PathBuf::from(std::env::var_os("APPIMAGE")?);
@@ -114,20 +119,26 @@ fn app_image_path() -> Option<PathBuf> {
     // TMPDIR), but `current_exe` gives the real path
     let app_folder = std::fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
     let program = std::env::current_exe().ok()?;
-    is_program_of_app_image(&app_image, &app_folder, &program).then_some(app_image)
+    let is_regular_file =
+        std::fs::symlink_metadata(&app_image).is_ok_and(|metadata| metadata.file_type().is_file());
+    (is_regular_file && is_program_of_app_image(&app_image, &app_folder, &program))
+        .then_some(app_image)
 }
 
 /// A program that a different AppImage starts (for example from the
 /// terminal of an AppImage) gets `APPIMAGE` and `APPDIR` of that AppImage.
-/// Only a program file in `APPDIR` is the program of `APPIMAGE`. Else the
-/// entries and an update would use the file of a different program.
+/// Only the program file of the AppImage layout in `APPDIR` is the program
+/// of `APPIMAGE`. Else the entries and an update would use the file of a
+/// different program.
 #[cfg(any(target_os = "linux", test))]
 fn is_program_of_app_image(
     app_image: &std::path::Path,
     app_folder: &std::path::Path,
     program: &std::path::Path,
 ) -> bool {
-    app_image.is_absolute() && app_folder.is_absolute() && program.starts_with(app_folder)
+    app_image.is_absolute()
+        && app_folder.is_absolute()
+        && program == app_folder.join(APP_IMAGE_PROGRAM_PATH)
 }
 
 /// The file that an update replaces. On Linux only an AppImage: else the
@@ -226,6 +237,16 @@ mod tests {
         assert!(!is_program_of_app_image(
             &app_image,
             &app_folder,
+            &PathBuf::from("/home/name/sam-desktop-companion"),
+        ));
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &app_folder,
+            &app_folder.join("usr/bin/other-program"),
+        ));
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &PathBuf::from("/"),
             &PathBuf::from("/home/name/sam-desktop-companion"),
         ));
         assert!(!is_program_of_app_image(
