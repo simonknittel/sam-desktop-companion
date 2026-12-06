@@ -1,5 +1,5 @@
 # Builds, compares and signs a release of the program, and makes a draft
-# release on GitHub. The owner writes the German notes and publishes the
+# release on GitHub. The owner writes the notes and publishes the
 # draft. See docs/releasing.md.
 #
 # Start it manually on main. It releases the version of Cargo.toml. Each

@@ -1,42 +1,42 @@
 <!--
-The template of the German release notes (see docs/releasing.md). The release
+The template of the release notes (see docs/releasing.md). The release
 workflow puts the table of the checksums into the last part and makes the
-draft. Write the parts "Neu", "Verbessert" and "Behoben" before the
-publication, and remove each empty part. "Neue Felder der Game Logs" is
+draft. Write the parts "New", "Improved" and "Fixed" before the
+publication, and remove each empty part. "New fields of the game logs" is
 necessary when a new version of log_entries adds a field. The comments are
 not visible on the release page.
 -->
 
-## Neu
+## New
 
 - 
 
-## Verbessert
+## Improved
 
 - 
 
-## Behoben
+## Fixed
 
 - 
 
-## Neue Felder der Game Logs
+## New fields of the game logs
 
 - 
 
 ## Installation
 
-Lade `sam-desktop-companion.exe` herunter und starte die Datei. Eine Installation ist nicht nötig.
+Download `sam-desktop-companion.exe` and start it. No installation is necessary.
 
-Wenn du den Desktop Companion schon verwendest, bietet er dir das Update selbst an.
+If you already use the desktop companion, it offers the update to you.
 
 ## Linux
 
-Die Linux-Version (`sam-desktop-companion-x86_64.AppImage`) ist experimentell. Wir können sie selbst nicht testen.
+The Linux version (`sam-desktop-companion-x86_64.AppImage`) is experimental. We cannot test it ourselves.
 
-## Prüfsummen (SHA-256)
+## Checksums (SHA-256)
 
-| Datei | SHA-256 |
+| File | SHA-256 |
 | - | - |
 __CHECKSUMS__
 
-Wie du eine Datei prüfst oder das Programm selbst baust, steht unter [Reproducible builds](https://github.com/simonknittel/sam-desktop-companion/blob/main/docs/reproducible-builds.md).
+To check a file or to build the program yourself, see [Reproducible builds](https://github.com/simonknittel/sam-desktop-companion/blob/main/docs/reproducible-builds.md).
