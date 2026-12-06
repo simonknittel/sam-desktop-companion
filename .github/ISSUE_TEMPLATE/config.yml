@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Ideen und Fehler in SAM
+    url: https://github.com/simonknittel/sam/issues
+    about: Ideen zum Remote Control Program und Fehler in SAM selbst meldest du bei SAM.
+  - name: Sicherheitslücke melden
+    url: https://github.com/simonknittel/sam-desktop-companion/security/advisories/new
+    about: Eine Sicherheitslücke meldest du bitte vertraulich und nie in einem öffentlichen Issue.
