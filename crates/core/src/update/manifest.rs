@@ -6,6 +6,7 @@ use serde::Deserialize;
 use url::Url;
 
 use super::version::ReleaseVersion;
+use crate::protocol::is_lowercase_hexadecimal_digit;
 
 /// The public keys of the releases, one file for each key. The release
 /// workflow signs with one of them. Add a new key here in a release before
@@ -20,6 +21,9 @@ const MANIFEST_SCHEMA: u64 = 1;
 /// Far above the size of the program files. A manifest with a larger size is
 /// not valid.
 pub(crate) const MAXIMUM_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The number of hexadecimal digits of a SHA-256
+const SHA256_LENGTH: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
@@ -114,12 +118,13 @@ impl TrustedKeys {
     }
 }
 
-/// The program file of a release for one platform
+/// The program file of a release for one platform. Its name is the file
+/// name of the platform.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReleaseFile {
-    pub name: &'static str,
     pub size: u64,
-    pub sha256: [u8; 32],
+    /// 64 hexadecimal digits in lowercase letters, like `sha256sum`
+    pub sha256: String,
 }
 
 /// A release with a version that is higher than the version of this program
@@ -199,37 +204,15 @@ pub(crate) fn read_manifest(
 /// The program downloads only the file name of the platform, thus a
 /// manifest cannot select a different address
 fn check_file(file: &StoredFile, platform: Platform) -> Option<ReleaseFile> {
-    if file.name != platform.file_name() || !(1..=MAXIMUM_PROGRAM_BYTES).contains(&file.size) {
-        return None;
-    }
-    Some(ReleaseFile {
-        name: platform.file_name(),
-        size: file.size,
-        sha256: parse_sha256(&file.sha256)?,
-    })
-}
-
-/// 64 hexadecimal digits in lowercase letters, like `sha256sum`
-fn parse_sha256(text: &str) -> Option<[u8; 32]> {
-    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
-        return None;
-    };
-    if pairs.len() != 32 {
-        return None;
-    }
-    let mut hash = [0_u8; 32];
-    for (byte, &[high, low]) in hash.iter_mut().zip(pairs) {
-        *byte = (hexadecimal_value(high)? << 4) | hexadecimal_value(low)?;
-    }
-    Some(hash)
-}
-
-fn hexadecimal_value(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
-    }
+    let is_sha256 = file.sha256.len() == SHA256_LENGTH
+        && file.sha256.bytes().all(is_lowercase_hexadecimal_digit);
+    (file.name == platform.file_name()
+        && (1..=MAXIMUM_PROGRAM_BYTES).contains(&file.size)
+        && is_sha256)
+        .then(|| ReleaseFile {
+            size: file.size,
+            sha256: file.sha256.clone(),
+        })
 }
 
 #[cfg(test)]
@@ -245,11 +228,21 @@ mod tests {
     }
 
     #[test]
-    fn reads_only_a_sha256_in_lowercase_letters() {
+    fn accepts_only_a_sha256_in_lowercase_letters() {
         let hash = "7c1f668681f24e3096d8e7b2ab6bebd52a489731b3a8ce9bd3b954e117430b7c";
-        assert_eq!(parse_sha256(hash).unwrap()[..2], [0x7c, 0x1f]);
-        assert_eq!(parse_sha256(&hash.to_uppercase()), None);
-        assert_eq!(parse_sha256(&hash[..62]), None);
-        assert_eq!(parse_sha256(&hash.replacen("7c", "+1", 1)), None);
+        let platform = Platform::LinuxX86_64;
+        let check = |sha256: &str| {
+            let file = StoredFile {
+                platform: platform.manifest_name().to_owned(),
+                name: platform.file_name().to_owned(),
+                size: 1,
+                sha256: sha256.to_owned(),
+            };
+            check_file(&file, platform).map(|file| file.sha256)
+        };
+        assert_eq!(check(hash).as_deref(), Some(hash));
+        assert_eq!(check(&hash.to_uppercase()), None);
+        assert_eq!(check(&hash[..62]), None);
+        assert_eq!(check(&hash.replacen("7c", "+1", 1)), None);
     }
 }

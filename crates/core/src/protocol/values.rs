@@ -35,7 +35,7 @@ pub(crate) fn utf16_length(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-fn is_lowercase_hexadecimal_digit(byte: u8) -> bool {
+pub(crate) fn is_lowercase_hexadecimal_digit(byte: u8) -> bool {
     byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
 }
 

@@ -23,15 +23,15 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckReason {
-    Schedule,
-    /// The relay refused this version
-    UpdateNecessary,
+    /// The schedule, or the relay refused this version: a failure does not
+    /// show
+    Background,
     /// The button "Nach Updates suchen": a failure shows
     Owner,
 }
 
 /// The result of the last check that the tab "Einstellungen" shows. A
-/// failed check of the schedule does not change it: the next check tries
+/// failed check in the background does not change it: the next check tries
 /// again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckResult {
@@ -99,7 +99,7 @@ impl Updater {
                 cx.background_executor().timer(FIRST_CHECK_DELAY).await;
                 loop {
                     let is_running = this
-                        .update(cx, |updater, cx| updater.check(CheckReason::Schedule, cx))
+                        .update(cx, |updater, cx| updater.check(CheckReason::Background, cx))
                         .is_ok();
                     if !is_running {
                         return;
@@ -238,13 +238,12 @@ impl Updater {
             return;
         }
         self.installation = Installation::Running;
-        let installed_file = program_file.clone();
         let installing =
-            tokio_bridge::spawn(cx, async move { client.install(&installed_file).await });
+            tokio_bridge::spawn(cx, async move { client.install(&program_file).await });
         self._installation_task = Some(cx.spawn(async move |this, cx| {
             let result = installing.await;
             let _ = this.update(cx, |updater, cx| match result {
-                Ok(result) => updater.finish_installation(result, program_file, cx),
+                Ok(result) => updater.finish_installation(result, cx),
                 Err(_) => {
                     tracing::error!("the installation of the update stopped with a panic");
                     updater.installation = Installation::Failed(InstallationProblem::Failed);
@@ -258,14 +257,15 @@ impl Updater {
     fn finish_installation(
         &mut self,
         result: Result<Option<ReleaseVersion>, InstallError>,
-        program_file: PathBuf,
         cx: &mut Context<Self>,
     ) {
         match result {
             // The installation stays running until the program quits
             Ok(Some(version)) => {
                 tracing::info!(%version, "the update is installed: the new version starts");
-                cx.emit(UpdateInstalled { program_file });
+                if let Some(program_file) = self.program_file.clone() {
+                    cx.emit(UpdateInstalled { program_file });
+                }
             }
             Ok(None) => {
                 tracing::info!("the newest release is not newer than this program");

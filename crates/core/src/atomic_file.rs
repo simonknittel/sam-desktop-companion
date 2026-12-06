@@ -6,14 +6,15 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-const TEMPORARY_FILE_SUFFIX: &str = ".tmp";
-
 /// The temporary file of [`write_atomically`]: in the same folder, because a
 /// rename to a different file system is not atomic
-fn get_temporary_path(path: &Path) -> PathBuf {
-    let mut temporary_path = OsString::from(path.as_os_str());
-    temporary_path.push(TEMPORARY_FILE_SUFFIX);
-    PathBuf::from(temporary_path)
+const TEMPORARY_FILE_SUFFIX: &str = ".tmp";
+
+/// The path of a file in the same folder, for example a temporary file
+pub(crate) fn path_with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut path = OsString::from(path.as_os_str());
+    path.push(suffix);
+    PathBuf::from(path)
 }
 
 /// Writes a temporary file in the same folder and renames it, thus a crash
@@ -23,7 +24,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::create_dir_all(folder)?;
     }
 
-    let temporary_path = get_temporary_path(path);
+    let temporary_path = path_with_suffix(path, TEMPORARY_FILE_SUFFIX);
     let result = File::create(&temporary_path)
         .and_then(|mut file| {
             file.write_all(bytes)?;

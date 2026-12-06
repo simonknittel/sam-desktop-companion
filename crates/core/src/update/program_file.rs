@@ -2,12 +2,13 @@
 //! new file is in the folder of the program file, thus the rename is
 //! atomic. The program never writes into the program file itself.
 
-use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
+
+use crate::atomic_file::path_with_suffix;
 
 /// Antivirus programs can lock a new file for a short time
 const RENAME_ATTEMPTS: u32 = 5;
@@ -18,21 +19,15 @@ const RENAME_RETRY_DELAY: Duration = Duration::from_millis(500);
 const REMOVAL_ATTEMPTS: u32 = 20;
 const REMOVAL_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-fn with_suffix(program_file: &Path, suffix: &str) -> PathBuf {
-    let mut path = OsString::from(program_file.as_os_str());
-    path.push(suffix);
-    PathBuf::from(path)
-}
-
 /// The download of a new release, until the replacement
 pub(crate) fn download_path(program_file: &Path) -> PathBuf {
-    with_suffix(program_file, ".download")
+    path_with_suffix(program_file, ".download")
 }
 
 /// Windows: the running program file after the replacement. The next start
 /// removes it.
 fn previous_program_path(program_file: &Path) -> PathBuf {
-    with_suffix(program_file, ".old")
+    path_with_suffix(program_file, ".old")
 }
 
 fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {

@@ -21,8 +21,7 @@ pub use manifest::{AvailableUpdate, KeyNotValidError, ManifestError, Platform, T
 pub use program_file::remove_leftover_files;
 pub use version::ReleaseVersion;
 
-use crate::http::{USER_AGENT, read_body};
-use crate::tls::load_client_configuration;
+use crate::http::{client_builder, read_body};
 use manifest::{ReleaseFile, read_manifest};
 use program_file::{download_path, replace_program_file};
 
@@ -54,8 +53,6 @@ const SIGNATURE_FILE_NAME: &str = "release-manifest.json.minisig";
 /// broken answer cannot fill the memory
 const MAXIMUM_MANIFEST_BYTES: usize = 64 * 1024;
 const MAXIMUM_SIGNATURE_BYTES: usize = 4 * 1024;
-
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// For the manifest and its signature, from the start of the connection to
 /// the end of the answer
@@ -165,10 +162,6 @@ impl UpdateClient {
         )))
     }
 
-    pub fn current_version(&self) -> ReleaseVersion {
-        self.current_version
-    }
-
     /// None when the newest release is not newer than this program
     pub async fn check(&self) -> Result<Option<AvailableUpdate>, CheckError> {
         let manifest = self
@@ -226,17 +219,13 @@ impl UpdateClient {
     async fn client(&self) -> Result<&Client, CheckError> {
         self.http
             .get_or_try_init(|| async {
-                let tls_configuration = load_client_configuration()
-                    .await
-                    .map_err(|_| CheckError::Client)?;
                 // GitHub redirects to the storage of the files. Each redirect
                 // of an https address must also use https.
-                Client::builder()
-                    .tls_backend_preconfigured(tls_configuration)
+                client_builder()
+                    .await
+                    .map_err(|_| CheckError::Client)?
                     .https_only(self.base_url.scheme() == "https")
-                    .connect_timeout(CONNECT_TIMEOUT)
                     .read_timeout(READ_TIMEOUT)
-                    .user_agent(USER_AGENT)
                     .build()
                     .map_err(|_| CheckError::Client)
             })
@@ -276,7 +265,7 @@ impl UpdateClient {
         mut output: tokio::fs::File,
     ) -> Result<(), InstallError> {
         let mut response = self
-            .get(release_file.name)
+            .get(self.platform.file_name())
             .await?
             .send()
             .await
@@ -309,7 +298,7 @@ impl UpdateClient {
         if size != release_file.size {
             return Err(InstallError::SizeNotValid);
         }
-        if hasher.finalize()[..] != release_file.sha256[..] {
+        if format!("{:x}", hasher.finalize()) != release_file.sha256 {
             return Err(InstallError::Sha256NotValid);
         }
         output.sync_all().await.map_err(InstallError::NotWritten)

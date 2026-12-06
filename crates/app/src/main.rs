@@ -434,7 +434,7 @@ fn run_program(
         .detach();
     cx.subscribe(&companion, |_, _: &UpdateNecessary, cx| {
         updater::updater(cx).update(cx, |updater, cx| {
-            updater.check(CheckReason::UpdateNecessary, cx);
+            updater.check(CheckReason::Background, cx);
         });
     })
     .detach();

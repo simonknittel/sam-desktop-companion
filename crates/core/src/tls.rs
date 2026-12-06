@@ -1,6 +1,6 @@
 //! The TLS configuration of the clients of the program (the channel and the
-//! HTTP requests to SAM): rustls with ring and the root certificates of the
-//! operating system
+//! HTTP clients): rustls with ring and the root certificates of the operating
+//! system
 
 use std::sync::Arc;
 
