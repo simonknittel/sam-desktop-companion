@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+{{!--
+  The template of cargo-about for THIRD-PARTY-LICENSES.html. After a change,
+  make the file again with scripts/update-third-party-licenses.sh. The script
+  puts the text of crates/app/assets/fonts/OFL.txt in place of the word
+  ROBOTO_MONO_LICENSE in the part "Schriftart".
+--}}
+<!-- scripts/update-third-party-licenses.sh makes this file from about.hbs. Do not change it by hand. -->
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lizenzen – SAM Desktop Companion</title>
+<style>
+:root { color-scheme: light dark; }
+body { margin: 0; font-family: system-ui, sans-serif; line-height: 1.5; }
+main { max-width: 60rem; margin: 0 auto; padding: 1rem 1.5rem 3rem; }
+h2 { margin-top: 2.5rem; }
+section { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #8884; }
+ul.crates { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; padding-left: 0; list-style: none; }
+pre { padding: 1rem; border-radius: 0.25rem; background: #8882; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.875rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Lizenzen</h1>
+<p>Der SAM Desktop Companion ist freie Software: Du darfst ihn unter den Bedingungen der <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU Affero General Public License, Version 3</a> weitergeben und verändern. Er wird ohne jede Gewährleistung bereitgestellt. Den Quellcode findest du auf <a href="https://github.com/simonknittel/sam-desktop-companion">GitHub</a>.</p>
+<p>Außerdem enthält der Desktop Companion eine Schriftart und Bibliotheken von anderen Projekten. Hier findest du ihre Lizenzen. Über den Link einer Bibliothek findest du auch ihren Quellcode.</p>
+
+<h2>Schriftart</h2>
+<section>
+<h3>Roboto Mono</h3>
+<p>SIL Open Font License 1.1 – <a href="https://github.com/googlefonts/RobotoMono">github.com/googlefonts/RobotoMono</a></p>
+<pre lang="en">
+ROBOTO_MONO_LICENSE
+</pre>
+</section>
+
+<h2>Bibliotheken</h2>
+<ul>
+{{#each overview}}
+<li><a href="#{{id}}">{{name}}</a> ({{count}})</li>
+{{/each}}
+</ul>
+{{#each licenses}}
+<section>
+<h3{{#if first_of_kind}} id="{{id}}"{{/if}}>{{name}}</h3>
+<p>Verwendet von:</p>
+<ul class="crates">
+{{#each used_by}}
+<li><a href="https://crates.io/crates/{{crate.name}}/{{crate.version}}">{{crate.name}} {{crate.version}}</a></li>
+{{/each}}
+</ul>
+<pre lang="en">{{text}}</pre>
+</section>
+{{/each}}
+</main>
+</body>
+</html>

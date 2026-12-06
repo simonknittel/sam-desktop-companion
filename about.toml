@@ -1,0 +1,77 @@
+# The configuration of cargo-about for THIRD-PARTY-LICENSES.html. Make the
+# file again with scripts/update-third-party-licenses.sh after each change of
+# this file, of about.hbs or of Cargo.lock.
+
+# The licenses that a dependency of the program can have. cargo-about stops
+# for a dependency without an accepted license. Before you add a license,
+# make sure that the AGPL-3.0 of the program agrees with it. The order is the
+# priority: when a dependency gives a choice (for example "MIT OR
+# Apache-2.0"), the file contains the first license of this list.
+accepted = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Unicode-3.0",
+    "BSL-1.0",
+    "MIT-0",
+    "CC0-1.0",
+    "Unlicense",
+    "MPL-2.0",
+]
+
+# The Windows program and the Linux program. cargo-about evaluates the
+# targets together. Thus the file also names some dependencies that neither
+# program contains, for example dwrote: zed-font-kit uses it on Windows, but
+# only the Linux program contains zed-font-kit. More notices do no harm.
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+# Only the dependencies that are in the program
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# The crates of this workspace are not third-party software
+private = { ignore = true }
+
+# The configuration of single crates must come last. A clarification gives
+# the license files of a crate, with the SHA-256 of each text. When a new
+# version of the crate changes a text, cargo-about writes a warning, and the
+# script stops. Then make sure of the license, and change the SHA-256.
+
+# The icons of GPUI Kit are from Lucide (ISC), and some of them are from
+# Feather (MIT). The crate has these licenses only in LICENSE-LUCIDE, and
+# cargo-about does not find them there.
+[gpui-kit-assets.clarify]
+license = "Apache-2.0 AND ISC AND MIT"
+
+[[gpui-kit-assets.clarify.files]]
+path = "LICENSE-LUCIDE"
+license = "ISC"
+start = "ISC License"
+end = "PERFORMANCE OF THIS SOFTWARE."
+checksum = "bb4e713d5d93acd16e464fedb99d294f779e6b1bc984357aac96d9524aedcb8c"
+
+[[gpui-kit-assets.clarify.files]]
+path = "LICENSE-LUCIDE"
+license = "MIT"
+start = "The following Lucide icons are derived from the Feather project"
+checksum = "b5e665ef74d9f58eff9140502a615d9438edb7ef96af3bc4ab1fdad7ddc8ad73"
+
+# Without a clarification, cargo-about does not find the license files of
+# these crates, and uses the general text of the license without their
+# copyright notices
+[exr.clarify]
+license = "BSD-3-Clause"
+
+[[exr.clarify.files]]
+path = "LICENSE.md"
+checksum = "97e4d3aa7a9e8ac31979c16ca8bb2b628a9cb72c3362185ad2bf4ad77f43551f"
+
+[sha1_smol.clarify]
+license = "BSD-3-Clause"
+
+[[sha1_smol.clarify.files]]
+path = "LICENSE"
+checksum = "282a21b0710441c364025461a447362daf18f5798a7b72ae2f801a2aa536da51"

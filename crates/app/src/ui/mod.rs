@@ -7,6 +7,7 @@ mod background;
 mod components;
 mod connector_tabs;
 mod folder_selection;
+mod licenses_part;
 mod message_window;
 mod older_entries_part;
 mod onboarding;

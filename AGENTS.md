@@ -7,6 +7,7 @@ The issues of the program (for example a bug report) go into this repository. Th
 - Use Conventional Commits for commit messages.
 - Write documentation and code comments in ASD-STE100 Simplified Technical English. Do not use abbreviations in names.
 - Give each dependency an exact version in its `Cargo.toml` (for example `=1.2.3`). `Cargo.lock` is in the repository. Each version must be 7 days old or older, also each version that `Cargo.lock` gets for an indirect dependency. `scripts/check-dependency-age.py` lists the versions that are too new.
+- After each change of `Cargo.lock`, run `scripts/update-third-party-licenses.sh`, and commit `THIRD-PARTY-LICENSES.html` ([CONTRIBUTING.md](./CONTRIBUTING.md#third-party-licenses)).
 - GPUI and GPUI Kit change their API often, and your training data knows older versions. Before you use an API of GPUI or GPUI Kit, read the source of the pinned version in the Cargo cache (`~/.cargo/registry/src/*/gpui-kit-<version>/`, `gpui-component-<version>/`, `gpui-pre-<version>/`). Do not use an API from memory.
 - `shared/` is a copy of the shared definitions and the shared test data of SAM. Do not change it by hand. Change the source in SAM, and then copy it with `scripts/sync-shared-definitions.sh`.
 - Before a commit, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings` (the only check of the Windows code in WSL2, see [CONTRIBUTING.md](./CONTRIBUTING.md#commands)) and `cargo test`.
