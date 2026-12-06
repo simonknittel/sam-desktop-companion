@@ -23,7 +23,7 @@ Do these steps one time, before the first release:
 1. Add the repository secret `SAM_DEFAULT_BASE_URL`: the SAM address of the programs.
 2. Make the environment `release`: the owner as the required reviewer, and only the branch `main` as the deployment branch. Add the secret `MINISIGN_SECRET_KEY` to the environment: the full content of the secret key file of minisign. Make the key without a password (`minisign -G -W`), because the workflow cannot type a password. Keep a copy of the secret key outside of GitHub.
 3. Turn on the immutable releases of GitHub. Then nobody can change the files or the tag of a published release.
-4. Add a ruleset for the tags `v*`: no update and no deletion.
+4. Add a ruleset for the tags `v*`: restrict the creation, the update and the deletion, with the role "Repository admin" in the bypass list. Then only the owner can make a tag `v*`, also when the owner publishes a draft.
 
 ## Make a release
 
@@ -36,20 +36,24 @@ Do these steps one time, before the first release:
 7. Write the notes of the draft in German, because the users speak German. The template is [`.github/release-notes-template.md`](../.github/release-notes-template.md):
    - Write the parts "Neu", "Verbessert" and "Behoben" for the users: short, plain, and without technical details. Remove each empty part.
    - "Neue Felder der Game Logs": name each new field of the capability `log_entries`. A new field leaves the computer without a new question, thus the users learn it from these notes (decision 43 of the [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#decisions)). To find the new fields, compare the shared definitions with the previous release: `git diff v<previous version> -- shared/definitions/`. Remove the part when there is no new field.
-8. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files.
-9. Check the published release:
+8. Check the files of the draft before you publish it. Each token with write access to the repository can change the files of a draft, and the published files cannot change. In the root of the repository, on the commit of the build:
 
    ```bash
    gh release download v<version> --repo simonknittel/sam-desktop-companion --dir release
    cd release
    minisign -V -p ../release-keys/<key id>.pub -m release-manifest.json
    sha256sum --check SHA256SUMS
+   python3 -I -c 'import json; print(json.load(open("release-manifest.json"))["commit"])'
    ```
+
+   The last command must give the commit of the build (`git rev-parse HEAD`).
+9. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files.
 
 ## A failed or a wrong release
 
-- A run that stops makes no release. Correct the cause, and start the workflow again.
-- Delete a wrong draft. A draft has no effect: GitHub never gives a draft to the programs.
+- A run that stops before the job "Sign" makes no release. Correct the cause, and start the workflow again.
+- Never use a version again after the job "Sign" ran for it. The signature of the release manifest stays valid also when you delete the draft, and the artifacts of the run stay downloadable for 7 days. Thus delete the draft, change the version in `Cargo.toml` to a higher version, and start the workflow again. The check of the version does not find a deleted draft, thus you must do this yourself.
+- GitHub never gives a draft to the programs.
 - A published release cannot change. To correct it, publish a release with a higher version. The programs offer only higher versions, thus a release that a program installed stays on that computer until the next release.
 
 ## Change the release key
