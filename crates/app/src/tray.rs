@@ -1,16 +1,20 @@
 //! The tray icon with its menu. A click on the icon opens the main window.
 
+use companion_core::update::ReleaseVersion;
 use gpui_kit::{App, Global, Image, ImageFormat, MenuItem, actions};
 use gpui_tray::{Icon, Tray};
 
 use crate::companion;
-use crate::texts::tray_tooltip;
+use crate::texts::{tray_tooltip, update_menu_item_text};
+use crate::updater::{self, Installation};
 
 actions!(
     sam_desktop_companion,
     [
         /// Opens the main window, or brings it to the front
         OpenMainWindow,
+        /// Opens the main window and installs the offered update
+        InstallUpdate,
         /// Quits the runtime and the program
         QuitProgram
     ]
@@ -27,11 +31,23 @@ fn current_tooltip(cx: &App) -> String {
     tray_tooltip(companion::companion(cx).read(cx).connection_state())
 }
 
+/// The version of the menu item of the update. None while no update is
+/// offered, and during the installation.
+fn offered_version(cx: &App) -> Option<ReleaseVersion> {
+    let updater = updater::updater(cx).read(cx);
+    if updater.installation() == Installation::Running {
+        return None;
+    }
+    updater.offer().map(|offer| offer.version)
+}
+
 struct GlobalTray {
     tray: Tray,
-    /// The program changes the tray only when the tooltip changed: the
-    /// runtime gives a new snapshot at each new line of the game.
+    /// The program changes the tray only when the tooltip or the menu
+    /// changed: the runtime gives a new snapshot at each new line of the
+    /// game.
     tooltip: String,
+    offered_version: Option<ReleaseVersion>,
 }
 
 impl Global for GlobalTray {}
@@ -40,6 +56,7 @@ impl Global for GlobalTray {}
 /// without a session bus
 pub fn create(cx: &mut App) -> bool {
     let tooltip = current_tooltip(cx);
+    let offered_version = offered_version(cx);
     let image = Image::from_bytes(ImageFormat::Svg, ICON_SVG.to_vec());
     let tray = Icon::from_gpui(&image, cx).build().and_then(|icon| {
         Tray::builder()
@@ -52,7 +69,11 @@ pub fn create(cx: &mut App) -> bool {
     });
     match tray {
         Ok(tray) => {
-            cx.set_global(GlobalTray { tray, tooltip });
+            cx.set_global(GlobalTray {
+                tray,
+                tooltip,
+                offered_version,
+            });
             true
         }
         Err(error) => {
@@ -62,12 +83,17 @@ pub fn create(cx: &mut App) -> bool {
     }
 }
 
-fn build_menu(_cx: &mut App) -> Vec<MenuItem> {
-    vec![
-        MenuItem::action("Öffnen", OpenMainWindow),
-        MenuItem::separator(),
-        MenuItem::action("Beenden", QuitProgram),
-    ]
+fn build_menu(cx: &mut App) -> Vec<MenuItem> {
+    let mut items = vec![MenuItem::action("Öffnen", OpenMainWindow)];
+    if let Some(version) = offered_version(cx) {
+        items.push(MenuItem::action(
+            update_menu_item_text(version),
+            InstallUpdate,
+        ));
+    }
+    items.push(MenuItem::separator());
+    items.push(MenuItem::action("Beenden", QuitProgram));
+    items
 }
 
 /// After each change of the state of the program
@@ -75,15 +101,22 @@ pub fn update(cx: &mut App) {
     let Some(current) = cx.try_global::<GlobalTray>() else {
         return;
     };
-    let tooltip = current_tooltip(cx);
-    if tooltip == current.tooltip {
-        return;
-    }
     let tray = current.tray.clone();
-    if let Err(error) = tray.set_tooltip(Some(tooltip.clone()), cx) {
-        tracing::warn!(%error, "the tray icon did not change");
+    let tooltip = current_tooltip(cx);
+    if tooltip != current.tooltip {
+        if let Err(error) = tray.set_tooltip(Some(tooltip.clone()), cx) {
+            tracing::warn!(%error, "the tray icon did not change");
+        }
+        cx.global_mut::<GlobalTray>().tooltip = tooltip;
     }
-    cx.global_mut::<GlobalTray>().tooltip = tooltip;
+
+    let offered_version = offered_version(cx);
+    if offered_version != cx.global::<GlobalTray>().offered_version {
+        if let Err(error) = tray.refresh_menu(cx) {
+            tracing::warn!(%error, "the menu of the tray icon did not change");
+        }
+        cx.global_mut::<GlobalTray>().offered_version = offered_version;
+    }
 }
 
 /// A Linux desktop shows the tray only with a host of the StatusNotifierItem

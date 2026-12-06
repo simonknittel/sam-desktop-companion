@@ -12,9 +12,11 @@ use companion_core::login::{
 };
 use companion_core::protocol::RelayCloseReason;
 use companion_core::runtime::{LogEntryTypeCategory, OlderEntriesError, RuntimeProblem};
+use companion_core::update::ReleaseVersion;
 
 use crate::PROGRAM_NAME;
 use crate::companion::{ConnectionState, FolderSelectionProblem, PreparationProblem};
+use crate::updater::{CheckResult, InstallationProblem};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteTone {
@@ -212,6 +214,43 @@ pub fn tray_tooltip(connection_state: Option<ConnectionState>) -> String {
     match connection_state {
         Some(state) => format!("{PROGRAM_NAME}: {}", connection_state_text(state)),
         None => PROGRAM_NAME.to_owned(),
+    }
+}
+
+pub fn update_available_text(version: ReleaseVersion) -> String {
+    format!("Version {version} ist verfügbar.")
+}
+
+pub fn update_installation_text(version: ReleaseVersion) -> String {
+    format!("Version {version} wird installiert …")
+}
+
+/// The first window after an update. This program is the new version.
+pub fn updated_text() -> String {
+    format!("Aktualisiert auf Version {}.", env!("CARGO_PKG_VERSION"))
+}
+
+pub fn update_menu_item_text(version: ReleaseVersion) -> String {
+    format!("Auf Version {version} aktualisieren")
+}
+
+pub fn installation_problem_text(problem: InstallationProblem) -> &'static str {
+    match problem {
+        InstallationProblem::FolderNotWritable => {
+            "Der SAM Desktop Companion kann sich in seinem Ordner nicht selbst aktualisieren. Lade die neue Version von der Download-Seite herunter und ersetze damit die alte Datei."
+        }
+        InstallationProblem::Failed => {
+            "Das Update hat nicht geklappt. Lade die neue Version von der Download-Seite herunter und ersetze damit die alte Datei."
+        }
+    }
+}
+
+pub fn check_result_text(result: CheckResult) -> &'static str {
+    match result {
+        CheckResult::UpToDate => "Du hast die neueste Version.",
+        CheckResult::Failed => {
+            "Die Suche nach Updates hat nicht geklappt. Versuche es später erneut."
+        }
     }
 }
 

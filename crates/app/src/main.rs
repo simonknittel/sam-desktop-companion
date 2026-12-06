@@ -21,10 +21,11 @@ mod third_party_licenses;
 mod tokio_bridge;
 mod tray;
 mod ui;
+mod updater;
 mod url_scheme;
 mod window_request;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use companion_core::login::{Login, LoginDefinitions};
 use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
@@ -32,16 +33,19 @@ use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
     SingleCopyLockError, start_diagnostics_log,
 };
+use companion_core::update::{ReleaseVersion, UpdateClient};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Global, QuitMode, WeakEntity, WindowBounds, WindowId,
     WindowOptions, px, size,
 };
 
-use crate::arguments::Arguments;
-use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded};
+use crate::arguments::{Arguments, UPDATED_ARGUMENT};
+use crate::command_line::ProgramCommand;
+use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
 use crate::tokio_bridge::TokioRuntime;
-use crate::tray::{OpenMainWindow, QuitProgram};
+use crate::tray::{InstallUpdate, OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
+use crate::updater::{CheckReason, GlobalUpdater, Restart, UpdateFound, UpdateInstalled, Updater};
 use crate::url_scheme::UrlScheme;
 use crate::window_request::WindowRequest;
 
@@ -144,6 +148,7 @@ fn prepare(
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         is_autostart = arguments.is_autostart,
+        is_updated = arguments.is_updated,
         ?window_request,
         "the program started"
     );
@@ -226,8 +231,9 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
         ..Default::default()
     };
     let companion = companion::companion(cx);
+    let updater = updater::updater(cx);
     match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| MainWindow::new(companion, has_tray, window, cx))
+        cx.new(|cx| MainWindow::new(companion, updater, has_tray, window, cx))
     }) {
         Ok((handle, view)) => {
             #[cfg(windows)]
@@ -269,6 +275,7 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     state.handle = None;
     state.view = None;
     let has_tray = state.has_tray;
+    updater::updater(cx).update(cx, |updater, cx| updater.hide_updated_note(cx));
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
     let companion = companion::companion(cx).read(cx);
     if !has_tray || !companion.keeps_running_in_tray() || !companion.is_set_up() {
@@ -295,9 +302,70 @@ fn quit_program(cx: &mut App) {
     companion::companion(cx).update(cx, |companion, cx| companion.quit_program(cx));
 }
 
+/// The window shows the installation and its errors
+fn install_update(cx: &mut App) {
+    open_main_window(cx);
+    updater::updater(cx).update(cx, |updater, cx| updater.install(cx));
+}
+
 fn register_actions(cx: &mut App) {
     cx.on_action(|_: &OpenMainWindow, cx| open_main_window(cx));
+    cx.on_action(|_: &InstallUpdate, cx| install_update(cx));
     cx.on_action(|_: &QuitProgram, cx| quit_program(cx));
+}
+
+/// None when the program does not look for updates
+fn create_update_client() -> Option<UpdateClient> {
+    match UpdateClient::for_this_program() {
+        Ok(Some(client)) => Some(client),
+        Ok(None) => {
+            tracing::info!("this program does not look for updates");
+            None
+        }
+        Err(error) => {
+            tracing::error!(%error, "this program cannot look for updates");
+            None
+        }
+    }
+}
+
+/// While the program runs only in the tray, a notification tells the new
+/// version
+fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
+    let state = cx.global::<MainWindowState>();
+    if state.handle.is_none() && state.has_tray {
+        companion::companion(cx).update(cx, |companion, cx| {
+            companion.notify_update_available(version, cx);
+        });
+    }
+}
+
+/// The new copy gets the SAM address of this copy and no `--autostart`, thus
+/// it opens its window and tells the new version
+fn restart_after_update(address: &SamAddress, program_file: PathBuf, cx: &mut App) {
+    let command = ProgramCommand::new(address, program_file).with_argument(UPDATED_ARGUMENT);
+    cx.global::<Restart>().request(command);
+    quit_program(cx);
+}
+
+fn start_updater(address: SamAddress, is_updated: bool, cx: &mut App) {
+    let updater = cx.new(|cx| {
+        Updater::new(
+            create_update_client(),
+            command_line::replaceable_program_path(),
+            is_updated,
+            cx,
+        )
+    });
+    cx.set_global(GlobalUpdater(updater.clone()));
+    cx.subscribe(&updater, |_, event: &UpdateFound, cx| {
+        notify_found_update(event.0, cx);
+    })
+    .detach();
+    cx.subscribe(&updater, move |_, event: &UpdateInstalled, cx| {
+        restart_after_update(&address, event.program_file.clone(), cx);
+    })
+    .detach();
 }
 
 /// The running copy opens its window for a second start
@@ -341,6 +409,7 @@ fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
     window_request: Option<WindowRequest>,
+    is_updated: bool,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
@@ -349,6 +418,7 @@ fn run_program(
         Some(url_scheme) => register_url_scheme(url_scheme.clone(), program.address.clone(), cx),
         None => tracing::error!("the shared definitions have no valid open URL"),
     }
+    start_updater(program.address.clone(), is_updated, cx);
     let companion = cx.new(|cx| Companion::new(program, cx));
     cx.set_global(GlobalCompanion(companion.clone()));
     register_actions(cx);
@@ -360,6 +430,14 @@ fn run_program(
         has_tray,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
+    cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
+        .detach();
+    cx.subscribe(&companion, |_, _: &UpdateNecessary, cx| {
+        updater::updater(cx).update(cx, |updater, cx| {
+            updater.check(CheckReason::UpdateNecessary, cx);
+        });
+    })
+    .detach();
     cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
         // With an open window, the onboarding shows the sign-in
         if cx.global::<MainWindowState>().handle.is_none() {
@@ -470,15 +548,28 @@ fn main() {
             diagnostics_log,
         }) => {
             let tokio_handle = tokio.handle();
+            let restart = Restart::default();
+            let requested_restart = restart.clone();
+            let is_updated = arguments.is_updated;
             application(QuitMode::Explicit).run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
-                run_program(start, tokio_handle, window_request, cx);
+                cx.set_global(requested_restart);
+                run_program(start, tokio_handle, window_request, is_updated, cx);
             });
             tracing::info!("the program ended");
+            // Also ends the endpoint of the hand-over
             tokio.shut_down();
-            // The lock and the log stay until the end
+            // The lock and the log stay until the end. The new version after
+            // an update starts only after the release of the lock: else it
+            // gives its start to this copy, and ends.
             drop(lock);
+            if let Some(command) = restart.take() {
+                match command.spawn() {
+                    Ok(()) => tracing::info!("the new version started"),
+                    Err(error) => tracing::error!(%error, "the new version did not start"),
+                }
+            }
             drop(diagnostics_log);
         }
         Err(problem) => {

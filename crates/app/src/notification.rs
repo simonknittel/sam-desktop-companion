@@ -11,10 +11,12 @@
 //!   `ActionInvoked` needs a connection that waits until the owner closes
 //!   the notification, also for hours.
 
+use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 
 use companion_core::settings::SamAddress;
+use companion_core::update::ReleaseVersion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notification {
@@ -25,13 +27,19 @@ pub enum Notification {
     /// The sign-in ended while the window was closed. A click opens the
     /// window (Windows).
     SignInEnded,
+    /// A new version is available while the window is closed. A click opens
+    /// the window with the offer (Windows).
+    UpdateAvailable(ReleaseVersion),
 }
 
 impl Notification {
-    fn title(self) -> &'static str {
+    fn title(self) -> Cow<'static, str> {
         match self {
-            Self::BackgroundRun => "SAM Desktop Companion läuft im Hintergrund.",
-            Self::SignInEnded => "Du bist im SAM Desktop Companion abgemeldet.",
+            Self::BackgroundRun => "SAM Desktop Companion läuft im Hintergrund.".into(),
+            Self::SignInEnded => "Du bist im SAM Desktop Companion abgemeldet.".into(),
+            Self::UpdateAvailable(version) => {
+                format!("Version {version} des SAM Desktop Companions ist verfügbar.").into()
+            }
         }
     }
 
@@ -45,6 +53,12 @@ impl Notification {
             }
             Self::SignInEnded => {
                 "Öffne das Fenster über das Symbol im Infobereich, um dich neu anzumelden."
+            }
+            Self::UpdateAvailable(_) if cfg!(windows) => {
+                "Ein Klick öffnet das Fenster, damit du das Update installieren kannst."
+            }
+            Self::UpdateAvailable(_) => {
+                "Öffne das Fenster über das Symbol im Infobereich, um das Update zu installieren."
             }
         }
     }
@@ -130,7 +144,8 @@ mod platform {
         let binding = document.CreateElement(h!("binding"))?;
         binding.SetAttribute(h!("template"), h!("ToastGeneric"))?;
         visual.AppendChild(&binding)?;
-        for text in [notification.title(), notification.body()] {
+        let title = notification.title();
+        for text in [title.as_ref(), notification.body()] {
             let element = document.CreateElement(h!("text"))?;
             element.SetInnerText(&HSTRING::from(text))?;
             binding.AppendChild(&element)?;
@@ -168,11 +183,12 @@ mod platform {
         // The arguments of `Notify`: the program name, the id of a
         // notification to replace (0: none), the icon, the summary, the body,
         // the actions, the hints and the timeout
+        let title = notification.title();
         let arguments = (
             crate::PROGRAM_NAME,
             0_u32,
             "",
-            notification.title(),
+            title.as_ref(),
             notification.body(),
             Vec::<&str>::new(),
             HashMap::<&str, Variant<'_>>::new(),

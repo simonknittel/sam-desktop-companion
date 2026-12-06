@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use companion_core::channel::{ChannelStatus, ConnectionTokenError};
+use companion_core::channel::{ChannelCloseReason, ChannelStatus, ConnectionTokenError};
 use companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS;
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
-use companion_core::protocol::RuntimeVersion;
+use companion_core::protocol::{RelayCloseReason, RuntimeVersion};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
     UserConfigurationRequestId, UserConfigurationWrite,
@@ -20,12 +20,14 @@ use companion_core::runtime::{
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
 };
+use companion_core::update::ReleaseVersion;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Global, PathPromptOptions, Task,
 };
 
 use crate::autostart;
 use crate::notification::{self, Notification};
+use crate::texts::shown_close_reason;
 use crate::third_party_licenses;
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
@@ -166,6 +168,16 @@ pub struct SignInEnded;
 
 impl EventEmitter<SignInEnded> for Companion {}
 
+/// The relay refused this version of the program
+pub struct UpdateNecessary;
+
+impl EventEmitter<UpdateNecessary> for Companion {}
+
+fn is_update_necessary(snapshot: &RuntimeSnapshot) -> bool {
+    shown_close_reason(&snapshot.channel)
+        == Some(ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary))
+}
+
 /// The companion of the program, for the actions of the tray
 pub struct GlobalCompanion(pub Entity<Companion>);
 
@@ -286,6 +298,12 @@ impl Companion {
             RuntimeSlot::Ready(runtime) => Some(&runtime.snapshot),
             RuntimeSlot::None | RuntimeSlot::Preparing { .. } | RuntimeSlot::Failed { .. } => None,
         }
+    }
+
+    /// The relay refused this version, and the note of the close reason
+    /// shows it
+    pub fn is_update_necessary(&self) -> bool {
+        self.snapshot().is_some_and(is_update_necessary)
     }
 
     pub fn preparation_problem(&self) -> Option<PreparationProblem> {
@@ -496,7 +514,11 @@ impl Companion {
         let RuntimeSlot::Ready(runtime) = &mut self.runtime else {
             return;
         };
+        let was_update_necessary = is_update_necessary(&runtime.snapshot);
         runtime.snapshot = snapshot;
+        if !was_update_necessary && is_update_necessary(&runtime.snapshot) {
+            cx.emit(UpdateNecessary);
+        }
         cx.notify();
     }
 
@@ -712,6 +734,26 @@ impl Companion {
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
                 tracing::warn!(%error, "the notification of the ended sign-in did not show");
+            }
+        })
+        .detach();
+    }
+
+    /// Tells the owner that a new version is available while the window is
+    /// closed, only once for each version. On Windows, a click opens the
+    /// window with the offer.
+    pub fn notify_update_available(&mut self, version: ReleaseVersion, cx: &mut Context<Self>) {
+        let version_text = version.to_string();
+        if self.settings.update_notification_version.as_deref() == Some(version_text.as_str()) {
+            return;
+        }
+        self.settings.update_notification_version = Some(version_text);
+        self.save_settings();
+        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let shown = self.show_notification(Notification::UpdateAvailable(version), open_url, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(error) = shown.await {
+                tracing::warn!(%error, "the notification of the update did not show");
             }
         })
         .detach();
