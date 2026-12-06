@@ -5,6 +5,11 @@
 # A pull request that GITHUB_TOKEN makes starts no other workflow, thus this
 # workflow runs the checks itself and writes their result into the
 # description.
+#
+# The checks run the code of the build scripts and of the dependencies, thus
+# the job "sync" has only read access. Only the job "publish" can write: it
+# copies the same definitions again, makes sure that they are the files that
+# the checks used, and pushes them. It runs no Cargo.
 
 name: Sync the shared definitions
 
@@ -15,8 +20,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}
@@ -30,9 +34,16 @@ jobs:
   sync:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    outputs:
+      changed: ${{ steps.changes.outputs.changed }}
+      tag: ${{ steps.release.outputs.tag }}
+      tree: ${{ steps.changes.outputs.tree }}
+      result: ${{ steps.checks.outputs.result }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Find the latest release of SAM
         id: release
@@ -50,6 +61,9 @@ jobs:
         run: |
           if [[ -n "$(git status --porcelain -- shared)" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
+            # The job "publish" pushes only this tree
+            git add --all shared
+            echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Install the system packages of GPUI
@@ -74,17 +88,39 @@ jobs:
           cargo test --locked || result="failed"
           echo "result=$result" >> "$GITHUB_OUTPUT"
 
+  publish:
+    needs: sync
+    if: needs.sync.outputs.changed == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Required to push the branch
+      pull-requests: write # Required to open or update the pull request
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Copy the shared definitions again
+        env:
+          TAG: ${{ needs.sync.outputs.tag }}
+          TREE: ${{ needs.sync.outputs.tree }}
+        run: |
+          scripts/sync-shared-definitions.sh "$TAG"
+          git add --all shared
+          if [[ "$(git write-tree)" != "$TREE" ]]; then
+            echo "::error::The copy is different from the files that the job sync checked."
+            exit 1
+          fi
+
       - name: Open or update the pull request
-        if: steps.changes.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.release.outputs.tag }}
-          RESULT: ${{ steps.checks.outputs.result }}
+          TAG: ${{ needs.sync.outputs.tag }}
+          RESULT: ${{ needs.sync.outputs.result }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git switch --create "$BRANCH"
-          git add shared
           git commit --message "chore(shared): copy the shared definitions of SAM $TAG"
           git push --force origin "$BRANCH"
 
