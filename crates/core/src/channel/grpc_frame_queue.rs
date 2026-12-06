@@ -1,6 +1,6 @@
 //! The frames of the gRPC connector that wait for their batch, and the
 //! batches that wait for their `ack`. The rules are in "gRPC connector" of
-//! `README.md`.
+//! `docs/connectors.md`.
 
 use std::collections::VecDeque;
 use std::time::Duration;

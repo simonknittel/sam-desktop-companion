@@ -1,0 +1,42 @@
+# Contributing
+
+The rules for the work in this repository are in [AGENTS.md](./AGENTS.md).
+
+## Set up WSL2
+
+1. Install the system packages of GPUI:
+
+   ```bash
+   sudo apt-get update && sudo apt-get install -y build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev libvulkan-dev libdbus-1-dev
+   ```
+
+2. Install `rustup`. `rust-toolchain.toml` selects the version of Rust, and `cargo` installs it at the first command.
+
+## Set up Windows
+
+WSL2 cannot build the Windows program, because GPUI compiles its shaders with `fxc.exe` of the Windows SDK. Install on Windows:
+
+1. The C++ build tools of Visual Studio (the workload "Desktop development with C++"). It contains the Windows SDK with `fxc.exe`.
+2. `rustup` for the target `x86_64-pc-windows-msvc`.
+
+A release build needs the exact versions of `windows-toolchain.json`: see [Reproducible builds](./docs/reproducible-builds.md).
+
+The local stack of SAM runs in WSL2. The Windows program reaches it on `localhost` only with the mirrored network mode of WSL2 (`networkingMode=mirrored` in `.wslconfig`).
+
+## Commands
+
+Run the commands in the root of the repository.
+
+- `cargo run --package sam-desktop-companion`: starts the Linux program. In WSL2, the window opens through WSLg. With the mirrored network mode, the gRPC connector reaches the game on Windows at `127.0.0.1`. The times of the files on the Windows drive are correct in WSL2, thus the program finds the environment of the running game. WSLg has no desktop portal and no credential store: the folder dialog does not open, and the program keeps the sign-in only in memory. For a test, quit the program and set `installation_folder` in `settings.json` of the settings folder (for example `/mnt/f/…/StarCitizen`) instead of the dialog.
+- `scripts/run-on-windows.sh [--release]`: copies the working tree to a folder on the Windows drive, builds the Windows program there and starts it. Set `SAM_BASE_URL` to connect to a different SAM, for example `SAM_BASE_URL=http://localhost:3000` for the local stack.
+- `scripts/build-release.ps1` (on Windows): the reproducible release build of the Windows program. See [Reproducible builds](./docs/reproducible-builds.md).
+- `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`: the checks before a commit.
+- `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings`: Clippy for the Windows code in WSL2. It needs the system package `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`.
+- `python3 -I scripts/check-dependency-age.py Cargo.lock [--base <old Cargo.lock>]`: lists the dependency versions that are younger than 7 days.
+- `cargo test --package companion-core reads_the_frames_of_the_running_game -- --ignored`: reads one frame of the gRPC connector from the running game on the port 2942, also from WSL2, and tells no value of the game.
+
+## Continuous integration
+
+- The Linux job runs on each pull request: the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests and the age of the new dependency versions.
+- The Windows job runs on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program, its SHA-256 and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256.
+- The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and stops when the two program files are different.

@@ -30,7 +30,7 @@ fi
 
 for command in cargo.exe cmd.exe rsync wslpath; do
   if ! command -v "$command" >/dev/null; then
-    echo "Missing command: $command. See README.md." >&2
+    echo "Missing command: $command. See CONTRIBUTING.md." >&2
     exit 1
   fi
 done
