@@ -1,0 +1,26 @@
+# Architecture
+
+The architecture of the Remote Control Program, its decisions and its protocol are in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#desktop-companion). This document describes only the code of this repository.
+
+## Structure
+
+| Location | Content |
+| - | - |
+| `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
+| `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
+| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions, the check of the dependency age, and the recorder of the gRPC interface of the game (`record-grpc-telemetry.py`). |
+| `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
+
+## Look
+
+The program has the colors and the controls of the sharing popover of SAM (`crates/app/src/theme.rs` and `crates/app/assets/theme.json`).
+
+- Each window has the background of the pages of SAM (`background-primary` in `apps/app/src/styles/globals.css` of SAM): a radial gradient from dark red at the bottom center to black, and a grid of dots every 15 pixels. GPUI has only linear gradients with two stops. Thus the program creates an image of the gradient once, and draws it with the size of the circle of the window (`crates/app/src/ui/background.rs`). A canvas draws the dots.
+- The surfaces have the semi-transparent colors of SAM, thus the background shows through them. The check boxes and the tooltips stay opaque.
+- The page in the browser after a sign-in has the same background, with the CSS of SAM (`crates/core/src/login/loopback.rs`).
+
+## Assets
+
+The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
+
+The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.

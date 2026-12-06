@@ -1,0 +1,22 @@
+# Desktop integration
+
+## URL scheme and second start
+
+Each website can open a link of the scheme, thus a URL only shows the window. It never starts, stops, changes or logs in anything.
+
+- At each start, the program registers the scheme of the shared definitions (`desktop_companion_url_scheme`) for the user, without the rights of an administrator. One scheme has one program: the last start wins, also for a different SAM address.
+  - Windows: the key `HKCU\Software\Classes\<scheme>` with `URL Protocol`, `DefaultIcon` and `shell\open\command` (the program file, `--sam-base-url` for an address that is not the address of the build, and `"%1"`).
+  - Linux: the file `sam-desktop-companion.desktop` in `~/.local/share/applications` with `MimeType=x-scheme-handler/<scheme>`, and the default handler of `x-scheme-handler/<scheme>` in `~/.config/mimeapps.list`.
+- A second start for the same settings folder (with or without a URL) asks the running copy to show its window, and ends. When the running copy does not confirm, the second start shows a message. A second start with `--autostart` and without the settings URL ends without a message.
+- The endpoint of this hand-over is local, and only the user reaches it. Its name has a hash of the path of the settings folder. On Linux, it is a socket in the folder `sam-desktop-companion` of `$XDG_RUNTIME_DIR` (without that variable: the folder `handover` of the settings folder), with the folder mode 0700 and the socket mode 0600. On Windows, it is a named pipe that refuses remote clients. The running copy accepts only two fixed requests (show the window, and show the window with the tab "Einstellungen") of a maximum of 64 bytes.
+
+## Run in the background
+
+- While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
+- Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
+- The first run in the background (the window closes, or a start with the operating system, each while the option is on and the onboarding is done) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again. On Windows, a click opens the settings URL of the URL scheme.
+- When the sign-in ends while the window is closed, for example after a sign-out in SAM, a notification tells it, once for each ended sign-in. On Windows, a click opens the open URL of the URL scheme, thus the window with the sign-in.
+- The notifications:
+  - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
+  - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.
+- The option "Mit dem System starten" in the tab "Einstellungen" writes a value in `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows, and the file `sam-desktop-companion.desktop` in `~/.config/autostart` on Linux. A SAM address that is not the address of the build has its own entry. The program writes the entry again at each start while the option is on, because a portable program can move.

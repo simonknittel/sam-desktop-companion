@@ -617,7 +617,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
     /// batches of the feed entries. After a batch that is not valid, no frame
     /// goes up until the next connection (see "gRPC connector" of
-    /// `README.md`).
+    /// `docs/connectors.md`).
     fn handle_refused_grpc_frames(
         &mut self,
         frames: Vec<ObservedGrpcFrame>,

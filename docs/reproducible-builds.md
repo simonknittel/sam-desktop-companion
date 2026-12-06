@@ -9,7 +9,7 @@ The continuous integration builds the program with `scripts/build-release.ps1`. 
 | Input | Source |
 | - | - |
 | The code | The commit |
-| The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [README.md](../README.md#sam-address-and-settings)) |
+| The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
 | Rust | `rust-toolchain.toml` |
 | The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
