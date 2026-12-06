@@ -2,3 +2,6 @@
 # definitions). LF on each system keeps the program file the same, also with
 # core.autocrlf of Git for Windows.
 * text=auto eol=lf
+# scripts/update-third-party-licenses.sh makes the file. GitHub closes its
+# diff in a pull request.
+THIRD-PARTY-LICENSES.html linguist-generated

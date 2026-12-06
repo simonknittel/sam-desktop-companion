@@ -73,6 +73,15 @@ jobs:
       - name: Run the tests
         run: cargo test --locked
 
+      # The version of CARGO_ABOUT_VERSION in
+      # scripts/update-third-party-licenses.sh. rust-cache keeps the program
+      # in ~/.cargo/bin, thus only a run without the cache compiles it.
+      - name: Install cargo-about
+        run: cargo install cargo-about --locked --features cli --version 0.9.3
+
+      - name: Check the notices of the third-party licenses
+        run: scripts/update-third-party-licenses.sh --check
+
       - name: Check the age of the new dependency versions
         if: github.event_name == 'pull_request'
         env:
