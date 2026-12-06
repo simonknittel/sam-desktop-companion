@@ -87,10 +87,6 @@ The Linux program is experimental: nobody in the project tests it on a Linux des
 - An idea for the Remote Control Program, or a problem of SAM itself: open an issue in the [SAM repository](https://github.com/simonknittel/sam/issues).
 - A security problem: never in a public issue. See [Security policy](./SECURITY.md).
 
-## License
-
-The program is free software under the [GNU Affero General Public License v3.0](./LICENSE) (`AGPL-3.0-only`), like SAM. The link "Lizenzen" in the tab "Einstellungen" shows the licenses of the third-party software in the program. Each release also contains them as `THIRD-PARTY-LICENSES.html`.
-
 ## Documentation
 
 - [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#desktop-companion) (SAM repository): the architecture, the decisions and the protocol.
