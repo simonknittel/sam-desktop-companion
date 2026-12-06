@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
+use sha2::{Digest, Sha256};
+
 use crate::atomic_file::path_with_suffix;
 
 /// Antivirus programs can lock a new file for a short time
@@ -16,18 +18,51 @@ const RENAME_RETRY_DELAY: Duration = Duration::from_millis(500);
 
 /// The previous program can still run for a short time after the start of
 /// the new program, and Windows cannot remove the file of a running program
+#[cfg(windows)]
 const REMOVAL_ATTEMPTS: u32 = 20;
+#[cfg(windows)]
 const REMOVAL_RETRY_DELAY: Duration = Duration::from_millis(500);
 
-/// The download of a new release, until the replacement
+/// The download of a new release, until the replacement. The name tells
+/// that the file is a file of the program, thus the start of the program can
+/// remove it.
 pub(crate) fn download_path(program_file: &Path) -> PathBuf {
-    path_with_suffix(program_file, ".download")
+    path_with_suffix(program_file, ".update-download")
 }
 
 /// Windows: the running program file after the replacement. The next start
 /// removes it.
+#[cfg(any(windows, test))]
 fn previous_program_path(program_file: &Path) -> PathBuf {
-    path_with_suffix(program_file, ".old")
+    path_with_suffix(program_file, ".update-old")
+}
+
+/// Makes a new, empty download file. When a file or a symbolic link with this
+/// name exists, for example the download of a different copy of the program,
+/// it fails and does not change the file. On Unix, only the user can read
+/// and write the file.
+pub(crate) async fn create_download_file(path: &Path) -> io::Result<tokio::fs::File> {
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    options.open(path).await
+}
+
+/// Linux: the download gets the permissions of the program file, thus it
+/// stays executable. The change uses the open file, not its path, thus a
+/// symbolic link cannot send it to a different file.
+#[cfg(not(windows))]
+pub(crate) fn copy_permissions(program_file: &Path, download_file: &fs::File) -> io::Result<()> {
+    download_file.set_permissions(fs::metadata(program_file)?.permissions())
+}
+
+/// The SHA-256 of the file on disk, in hexadecimal digits in lowercase
+/// letters like `sha256sum`
+pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    io::copy(&mut fs::File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {
@@ -50,20 +85,12 @@ pub(crate) fn replace_program_file(program_file: &Path, new_file: &Path) -> io::
     {
         move_aside_and_replace(program_file, new_file)
     }
+    // Linux: a rename replaces a running program file, and the running
+    // program keeps the previous file
     #[cfg(not(windows))]
     {
-        replace_with_permissions(program_file, new_file)
+        rename_with_retries(new_file, program_file)
     }
-}
-
-/// Linux: a rename replaces a running program file, and the running program
-/// keeps the previous file. The new file gets the permissions of the
-/// previous file, thus it stays executable.
-#[cfg(not(windows))]
-fn replace_with_permissions(program_file: &Path, new_file: &Path) -> io::Result<()> {
-    let permissions = fs::metadata(program_file)?.permissions();
-    fs::set_permissions(new_file, permissions)?;
-    rename_with_retries(new_file, program_file)
 }
 
 /// Windows cannot replace or remove the file of a running program, but it
@@ -90,12 +117,19 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Removes the previous program file of an update and a download that did
-/// not end, for example after a crash. Call it at each start, outside of the
-/// UI thread: it blocks the thread for some seconds while the previous
-/// program ends.
+/// Removes a download that did not end, for example after a crash, and on
+/// Windows the previous program file of an update. Call it at each start,
+/// outside of the UI thread: on Windows, it blocks the thread for some
+/// seconds while the previous program ends.
 pub fn remove_leftover_files(program_file: &Path) -> io::Result<()> {
     remove_if_present(&download_path(program_file))?;
+    #[cfg(windows)]
+    remove_previous_program(program_file)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn remove_previous_program(program_file: &Path) -> io::Result<()> {
     let previous_program = previous_program_path(program_file);
     let mut attempt = 1;
     loop {
@@ -131,7 +165,9 @@ mod tests {
 
         fs::write(&new_file, "a download that did not end").unwrap();
         remove_leftover_files(&program).unwrap();
-        assert!(!previous_program_path(&program).exists());
+        // Only Windows makes this file. On Linux, a file with this name is
+        // not a file of the program.
+        assert_eq!(previous_program_path(&program).exists(), cfg!(not(windows)));
         assert!(!new_file.exists());
         assert_eq!(fs::read_to_string(&program).unwrap(), "version 2");
     }

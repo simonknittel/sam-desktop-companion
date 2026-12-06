@@ -84,16 +84,18 @@ The download page is `https://github.com/simonknittel/sam-desktop-companion/rele
 After a click, the program:
 
 1. Gets the manifest again, because the release address always gives the files of the newest release.
-2. Downloads the program file of its platform into `<program file>.download`, in the folder of the program file. The download stops at the first byte above `size`. Then the program compares the size and the SHA-256 with the manifest.
-3. Replaces its program file:
-   - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.old`, and renames the download to the program file. After an error, the old file gets its name again.
-   - Linux: only the AppImage of `$APPIMAGE` (an absolute path), and only when the program file is in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. The download gets the permissions of the AppImage, and one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
+2. Makes the new file `<program file>.update-download` in the folder of the program file. On Linux, only the user can read and write it. When a file or a symbolic link with this name exists, for example the download of a different copy of the program, the installation fails, and the program does not change that file.
+3. Downloads the program file of its platform into this file. The download stops at the first byte above `size`, and after 30 minutes. Then the program compares the size with the manifest.
+4. Calculates the SHA-256 of the downloaded file on disk, immediately before the replacement, and compares it with the manifest. Thus a file that changed after the download does not replace the program file.
+5. Replaces its program file:
+   - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.update-old`, and renames the download to the program file. After an error, the old file gets its name again.
+   - Linux: only the AppImage of `$APPIMAGE` (an absolute path), and only when the program file is in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. Through the open file, the download gets the permissions of the AppImage. Then one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
    - An antivirus program can lock a new file for a short time. Thus each rename tries 5 times, with 500 milliseconds between the attempts.
-4. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
+6. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
 
 After an error, the old program file stays, the download is deleted, and the window shows a short note with "Zur Download-Seite". When the program cannot write into its folder, the note tells it. The diagnostics log tells the error, without paths.
 
-At each start, the program deletes `<program file>.download` and `<program file>.old`. On Windows, the old program can run for some seconds after the start of the new program. Thus the program tries again for 10 seconds.
+At each start, the program deletes `<program file>.update-download`. On Windows, it also deletes `<program file>.update-old`. The old program can run for some seconds after the start of the new program. Thus the program tries again for 10 seconds.
 
 ## Test an update
 

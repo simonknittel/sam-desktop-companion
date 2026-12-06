@@ -222,7 +222,24 @@ async fn replaces_the_program_file_only_with_the_file_of_the_manifest() {
         InstallError::TooLarge
     ));
 
+    // For example the download of a different copy of the program: the
+    // installation does not use or remove it
     releases.serve(MANIFEST, SIGNATURE, NEW_PROGRAM);
+    let mut other_download = program_file.as_os_str().to_owned();
+    other_download.push(".update-download");
+    let other_download = PathBuf::from(other_download);
+    fs::write(&other_download, "the download of a different copy").unwrap();
+    assert!(matches!(
+        client.install(&program_file).await,
+        Err(InstallError::DownloadFileNotCreated(_))
+    ));
+    assert_eq!(fs::read(&program_file).unwrap(), CURRENT_PROGRAM);
+    assert_eq!(
+        fs::read(&other_download).unwrap(),
+        b"the download of a different copy"
+    );
+    fs::remove_file(&other_download).unwrap();
+
     let installed = client.install(&program_file).await.unwrap();
     assert_eq!(installed, ReleaseVersion::parse("1.2.0"));
     assert_eq!(fs::read(&program_file).unwrap(), NEW_PROGRAM);

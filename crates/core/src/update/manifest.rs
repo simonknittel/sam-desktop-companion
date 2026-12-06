@@ -227,6 +227,20 @@ mod tests {
         );
     }
 
+    /// The release workflow and the program must trust the same keys
+    #[test]
+    fn the_release_keys_are_the_files_of_the_folder() {
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../release-keys");
+        let mut folder_files: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
+            .collect();
+        let mut listed_files = RELEASE_PUBLIC_KEY_FILES.to_vec();
+        folder_files.sort();
+        listed_files.sort();
+        assert_eq!(folder_files, listed_files);
+    }
+
     #[test]
     fn accepts_only_a_sha256_in_lowercase_letters() {
         let hash = "7c1f668681f24e3096d8e7b2ab6bebd52a489731b3a8ce9bd3b954e117430b7c";

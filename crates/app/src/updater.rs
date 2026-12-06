@@ -277,7 +277,9 @@ impl Updater {
                 // The errors contain no path
                 tracing::warn!(?error, "the update was not installed");
                 self.installation = Installation::Failed(match error {
-                    InstallError::FolderNotWritable(_) => InstallationProblem::FolderNotWritable,
+                    InstallError::DownloadFileNotCreated(_) => {
+                        InstallationProblem::FolderNotWritable
+                    }
                     _ => InstallationProblem::Failed,
                 });
             }
@@ -286,8 +288,8 @@ impl Updater {
     }
 }
 
-/// The previous program file of the last update, and a download that did
-/// not end. The previous program can still run for some seconds.
+/// A download that did not end, and on Windows the previous program file of
+/// the last update. The previous program can still run for some seconds.
 fn remove_leftovers(program_file: PathBuf, cx: &App) {
     tokio_bridge::spawn_detached(cx, async move {
         let removal = tokio::task::spawn_blocking(move || remove_leftover_files(&program_file));

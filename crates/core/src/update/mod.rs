@@ -12,7 +12,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use reqwest::{Client, Response};
-use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 use url::Url;
@@ -23,7 +22,9 @@ pub use version::ReleaseVersion;
 
 use crate::http::{client_builder, read_body};
 use manifest::{ReleaseFile, read_manifest};
-use program_file::{download_path, replace_program_file};
+#[cfg(not(windows))]
+use program_file::copy_permissions;
+use program_file::{create_download_file, download_path, file_sha256, replace_program_file};
 
 /// The page of the newest release, for a download by hand
 pub const DOWNLOAD_PAGE_URL: &str =
@@ -58,9 +59,14 @@ const MAXIMUM_SIGNATURE_BYTES: usize = 4 * 1024;
 /// the end of the answer
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// For each read. The download of the program file has no total timeout,
-/// because a slow network needs minutes for it.
+/// For each read
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// For the download of the program file, from the start of the connection
+/// to the end of the answer. A slow network needs minutes for the download,
+/// but a server that sends one byte before each read timeout must not keep
+/// the installation running for ever.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateConfigurationError {
@@ -86,10 +92,11 @@ pub enum CheckError {
 pub enum InstallError {
     #[error(transparent)]
     Check(#[from] CheckError),
-    /// The program cannot replace its file: the owner must download the new
-    /// release by hand
-    #[error("the folder of the program file is not writable")]
-    FolderNotWritable(#[source] io::Error),
+    /// The folder of the program file is not writable, or the download file
+    /// exists, for example the download of a different copy of the program
+    #[error("the download file was not made in the folder of the program file")]
+    DownloadFileNotCreated(#[source] io::Error),
+    /// Also after the download timeout
     #[error("the download of the program file did not end")]
     DownloadFailed,
     #[error("the downloaded file is larger than the size of the manifest")]
@@ -100,6 +107,8 @@ pub enum InstallError {
     Sha256NotValid,
     #[error("the downloaded file was not written")]
     NotWritten(#[source] io::Error),
+    #[error("the downloaded file was not read")]
+    NotRead(#[source] io::Error),
     #[error("the program file was not replaced")]
     NotReplaced(#[source] io::Error),
 }
@@ -195,25 +204,49 @@ impl UpdateClient {
         let Some(update) = self.check().await? else {
             return Ok(None);
         };
+        // Does not remove an existing file: the start of the program removes
+        // the download of an earlier installation
         let download_path = download_path(program_file);
-        let download_file = tokio::fs::File::create(&download_path)
+        let download_file = create_download_file(&download_path)
             .await
-            .map_err(InstallError::FolderNotWritable)?;
+            .map_err(InstallError::DownloadFileNotCreated)?;
 
-        let mut result = self.download(&update.file, download_file).await;
-        if result.is_ok() {
-            let program_file = program_file.to_path_buf();
-            let new_file = download_path.clone();
-            result =
-                tokio::task::spawn_blocking(move || replace_program_file(&program_file, &new_file))
-                    .await
-                    .unwrap_or_else(|_| Err(io::Error::other("the replacement stopped")))
-                    .map_err(InstallError::NotReplaced);
-        }
+        let result = self
+            .download_and_replace(update.file, download_file, &download_path, program_file)
+            .await;
         if result.is_err() {
             let _ = tokio::fs::remove_file(&download_path).await;
         }
         result.map(|()| Some(update.version))
+    }
+
+    /// It closes `download_file` before it returns, thus `install` can
+    /// remove the file after an error
+    async fn download_and_replace(
+        &self,
+        release_file: ReleaseFile,
+        mut download_file: tokio::fs::File,
+        download_path: &Path,
+        program_file: &Path,
+    ) -> Result<(), InstallError> {
+        self.download(release_file.size, &mut download_file).await?;
+        let download_file = download_file.into_std().await;
+        let download_path = download_path.to_path_buf();
+        let program_file = program_file.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            verify_and_replace(
+                &program_file,
+                download_file,
+                &download_path,
+                &release_file.sha256,
+            )
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(InstallError::NotReplaced(io::Error::other(
+                "the replacement stopped",
+            )))
+        })
     }
 
     async fn client(&self) -> Result<&Client, CheckError> {
@@ -258,51 +291,63 @@ impl UpdateClient {
             .map_err(|_| CheckError::NotReachable)
     }
 
-    /// Stops at the first byte above the size of the manifest
-    async fn download(
-        &self,
-        release_file: &ReleaseFile,
-        mut output: tokio::fs::File,
-    ) -> Result<(), InstallError> {
+    /// Stops at the first byte above `size` of the manifest, and after
+    /// `DOWNLOAD_TIMEOUT`
+    async fn download(&self, size: u64, output: &mut tokio::fs::File) -> Result<(), InstallError> {
         let mut response = self
             .get(self.platform.file_name())
             .await?
+            .timeout(DOWNLOAD_TIMEOUT)
             .send()
             .await
             .and_then(Response::error_for_status)
             .map_err(|_| InstallError::DownloadFailed)?;
         if response
             .content_length()
-            .is_some_and(|length| length > release_file.size)
+            .is_some_and(|length| length > size)
         {
             return Err(InstallError::TooLarge);
         }
 
-        let mut hasher = Sha256::new();
-        let mut size: u64 = 0;
+        let mut received_size: u64 = 0;
         while let Some(chunk) = response
             .chunk()
             .await
             .map_err(|_| InstallError::DownloadFailed)?
         {
-            size += chunk.len() as u64;
-            if size > release_file.size {
+            received_size += chunk.len() as u64;
+            if received_size > size {
                 return Err(InstallError::TooLarge);
             }
-            hasher.update(&chunk);
             output
                 .write_all(&chunk)
                 .await
                 .map_err(InstallError::NotWritten)?;
         }
-        if size != release_file.size {
+        if received_size != size {
             return Err(InstallError::SizeNotValid);
-        }
-        if format!("{:x}", hasher.finalize()) != release_file.sha256 {
-            return Err(InstallError::Sha256NotValid);
         }
         output.sync_all().await.map_err(InstallError::NotWritten)
     }
+}
+
+/// It blocks the thread. The SHA-256 comes from the file on disk after the
+/// last write, immediately before the replacement: thus a download file that
+/// changed after the download, for example through a different copy of the
+/// program, does not replace the program file.
+fn verify_and_replace(
+    program_file: &Path,
+    download_file: std::fs::File,
+    download_path: &Path,
+    sha256: &str,
+) -> Result<(), InstallError> {
+    #[cfg(not(windows))]
+    copy_permissions(program_file, &download_file).map_err(InstallError::NotReplaced)?;
+    drop(download_file);
+    if file_sha256(download_path).map_err(InstallError::NotRead)? != sha256 {
+        return Err(InstallError::Sha256NotValid);
+    }
+    replace_program_file(program_file, download_path).map_err(InstallError::NotReplaced)
 }
 
 /// The release address and the trusted keys of a debug build, from the
