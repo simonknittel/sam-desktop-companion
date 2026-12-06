@@ -5888,6 +5888,7 @@ dependencies = [
  "gpui-kit",
  "gpui-tray",
  "image",
+ "open",
  "raw-window-handle",
  "rust-embed",
  "serde_json",

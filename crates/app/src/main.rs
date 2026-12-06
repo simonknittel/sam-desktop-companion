@@ -17,6 +17,7 @@ mod notification;
 mod older_entries;
 mod texts;
 mod theme;
+mod third_party_licenses;
 mod tokio_bridge;
 mod tray;
 mod ui;

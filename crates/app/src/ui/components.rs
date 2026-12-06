@@ -5,7 +5,7 @@
 
 use std::ops::Range;
 
-use gpui_kit::base::{Button, Switch, Tab, box_shadow, h_flex, v_flex};
+use gpui_kit::base::{Button, Link, Switch, Tab, box_shadow, h_flex, v_flex};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
@@ -241,6 +241,21 @@ pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
                 .child(Icon::new(icon).size_4().text_color(color)),
         )
         .child(div().flex_1().min_w_0().child(text.into()))
+}
+
+/// A link like the links of SAM (`prose`), which can also take the focus.
+/// Give it a listener with `on_activate`.
+pub fn link(id: impl Into<ElementId>, label: &str, cx: &App) -> Link {
+    let theme = cx.theme();
+    let hover = theme.primary_hover;
+    Link::new(id)
+        .rounded(theme.radius)
+        .text_sm()
+        .text_color(theme.primary)
+        .cursor_pointer()
+        .hover(move |style| style.text_color(hover).underline())
+        .focus_visible(|style| focus_ring(style, cx))
+        .child(label.to_owned())
 }
 
 type LinkListener = Box<dyn Fn(usize, &mut Window, &mut App)>;

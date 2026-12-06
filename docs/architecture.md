@@ -8,8 +8,9 @@ The architecture of the Remote Control Program, its decisions and its protocol a
 | - | - |
 | `crates/core` | The library: everything that needs no window. Its tests run on Linux and on Windows. |
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
-| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions, the check of the dependency age, and the recorder of the gRPC interface of the game (`record-grpc-telemetry.py`). |
+| `scripts/` | The Windows build from WSL2, the reproducible release build, the copy of the shared definitions, the check of the dependency age, the notices of the third-party licenses, and the recorder of the gRPC interface of the game (`record-grpc-telemetry.py`). |
 | `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
+| `THIRD-PARTY-LICENSES.html` | The notices of the third-party licenses. `scripts/update-third-party-licenses.sh` makes the file with cargo-about (`about.toml` and `about.hbs`). See [CONTRIBUTING.md](../CONTRIBUTING.md#third-party-licenses). |
 
 ## Look
 
@@ -22,5 +23,7 @@ The program has the colors and the controls of the sharing popover of SAM (`crat
 ## Assets
 
 The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/RobotoMono](https://github.com/googlefonts/RobotoMono). Its license is the SIL Open Font License 1.1 (`crates/app/assets/fonts/OFL.txt`).
+
+The program contains the notices of the third-party licenses (`THIRD-PARTY-LICENSES.html`): the licenses of the dependencies, of Roboto Mono, and of the icons of GPUI Kit (Lucide and Feather). The link "Lizenzen" in the tab "Einstellungen" writes the file into the settings folder and opens it in the default browser (`crates/app/src/third_party_licenses.rs`).
 
 The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.

@@ -26,6 +26,7 @@ use gpui_kit::{
 
 use crate::autostart;
 use crate::notification::{self, Notification};
+use crate::third_party_licenses;
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
 
@@ -153,6 +154,10 @@ pub struct Companion {
     is_window_placement_unsaved: bool,
     /// The number of the last `RuntimeCommand::SetGrpcServer`
     last_user_configuration_request: u64,
+    /// The notices of the third-party licenses are on their way to the
+    /// browser
+    is_opening_third_party_licenses: bool,
+    is_third_party_licenses_failed: bool,
     _login_task: Task<()>,
 }
 
@@ -203,6 +208,8 @@ impl Companion {
             is_background_notification_pending: false,
             is_window_placement_unsaved: false,
             last_user_configuration_request: 0,
+            is_opening_third_party_licenses: false,
+            is_third_party_licenses_failed: false,
             _login_task: login_task,
         };
         companion.handle_login_state(first_state, cx);
@@ -302,6 +309,11 @@ impl Companion {
 
     pub fn folder_selection_problem(&self) -> Option<FolderSelectionProblem> {
         self.folder_selection_problem
+    }
+
+    /// The last click on "Lizenzen" did not open the notices
+    pub fn is_third_party_licenses_failed(&self) -> bool {
+        self.is_third_party_licenses_failed
     }
 
     /// The installation folder of the settings. The snapshot tells what the
@@ -746,6 +758,36 @@ impl Companion {
                         companion.is_autostart_failed = true;
                     }
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Opens the notices of the third-party licenses in the default browser
+    pub fn open_third_party_licenses(&mut self, cx: &mut Context<Self>) {
+        if self.is_opening_third_party_licenses {
+            return;
+        }
+        self.is_opening_third_party_licenses = true;
+        let settings_folder = self.settings_folder.path().to_path_buf();
+        let opened =
+            cx.background_spawn(
+                async move { third_party_licenses::open_in_browser(&settings_folder) },
+            );
+        cx.spawn(async move |this, cx| {
+            let result = opened.await;
+            let _ = this.update(cx, |companion, cx| {
+                companion.is_opening_third_party_licenses = false;
+                companion.is_third_party_licenses_failed = match result {
+                    Ok(()) => false,
+                    Err(error) => {
+                        // The error can contain the path of the file
+                        let kind = error.kind();
+                        tracing::warn!(%kind, "the third-party licenses did not open");
+                        true
+                    }
+                };
                 cx.notify();
             });
         })
