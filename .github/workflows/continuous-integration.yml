@@ -1,10 +1,9 @@
 # The checks of the desktop companion.
 #
-# The Linux job runs on each pull request. The Windows job runs only on main
-# and on a manual start, because the repository is private and Windows
-# runners use more of the minutes of GitHub Actions. It builds the Windows
-# program with scripts/build-release.ps1 and keeps it with its SHA-256 and its
-# build manifest as a private artifact for the manual tests.
+# Both jobs run on each pull request, on main and on a manual start. The
+# Windows job builds the Windows program with scripts/build-release.ps1 and
+# keeps it with its SHA-256 and its build manifest as an artifact for the
+# manual tests.
 
 name: Continuous integration
 
@@ -66,8 +65,8 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --all-targets --locked -- -D warnings
 
-      # The Windows job runs only on main. The GNU target checks the Windows
-      # code without the Windows SDK.
+      # The Windows job runs no Clippy. The GNU target checks the Windows code
+      # without the Windows SDK.
       - name: Run Clippy for Windows
         run: cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
 
@@ -85,9 +84,12 @@ jobs:
 
   windows:
     name: Windows
-    if: github.event_name != 'pull_request'
     runs-on: windows-2025
     timeout-minutes: 60
+    env:
+      # A pull request from a fork gets no secrets. Then the build uses a
+      # placeholder address, and the job keeps no artifact.
+      SAM_DEFAULT_BASE_URL_IS_SET: ${{ secrets.SAM_DEFAULT_BASE_URL != '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,12 +99,16 @@ jobs:
       - name: Run the tests
         run: cargo test --locked
 
+      - name: Tell that the build uses the placeholder address
+        if: env.SAM_DEFAULT_BASE_URL_IS_SET != 'true'
+        run: Write-Output "::notice::The secret SAM_DEFAULT_BASE_URL is not available. The build uses https://sam.example.com, and the job keeps no artifact."
+
       - name: Build the program
         env:
-          # The default SAM address of the program. It is a repository
-          # variable, thus the address is not in the files of the repository
-          # and search engines do not find it there.
-          SAM_DEFAULT_BASE_URL: ${{ vars.SAM_DEFAULT_BASE_URL }}
+          # The default SAM address of the program. It is a secret, thus the
+          # address is not in the files of the repository, and GitHub hides
+          # it in the logs.
+          SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL || 'https://sam.example.com' }}
         run: ./scripts/build-release.ps1
 
       - name: Write the SHA-256 to the summary
@@ -114,6 +120,7 @@ jobs:
           Add-Content $env:GITHUB_STEP_SUMMARY '```'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.SAM_DEFAULT_BASE_URL_IS_SET == 'true'
         with:
           name: sam-desktop-companion-windows
           path: |
