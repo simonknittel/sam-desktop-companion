@@ -1,0 +1,179 @@
+# Builds the Windows program twice with scripts/build-release.ps1, and the
+# Linux program and its AppImage twice with scripts/build-release-linux.sh,
+# with the Cargo profile dist of the published programs. Stops when the two
+# builds of a file are different. See docs/reproducible-builds.md.
+#
+# The two Windows builds use different folders (one with spaces), different
+# Cargo and rustup folders, a different core.autocrlf of Git and a different
+# PowerShell. The two Linux builds use different folders (one with spaces)
+# and a different number of parallel jobs. Build b starts without a cache.
+#
+# The workflows Reproducibility and Release call this workflow. The artifacts
+# have the names <artifact-prefix>-windows-a, -windows-b, -linux-a and
+# -linux-b.
+
+name: Build twice
+
+on:
+  workflow_call:
+    inputs:
+      artifact-prefix:
+        description: The first part of the names of the artifacts
+        type: string
+        required: true
+    secrets:
+      SAM_DEFAULT_BASE_URL:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows build ${{ matrix.variant }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: a
+            folder: a
+            powershell: powershell
+            autocrlf: "true"
+            cache: true
+          - variant: b
+            folder: second build/sam desktop companion
+            powershell: pwsh
+            autocrlf: "false"
+            cache: false
+
+    steps:
+      - name: Set the line ends of Git
+        run: git config --global core.autocrlf ${{ matrix.autocrlf }}
+
+      - name: Use empty folders for Cargo and rustup
+        if: ${{ !matrix.cache }}
+        run: |
+          "CARGO_HOME=$env:RUNNER_TEMP\cargo home" >> $env:GITHUB_ENV
+          "RUSTUP_HOME=$env:RUNNER_TEMP\rustup home" >> $env:GITHUB_ENV
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ${{ matrix.folder }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ matrix.cache }}
+        with:
+          workspaces: ${{ matrix.folder }} -> target
+          key: build-twice-${{ matrix.variant }}
+
+      # build-release.ps1 stops without the secret
+      - name: Build the program
+        working-directory: ${{ matrix.folder }}
+        env:
+          SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -CargoProfile dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-prefix }}-windows-${{ matrix.variant }}
+          path: |
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion.exe
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion-windows-build.json
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux build ${{ matrix.variant }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: a
+            folder: a
+            cache: true
+            jobs: ""
+          - variant: b
+            folder: second build/sam desktop companion
+            cache: false
+            jobs: "2"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: ${{ matrix.folder }}
+
+      # The Cargo folder and the target folder of the container. The image of
+      # the build has no cache.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: ${{ matrix.cache }}
+        with:
+          path: |
+            ${{ matrix.folder }}/target/linux-build/cargo-home
+            ${{ matrix.folder }}/target/linux-build/target
+          key: build-twice-linux-${{ hashFiles(format('{0}/Cargo.lock', matrix.folder), format('{0}/rust-toolchain.toml', matrix.folder), format('{0}/linux-toolchain.json', matrix.folder)) }}
+          restore-keys: build-twice-linux-
+
+      # build-release-linux.sh stops without the secret
+      - name: Build the program
+        working-directory: ${{ matrix.folder }}
+        env:
+          SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+          JOBS: ${{ matrix.jobs }}
+        run: scripts/build-release-linux.sh --profile dist ${JOBS:+--jobs "$JOBS"}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-prefix }}-linux-${{ matrix.variant }}
+          path: |
+            ${{ matrix.folder }}/target/linux-release/sam-desktop-companion
+            ${{ matrix.folder }}/target/linux-release/sam-desktop-companion-x86_64.AppImage
+            ${{ matrix.folder }}/target/linux-release/sam-desktop-companion-linux-build.json
+          if-no-files-found: error
+          retention-days: 7
+
+  compare:
+    name: Compare the builds
+    needs: [windows, linux]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.artifact-prefix }}-*
+
+      - name: Compare the program files and the AppImage
+        env:
+          PREFIX: ${{ inputs.artifact-prefix }}
+        run: |
+          set -euo pipefail
+          {
+            echo "| File | SHA-256 of build a | SHA-256 of build b |"
+            echo "| - | - | - |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          result=0
+          for file in windows/sam-desktop-companion.exe linux/sam-desktop-companion linux/sam-desktop-companion-x86_64.AppImage; do
+            platform="${file%%/*}"
+            name="${file#*/}"
+            file_a="$PREFIX-$platform-a/$name"
+            file_b="$PREFIX-$platform-b/$name"
+            hash_a="$(sha256sum < "$file_a" | cut -d ' ' -f 1)"
+            hash_b="$(sha256sum < "$file_b" | cut -d ' ' -f 1)"
+            echo "| $name | \`$hash_a\` | \`$hash_b\` |" >> "$GITHUB_STEP_SUMMARY"
+            if ! cmp "$file_a" "$file_b"; then
+              echo "Different bytes in $name: $(cmp -l "$file_a" "$file_b" | wc -l)"
+              echo "::error::The two builds of $name are different. Compare the artifacts $PREFIX-$platform-a and $PREFIX-$platform-b."
+              result=1
+            fi
+          done
+          if [[ $result -eq 0 ]]; then
+            echo "The two builds of each file are identical."
+          fi
+          exit "$result"

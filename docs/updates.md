@@ -4,7 +4,7 @@ The program looks for new releases, shows the offer, and installs an update only
 
 ## Release files
 
-The program gets the files of the newest published release from `https://github.com/simonknittel/sam-desktop-companion/releases/latest/download/<file name>`. This address is not the GitHub API, thus it has no rate limit. GitHub never gives a draft or a pre-release at this address. The release workflow writes these files:
+The workflow Release makes the releases (see [Releasing](./releasing.md)). The program gets the files of the newest published release from `https://github.com/simonknittel/sam-desktop-companion/releases/latest/download/<file name>`. This address is not the GitHub API, thus it has no rate limit. GitHub never gives a draft or a pre-release at this address. The program uses these files of a release ([all files of a release](./releasing.md#files-of-a-release)):
 
 | File | Content |
 | - | - |
