@@ -87,7 +87,7 @@ After a click, the program:
 2. Downloads the program file of its platform into `<program file>.download`, in the folder of the program file. The download stops at the first byte above `size`. Then the program compares the size and the SHA-256 with the manifest.
 3. Replaces its program file:
    - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.old`, and renames the download to the program file. After an error, the old file gets its name again.
-   - Linux: only the AppImage of `$APPIMAGE` (an absolute path). The download gets the permissions of the AppImage, and one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
+   - Linux: only the AppImage of `$APPIMAGE` (an absolute path), and only when the program file is in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. The download gets the permissions of the AppImage, and one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
    - An antivirus program can lock a new file for a short time. Thus each rename tries 5 times, with 500 milliseconds between the attempts.
 4. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
 
@@ -103,7 +103,7 @@ Do the test with a local web server and a test key. Never use the release key fo
 2. Set the version in `Cargo.toml` to a higher version, for example `0.1.1`. Build the program, and copy it into the folder `release` with the file name of the platform (see [Release files](#release-files)). Set the version back.
 3. In the folder `release`, write `release-manifest.json` with the size (`stat -c %s <file>`) and the SHA-256 (`sha256sum <file>`) of the program file. Sign it: `minisign -S -s ../test.key -m release-manifest.json`.
 4. In the folder `release`, start a web server: `python3 -m http.server 8765 --bind 127.0.0.1`.
-5. Build the program with the old version. On Linux, copy it to a different folder as `sam-desktop-companion-x86_64.AppImage`, and start it with `APPIMAGE=<absolute path of the copy>`. Set these variables for the start:
+5. Build the program with the old version. On Linux, copy it to a different folder as `sam-desktop-companion-x86_64.AppImage`, and start the program file with `APPIMAGE=<absolute path of the copy>` and `APPDIR=<absolute path of the folder of the program file>`. Set these variables for the start:
 
    ```sh
    SAM_BASE_URL=https://sam.example.com
