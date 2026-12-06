@@ -40,6 +40,9 @@ pub struct Settings {
     pub background_notification_shown_at: Option<DateTime<Utc>>,
     /// The main window at its last close
     pub main_window: Option<WindowPlacement>,
+    /// The version of the last notification of an update, for example
+    /// `0.3.0`. Each version gets only one notification.
+    pub update_notification_version: Option<String>,
 }
 
 /// The position and the height of a window in logical pixels. The width of
@@ -67,6 +70,10 @@ impl fmt::Debug for Settings {
                 &self.background_notification_shown_at,
             )
             .field("main_window", &self.main_window)
+            .field(
+                "update_notification_version",
+                &self.update_notification_version,
+            )
             .finish()
     }
 }
@@ -82,6 +89,7 @@ impl Settings {
             keeps_running_in_tray: false,
             background_notification_shown_at: None,
             main_window: None,
+            update_notification_version: None,
         }
     }
 }
@@ -124,6 +132,8 @@ struct StoredSettings {
     background_notification_shown_at: Option<String>,
     #[serde(default)]
     main_window: Option<WindowPlacement>,
+    #[serde(default)]
+    update_notification_version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -171,6 +181,7 @@ impl SettingsFile {
                 .background_notification_shown_at
                 .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true)),
             main_window: settings.main_window,
+            update_notification_version: settings.update_notification_version.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
@@ -209,6 +220,7 @@ impl SettingsFile {
                 .and_then(|time| DateTime::parse_from_rfc3339(&time).ok())
                 .map(|time| time.with_timezone(&Utc)),
             main_window: stored.main_window,
+            update_notification_version: stored.update_notification_version,
         }))
     }
 }
