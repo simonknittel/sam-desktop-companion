@@ -1,0 +1,117 @@
+# Updates
+
+The program looks for new releases, shows the offer, and installs an update only after a click. The code is in `crates/core/src/update/` (the check, the download and the replacement) and in `crates/app/src/updater.rs` (the schedule, the offer and the restart).
+
+## Release files
+
+The program gets the files of the newest published release from `https://github.com/simonknittel/sam-desktop-companion/releases/latest/download/<file name>`. This address is not the GitHub API, thus it has no rate limit. GitHub never gives a draft or a pre-release at this address. The release workflow writes these files:
+
+| File | Content |
+| - | - |
+| `release-manifest.json` | The version and the program files of the release (see below). |
+| `release-manifest.json.minisig` | The minisign signature of the bytes of `release-manifest.json`. |
+| `sam-desktop-companion.exe` | The program for `windows-x86_64`. |
+| `sam-desktop-companion-x86_64.AppImage` | The program for `linux-x86_64`. |
+
+The release manifest (schema 1):
+
+```json
+{
+  "schema": 1,
+  "version": "0.2.0",
+  "commit": "<SHA of the commit>",
+  "notes_url": "https://github.com/simonknittel/sam-desktop-companion/releases/tag/v0.2.0",
+  "files": [
+    { "platform": "windows-x86_64", "name": "sam-desktop-companion.exe", "size": 0, "sha256": "<hex>" },
+    { "platform": "linux-x86_64", "name": "sam-desktop-companion-x86_64.AppImage", "size": 0, "sha256": "<hex>" }
+  ]
+}
+```
+
+The program refuses the manifest when one of these conditions is true:
+
+- No trusted key verifies the signature. The program verifies the signature before it reads the JSON. It accepts only the prehashed signatures of minisign (the default of `minisign -S`), not the legacy signatures.
+- `schema` is not 1.
+- `notes_url` does not use `https`.
+- `files` has no entry, or more than one entry, for the platform of the program.
+- The entry of the platform has a different `name` than the file name of the table above, a `size` of 0 or above 512 MiB, or a `sha256` that is not 64 hexadecimal digits in lowercase letters.
+
+When `version` is not higher than the version of the program, the program shows no offer. Thus nobody can give an older signed release as an update. The program compares each of the three numbers, and it refuses a version with a pre-release or build metadata.
+
+The program ignores unknown fields. Add only fields to schema 1. A new schema stops the updates of all older programs: their users must download the new version by hand.
+
+## Release keys
+
+The folder `release-keys/` contains the public keys of the releases. `RELEASE_PUBLIC_KEY_FILES` in `crates/core/src/update/manifest.rs` includes them at compile time. A signature of each key in the list is valid. A test makes sure that each file is a valid public key.
+
+To change the release key:
+
+1. Make the new key pair with `minisign -G -W -p release.pub -s release.key`.
+2. Copy `release.pub` to `release-keys/<key id>.pub` and add it as the first entry of `RELEASE_PUBLIC_KEY_FILES`. Keep the old key in the list.
+3. Publish a release with the new list. Sign it with the old key.
+4. Wait until most programs have this release. Then put the new secret key into the secret `MINISIGN_SECRET_KEY` of the environment `release`, and sign the next releases with it.
+5. Remove the old key from the list only in a later release. A program without the new key cannot verify the new signatures: its user must download the new version by hand.
+
+When the secret key is not secret anymore, do the same steps, but remove the old key in the release of step 3.
+
+## Checks
+
+The program looks for a new release:
+
+- 10 seconds after the start, thus the check does not make the start slower
+- every 6 hours while it runs
+- immediately after the relay closes the connection with the reason "update necessary"
+- after a click on "Nach Updates suchen" in the tab "Einstellungen"
+
+Only release builds look for updates. A debug build looks for updates only with `SAM_DESKTOP_COMPANION_UPDATE_BASE_URL` (see [Configuration](./configuration.md#updates-debug-builds)). A program for a different platform, or with a version that has a pre-release, does not look for updates.
+
+A failed check shows no message, and the next check tries again. The diagnostics log tells the error. Only after a click on "Nach Updates suchen", the tab "Einstellungen" shows "Die Suche nach Updates hat nicht geklappt."
+
+## Offer
+
+| Place | Content |
+| - | - |
+| A note at the top of the window, above the onboarding and the tabs | "Version X ist verfügbar." with "Jetzt aktualisieren" and "Was ist neu?" (opens `notes_url`). When the program cannot replace its file (see below), "Herunterladen" opens the download page instead. |
+| The note of the close reason "update necessary" | The button "Jetzt aktualisieren" (or "Herunterladen"). Then the window does not show the other note of the offer. Before a check finds the release, the note has "Zur Download-Seite". |
+| The menu of the tray icon | "Auf Version X aktualisieren" opens the window and installs the update. |
+| A notification of the operating system | Only when a check finds a new version while the program runs only in the tray, and only once for each version: the settings keep the version (`update_notification_version`). The notification has no answer. On Windows, a click opens the window. |
+| The section "Updates" of the tab "Einstellungen" | The version of the program, the button "Nach Updates suchen" and the result of the last check. |
+
+The download page is `https://github.com/simonknittel/sam-desktop-companion/releases/latest`.
+
+## Installation
+
+After a click, the program:
+
+1. Gets the manifest again, because the release address always gives the files of the newest release.
+2. Downloads the program file of its platform into `<program file>.download`, in the folder of the program file. The download stops at the first byte above `size`. Then the program compares the size and the SHA-256 with the manifest.
+3. Replaces its program file:
+   - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.old`, and renames the download to the program file. After an error, the old file gets its name again.
+   - Linux: only the AppImage of `$APPIMAGE` (an absolute path). The download gets the permissions of the AppImage, and one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
+   - An antivirus program can lock a new file for a short time. Thus each rename tries 5 times, with 500 milliseconds between the attempts.
+4. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
+
+After an error, the old program file stays, the download is deleted, and the window shows a short note with "Zur Download-Seite". When the program cannot write into its folder, the note tells it. The diagnostics log tells the error, without paths.
+
+At each start, the program deletes `<program file>.download` and `<program file>.old`. On Windows, the old program can run for some seconds after the start of the new program. Thus the program tries again for 10 seconds.
+
+## Test an update
+
+Do the test with a local web server and a test key. Never use the release key for a test.
+
+1. In a temporary folder, make a test key pair: `minisign -G -W -p test.pub -s test.key`.
+2. Set the version in `Cargo.toml` to a higher version, for example `0.1.1`. Build the program, and copy it into the folder `release` with the file name of the platform (see [Release files](#release-files)). Set the version back.
+3. In the folder `release`, write `release-manifest.json` with the size (`stat -c %s <file>`) and the SHA-256 (`sha256sum <file>`) of the program file. Sign it: `minisign -S -s ../test.key -m release-manifest.json`.
+4. In the folder `release`, start a web server: `python3 -m http.server 8765 --bind 127.0.0.1`.
+5. Build the program with the old version. On Linux, copy it to a different folder as `sam-desktop-companion-x86_64.AppImage`, and start it with `APPIMAGE=<absolute path of the copy>`. Set these variables for the start:
+
+   ```sh
+   SAM_BASE_URL=https://sam.example.com
+   SAM_DESKTOP_COMPANION_UPDATE_BASE_URL=http://127.0.0.1:8765/
+   SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY=<second line of test.pub>
+   ```
+
+   On Windows, `scripts/run-on-windows.sh` gives these variables to the program. The mirrored network mode of WSL2 is necessary for the address `127.0.0.1`.
+6. After 10 seconds, the window shows the offer. Click "Jetzt aktualisieren". The new version starts and shows "Aktualisiert auf Version 0.1.1."
+
+To test an error, change the SHA-256 in the manifest and sign it again, or make the folder of the program file read-only.

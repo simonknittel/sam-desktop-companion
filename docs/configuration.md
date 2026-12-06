@@ -16,5 +16,15 @@ Each SAM address has its own settings folder and its own entry in the credential
 | Argument | Content |
 | - | - |
 | `--autostart` | The start with the operating system: after the onboarding and while the option "Beim Schließen im Infobereich weiterlaufen" is on, the program opens no window and stays in the tray. Else the window opens. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
+| `--updated` | The start of the new version after an update (see [Updates](./updates.md#installation)): the window tells the new version. |
 | `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
 | `<URL>` | The URL of a link, as the last argument. The settings URL (the open URL of the shared definitions, `desktop_companion_open_url` in `catalog.json`, with the path `/settings`, also with a trailing slash) shows the window with the tab "Einstellungen". Each other URL acts like a start without a URL. The program ignores each argument after the URL, and writes no URL into the log. |
+
+## Updates (debug builds)
+
+Only debug builds read these variables. A release build always uses the release address and the release keys of [Updates](./updates.md).
+
+| Environment variable | Content |
+| - | - |
+| `SAM_DESKTOP_COMPANION_UPDATE_BASE_URL` | The folder of the release files, with `http` or `https`, for example `http://127.0.0.1:8765/`. Without it, a debug build does not look for updates. |
+| `SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY` | One more trusted key for the release manifest: the second line of a `.pub` file of minisign. |

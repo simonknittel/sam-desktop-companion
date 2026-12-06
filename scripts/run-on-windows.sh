@@ -12,6 +12,8 @@
 #   for the local stack (the mirrored network mode of WSL2 is necessary)
 # - SAM_DEFAULT_BASE_URL: passed to the build, the default SAM address of the
 #   program. The value is not in the repository.
+# - SAM_DESKTOP_COMPANION_UPDATE_BASE_URL, SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY:
+#   passed to the program, for the test of an update (see docs/updates.md)
 # - WINDOWS_BUILD_FOLDER: the folder in WSL2 syntax. The default is
 #   %LOCALAPPDATA%\sam-desktop-companion-build.
 
@@ -49,7 +51,8 @@ rsync --archive --delete --exclude /target --exclude /.git \
   "$repository_root/" "$WINDOWS_BUILD_FOLDER/source/"
 
 # WSLENV passes the variables to the Windows programs that WSL2 starts
-for variable in SAM_BASE_URL SAM_DEFAULT_BASE_URL; do
+for variable in SAM_BASE_URL SAM_DEFAULT_BASE_URL \
+  SAM_DESKTOP_COMPANION_UPDATE_BASE_URL SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY; do
   if [[ -n "${!variable:-}" ]]; then
     export "$variable"
     export WSLENV="${WSLENV:+$WSLENV:}$variable/u"
