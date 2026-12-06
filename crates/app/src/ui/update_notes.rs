@@ -10,7 +10,7 @@ use gpui_kit::{AnyElement, App, Entity, IntoElement as _};
 use super::MainWindow;
 use super::components::{ButtonKind, button, note, note_with_actions};
 use crate::texts::{
-    NoteTone, installation_problem_text, update_available_text, update_installation_text,
+    INSTALLATION_FAILED_TEXT, NoteTone, update_available_text, update_installation_text,
     updated_text,
 };
 use crate::updater::{Installation, Updater};
@@ -104,9 +104,9 @@ impl MainWindow {
                 update_installation_text(offer.version),
                 cx,
             )),
-            Installation::Failed(problem) => Some(note_with_actions(
+            Installation::Failed => Some(note_with_actions(
                 NoteTone::Error,
-                installation_problem_text(problem),
+                INSTALLATION_FAILED_TEXT,
                 vec![download_page_button(cx)],
                 cx,
             )),

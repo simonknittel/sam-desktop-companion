@@ -71,13 +71,15 @@ A failed check shows no message, and the next check tries again. The diagnostics
 
 | Place | Content |
 | - | - |
-| A note at the top of the window, above the onboarding and the tabs | "Version X ist verfügbar." with "Jetzt aktualisieren" and "Was ist neu?" (opens `notes_url`). When the program cannot replace its file (see below), "Herunterladen" opens the download page instead. |
-| The note of the close reason "update necessary" | The button "Jetzt aktualisieren" (or "Herunterladen"). Then the window does not show the other note of the offer. Before a check finds the release, the note has "Zur Download-Seite". |
-| The menu of the tray icon | "Auf Version X aktualisieren" opens the window and installs the update. |
+| A note at the top of the window, above the onboarding and the tabs | "Version X ist verfügbar." with "Jetzt aktualisieren" and "Was ist neu?" (opens `notes_url`). A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren": it opens the download page. |
+| The note of the close reason "update necessary" | The button "Jetzt aktualisieren" (or "Herunterladen", see above). Then the window does not show the other note of the offer. Before a check finds the release, the note has "Zur Download-Seite". |
+| The menu of the tray icon | "Auf Version X aktualisieren" opens the window and installs the update. A Linux program outside of an AppImage shows "Version X herunterladen": it opens the download page. |
 | A notification of the operating system | Only when a check finds a new version while the program runs only in the tray, and only once for each version: the settings keep the version (`update_notification_version`). The notification has no answer. On Windows, a click opens the window. |
 | The section "Updates" of the tab "Einstellungen" | The version of the program, the button "Nach Updates suchen" and the result of the last check. |
 
 The download page is `https://github.com/simonknittel/sam-desktop-companion/releases/latest`.
+
+The program finds a folder that it cannot write into only after the click on "Jetzt aktualisieren". Then the note of the error has "Zur Download-Seite" (see [Installation](#installation)).
 
 ## Installation
 
@@ -89,11 +91,11 @@ After a click, the program:
 4. Calculates the SHA-256 of the downloaded file on disk, immediately before the replacement, and compares it with the manifest. Thus a file that changed after the download does not replace the program file.
 5. Replaces its program file:
    - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.update-old`, and renames the download to the program file. After an error, the old file gets its name again.
-   - Linux: only the AppImage of `$APPIMAGE`, and only when `$APPIMAGE` is an absolute path of a regular file (not a symbolic link) and the program file is `usr/bin/sam-desktop-companion` in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. Through the open file, the download gets the permissions of the AppImage. Then one rename replaces the AppImage. A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren".
+   - Linux: only the AppImage of `$APPIMAGE`, and only when `$APPIMAGE` is an absolute path of a regular file (not a symbolic link) and the program file is `usr/bin/sam-desktop-companion` in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. Through the open file, the download gets the permissions of the AppImage. Then one rename replaces the AppImage. A Linux program outside of an AppImage does not install an update (see [Offer](#offer)).
    - An antivirus program can lock a new file for a short time. Thus each rename tries 5 times, with 500 milliseconds between the attempts.
 6. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
 
-After an error, the old program file stays, the download is deleted, and the window shows a short note with "Zur Download-Seite". When the program cannot write into its folder, the note tells it. The diagnostics log tells the error, without paths.
+After an error, the old program file stays, the download is deleted, and the window shows a short note with "Zur Download-Seite". The diagnostics log tells the error, without paths.
 
 At each start, the program deletes `<program file>.update-download`. On Windows, it also deletes `<program file>.update-old`. The old program can run for some seconds after the start of the new program. Thus the program tries again for 10 seconds.
 

@@ -5,7 +5,7 @@ use gpui_kit::{App, Global, Image, ImageFormat, MenuItem, actions};
 use gpui_tray::{Icon, Tray};
 
 use crate::companion;
-use crate::texts::{tray_tooltip, update_menu_item_text};
+use crate::texts::{download_menu_item_text, tray_tooltip, update_menu_item_text};
 use crate::updater::{self, Installation};
 
 actions!(
@@ -15,6 +15,9 @@ actions!(
         OpenMainWindow,
         /// Opens the main window and installs the offered update
         InstallUpdate,
+        /// Opens the download page, when the program cannot install the
+        /// offered update
+        OpenDownloadPage,
         /// Quits the runtime and the program
         QuitProgram
     ]
@@ -86,10 +89,11 @@ pub fn create(cx: &mut App) -> bool {
 fn build_menu(cx: &mut App) -> Vec<MenuItem> {
     let mut items = vec![MenuItem::action("Öffnen", OpenMainWindow)];
     if let Some(version) = offered_version(cx) {
-        items.push(MenuItem::action(
-            update_menu_item_text(version),
-            InstallUpdate,
-        ));
+        items.push(if updater::updater(cx).read(cx).can_install() {
+            MenuItem::action(update_menu_item_text(version), InstallUpdate)
+        } else {
+            MenuItem::action(download_menu_item_text(version), OpenDownloadPage)
+        });
     }
     items.push(MenuItem::separator());
     items.push(MenuItem::action("Beenden", QuitProgram));

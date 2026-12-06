@@ -33,7 +33,7 @@ use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
     SingleCopyLockError, start_diagnostics_log,
 };
-use companion_core::update::{ReleaseVersion, UpdateClient};
+use companion_core::update::{DOWNLOAD_PAGE_URL, ReleaseVersion, UpdateClient};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Global, QuitMode, WeakEntity, WindowBounds, WindowId,
     WindowOptions, px, size,
@@ -43,7 +43,7 @@ use crate::arguments::{Arguments, UPDATED_ARGUMENT};
 use crate::command_line::ProgramCommand;
 use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
 use crate::tokio_bridge::TokioRuntime;
-use crate::tray::{InstallUpdate, OpenMainWindow, QuitProgram};
+use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
 use crate::updater::{CheckReason, GlobalUpdater, Restart, UpdateFound, UpdateInstalled, Updater};
 use crate::url_scheme::UrlScheme;
@@ -311,6 +311,7 @@ fn install_update(cx: &mut App) {
 fn register_actions(cx: &mut App) {
     cx.on_action(|_: &OpenMainWindow, cx| open_main_window(cx));
     cx.on_action(|_: &InstallUpdate, cx| install_update(cx));
+    cx.on_action(|_: &OpenDownloadPage, cx| cx.open_url(DOWNLOAD_PAGE_URL));
     cx.on_action(|_: &QuitProgram, cx| quit_program(cx));
 }
 

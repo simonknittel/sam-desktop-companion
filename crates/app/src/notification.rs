@@ -38,7 +38,7 @@ impl Notification {
             Self::BackgroundRun => "SAM Desktop Companion läuft im Hintergrund.".into(),
             Self::SignInEnded => "Du bist im SAM Desktop Companion abgemeldet.".into(),
             Self::UpdateAvailable(version) => {
-                format!("Version {version} des SAM Desktop Companions ist verfügbar.").into()
+                format!("Version {version} des SAM Desktop Companion ist verfügbar.").into()
             }
         }
     }

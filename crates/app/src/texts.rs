@@ -16,7 +16,7 @@ use companion_core::update::ReleaseVersion;
 
 use crate::PROGRAM_NAME;
 use crate::companion::{ConnectionState, FolderSelectionProblem, PreparationProblem};
-use crate::updater::{CheckResult, InstallationProblem};
+use crate::updater::CheckResult;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoteTone {
@@ -234,16 +234,12 @@ pub fn update_menu_item_text(version: ReleaseVersion) -> String {
     format!("Auf Version {version} aktualisieren")
 }
 
-pub fn installation_problem_text(problem: InstallationProblem) -> &'static str {
-    match problem {
-        InstallationProblem::FolderNotWritable => {
-            "Der SAM Desktop Companion kann sich in seinem Ordner nicht selbst aktualisieren. Lade die neue Version von der Download-Seite herunter und ersetze damit die alte Datei."
-        }
-        InstallationProblem::Failed => {
-            "Das Update hat nicht geklappt. Lade die neue Version von der Download-Seite herunter und ersetze damit die alte Datei."
-        }
-    }
+/// The menu item of the tray icon when the program cannot install the update
+pub fn download_menu_item_text(version: ReleaseVersion) -> String {
+    format!("Version {version} herunterladen")
 }
+
+pub const INSTALLATION_FAILED_TEXT: &str = "Das Update hat nicht geklappt. Lade die neue Version von der Download-Seite herunter und ersetze damit die alte Datei.";
 
 pub fn check_result_text(result: CheckResult) -> &'static str {
     match result {

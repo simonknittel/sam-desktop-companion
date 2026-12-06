@@ -43,14 +43,8 @@ pub enum CheckResult {
 pub enum Installation {
     Idle,
     Running,
-    Failed(InstallationProblem),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InstallationProblem {
-    /// The program cannot write into the folder of its file
-    FolderNotWritable,
-    /// The diagnostics log tells why
+    /// The diagnostics log tells why. Each error needs the same action of
+    /// the owner: the download by hand.
     Failed,
 }
 
@@ -169,7 +163,7 @@ impl Updater {
         if reason == CheckReason::Owner {
             self.is_owner_check = true;
             // The owner can try the installation again after the check
-            if matches!(self.installation, Installation::Failed(_)) {
+            if self.installation == Installation::Failed {
                 self.installation = Installation::Idle;
             }
         }
@@ -246,7 +240,7 @@ impl Updater {
                 Ok(result) => updater.finish_installation(result, cx),
                 Err(_) => {
                     tracing::error!("the installation of the update stopped with a panic");
-                    updater.installation = Installation::Failed(InstallationProblem::Failed);
+                    updater.installation = Installation::Failed;
                     cx.notify();
                 }
             });
@@ -276,12 +270,7 @@ impl Updater {
             Err(error) => {
                 // The errors contain no path
                 tracing::warn!(?error, "the update was not installed");
-                self.installation = Installation::Failed(match error {
-                    InstallError::DownloadFileNotCreated(_) => {
-                        InstallationProblem::FolderNotWritable
-                    }
-                    _ => InstallationProblem::Failed,
-                });
+                self.installation = Installation::Failed;
             }
         }
         cx.notify();
