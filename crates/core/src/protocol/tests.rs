@@ -207,7 +207,9 @@ fn the_enums_agree_with_the_shared_definitions() {
     );
     assert!(capability_ids.is_subset(&schema_values(UP_MESSAGE_SCHEMA, "capability_id")));
 
-    // The parser of the tests takes the log entry types from the patterns
+    // The parser of the tests takes the log entry types from the patterns. The
+    // schema also has the retired types, which a runtime of an older release
+    // sends
     let pattern_types: BTreeSet<String> = rules()
         .entry_types()
         .map(|(entry_type, _)| entry_type.to_owned())
@@ -219,8 +221,8 @@ fn the_enums_agree_with_the_shared_definitions() {
         "type",
         &mut schema_types,
     );
-    assert!(!schema_types.is_empty());
-    assert_eq!(pattern_types, schema_types);
+    assert!(!pattern_types.is_empty());
+    assert!(pattern_types.is_subset(&schema_types));
 }
 
 /// The check of a nullable text in the schema
