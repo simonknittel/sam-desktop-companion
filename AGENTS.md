@@ -2,6 +2,8 @@
 
 This repository contains the desktop companion of SAM: a Rust program for Windows and Linux. The architecture is in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md). Do not copy it into this repository. Link to it.
 
+The issues of the program (for example a bug report) go into this repository. The architecture and the plans of the Remote Control Program stay in SAM: open their issues in the [SAM repository](https://github.com/simonknittel/sam/issues).
+
 - Use Conventional Commits for commit messages.
 - Write documentation and code comments in ASD-STE100 Simplified Technical English. Do not use abbreviations in names.
 - Give each dependency an exact version in its `Cargo.toml` (for example `=1.2.3`). `Cargo.lock` is in the repository. Each version must be 7 days old or older, also each version that `Cargo.lock` gets for an indirect dependency. `scripts/check-dependency-age.py` lists the versions that are too new.
