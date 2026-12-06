@@ -91,7 +91,7 @@ The AppImage `sam-desktop-companion-x86_64.AppImage` needs glibc 2.35 or newer (
 
 ## Report a problem
 
-- A problem of the program: [open an issue](https://github.com/simonknittel/sam-desktop-companion/issues/new/choose) in this repository. The form is in German.
+- A problem of the program: [open an issue](https://github.com/simonknittel/sam-desktop-companion/issues/new/choose) in this repository.
 - An idea for the Remote Control Program, or a problem of SAM itself: open an issue in the [SAM repository](https://github.com/simonknittel/sam/issues).
 - A security problem: never in a public issue. See [Security policy](./SECURITY.md).
 

@@ -1,27 +1,27 @@
-name: Fehler melden
-description: Etwas im SAM Desktop Companion funktioniert nicht richtig.
+name: Report a bug
+description: Something in the SAM Desktop Companion does not work correctly.
 labels:
   - bug
 body:
   - type: markdown
     attributes:
       value: |
-        Danke, dass du den Fehler meldest! Je genauer du ihn beschreibst, desto leichter lässt er sich beheben.
+        Thank you for the report! The more precisely you describe the problem, the easier it is to fix.
 
-        Eine Sicherheitslücke meldest du bitte nicht hier, sondern [vertraulich über GitHub](https://github.com/simonknittel/sam-desktop-companion/security/advisories/new).
+        Do not report a security vulnerability here. Report it [privately through GitHub](https://github.com/simonknittel/sam-desktop-companion/security/advisories/new).
 
   - type: textarea
     id: what_happened
     attributes:
-      label: Was ist passiert?
-      description: Beschreibe, was du gemacht hast und was dann passiert ist. Hat das Programm eine Meldung gezeigt? Dann schreib sie bitte mit dazu.
+      label: What happened?
+      description: Describe what you did and what happened then. If the program showed a message, add it too.
     validations:
       required: true
 
   - type: textarea
     id: expected_behavior
     attributes:
-      label: Was hast du stattdessen erwartet?
+      label: What did you expect instead?
     validations:
       required: true
 
@@ -29,15 +29,15 @@ body:
     id: version
     attributes:
       label: Version
-      description: Du findest die Version im Programm im Tab „Einstellungen“.
-      placeholder: z. B. 0.2.0
+      description: The tab "Einstellungen" of the program shows the version.
+      placeholder: for example 0.2.0
     validations:
       required: true
 
   - type: dropdown
     id: operating_system
     attributes:
-      label: Betriebssystem
+      label: Operating system
       options:
         - Windows
         - Linux
@@ -47,11 +47,11 @@ body:
   - type: textarea
     id: diagnostics_log
     attributes:
-      label: Auszug aus dem Diagnoseprotokoll (freiwillig)
+      label: Lines from the diagnostics log (optional)
       description: >-
-        Das Diagnoseprotokoll liegt im Unterordner `diagnostics_log` des Ordners,
-        den der Tab „Einstellungen“ unter „Speicherort“ zeigt. Dort gibt es für
-        jeden Tag eine Datei. Kopiere nur die Zeilen aus der Zeit des Fehlers
-        hierher. Lies sie vorher durch und lösche persönliche Daten, zum
-        Beispiel deinen Namen oder deinen Handle.
+        The diagnostics log is in the subfolder `diagnostics_log` of the folder
+        that the tab "Einstellungen" shows at "Speicherort". There is one file
+        for each day. Copy only the lines from the time of the problem. Read
+        them first, and remove personal data, for example your name or your
+        handle.
       render: text
