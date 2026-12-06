@@ -2,8 +2,6 @@
 //! "Browser" of the sharing popover (`LogFileConnectorControl`,
 //! `LogFileConnectorGuide`, `LogEntryTypeSettings`)
 
-use std::path::PathBuf;
-
 use companion_core::runtime::{
     GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
     RuntimeStatus,
@@ -15,15 +13,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
-use super::components::{
-    LinkedText, collapsible, definition_row, note, secondary_text, summary_text, switch_row,
-    truncated_text,
-};
+use super::components::{LinkedText, collapsible, note, secondary_text, summary_text, switch_row};
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
-use crate::texts::{
-    NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
-};
+use crate::texts::{NoteTone, grpc_connection_problem_text, log_entry_type_count_text};
 use crate::theme::SamColors;
 
 /// `text` is a text or a [`LinkedText`]
@@ -169,7 +162,7 @@ impl MainWindow {
             let entity = self.companion.clone();
             vec![
                 secondary_text(
-                    "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand. SAM speichert es dauerhaft.",
+                    "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
                 )
                 .into_any_element(),
                 switch_row(
@@ -222,7 +215,6 @@ impl MainWindow {
                 cx,
             )
             .into_any_element(),
-            self.render_folder_row(snapshot, cx).into_any_element(),
         ];
         content.extend(folder_note(snapshot, cx));
         content.extend(self.render_folder_selection_note(cx));
@@ -233,21 +225,6 @@ impl MainWindow {
             content.push(self.render_older_entries_part(snapshot, cx));
         }
         content
-    }
-
-    /// The folder that the runtime reads
-    fn render_folder_row(&self, snapshot: &RuntimeSnapshot, cx: &App) -> impl IntoElement {
-        let path = snapshot.installation_folder.path().map(PathBuf::as_path);
-        h_flex()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(div().flex_1().min_w_0().child(definition_row(
-                "Ordner",
-                truncated_text("folder-path", folder_text(path).into()),
-                cx,
-            )))
-            .child(self.render_change_folder_button(cx))
     }
 
     fn render_types_part(&self, snapshot: &RuntimeSnapshot, cx: &Context<Self>) -> AnyElement {
