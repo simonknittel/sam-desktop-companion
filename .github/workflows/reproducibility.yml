@@ -10,7 +10,8 @@
 # spaces) and a different number of parallel jobs. Build b starts without a
 # cache.
 #
-# See docs/reproducible-builds.md. Only a manual start, because each run uses
+# All builds use the Cargo profile dist of the published programs. See
+# docs/reproducible-builds.md. Only a manual start, because each run uses
 # two Windows runners and two Linux runners.
 
 name: Reproducibility
@@ -72,15 +73,15 @@ jobs:
         working-directory: ${{ matrix.folder }}
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
-        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1
+        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -CargoProfile dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reproducibility-${{ matrix.variant }}
           path: |
-            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe
-            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe.sha256
-            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/release/sam-desktop-companion-build.json
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion.exe
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion.exe.sha256
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion-windows-build.json
           if-no-files-found: error
           retention-days: 7
 
@@ -151,7 +152,7 @@ jobs:
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
           JOBS: ${{ matrix.jobs }}
-        run: scripts/build-release-linux.sh ${JOBS:+--jobs "$JOBS"}
+        run: scripts/build-release-linux.sh --profile dist ${JOBS:+--jobs "$JOBS"}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
