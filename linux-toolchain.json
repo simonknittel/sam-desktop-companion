@@ -1,0 +1,8 @@
+{
+  "image": "docker.io/library/rust:1.100.0-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126",
+  "debian_snapshot": "20261201T000000Z",
+  "appimagetool_version": "1.9.1",
+  "appimagetool_sha256": "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0",
+  "appimage_runtime_version": "20251108",
+  "appimage_runtime_sha256": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+}

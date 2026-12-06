@@ -81,6 +81,14 @@ The Linux program is experimental: nobody in the project tests it on a Linux des
 2. Make the file executable: `chmod +x sam-desktop-companion-x86_64.AppImage`.
 3. Start the file.
 
+The AppImage `sam-desktop-companion-x86_64.AppImage` needs glibc 2.35 or newer (for example Ubuntu 22.04 or Debian 12) and these system packages (the names of Debian and Ubuntu):
+
+- `libxcb1`, `libxkbcommon0` and `libxkbcommon-x11-0`
+- `libwayland-client0` and `libwayland-egl1` for a Wayland desktop
+- `libvulkan1` with a Vulkan driver (for example `mesa-vulkan-drivers`), or `libegl1` with an OpenGL ES driver
+- `fuse3` to start the AppImage. Without FUSE, start it with `--appimage-extract-and-run`.
+- Optional: a Secret Service (for example GNOME Keyring or KWallet) keeps the sign-in after the program stops. A host of the StatusNotifierItem protocol shows the tray icon.
+
 ## Report a problem
 
 - A problem of the program: [open an issue](https://github.com/simonknittel/sam-desktop-companion/issues/new/choose) in this repository. The form is in German.
@@ -94,5 +102,5 @@ The Linux program is experimental: nobody in the project tests it on a Linux des
 - [Configuration](./docs/configuration.md): the SAM address, the settings folder and the command line.
 - [Connectors](./docs/connectors.md): the runtime, the log file connector and the gRPC connector.
 - [Desktop integration](./docs/desktop-integration.md): the URL scheme, the tray, the notifications and the start with the operating system.
-- [Reproducible builds](./docs/reproducible-builds.md): the release build of the Windows program.
+- [Reproducible builds](./docs/reproducible-builds.md): the release builds of the Windows program and of the AppImage.
 - [Contributing](./CONTRIBUTING.md): the setup of WSL2 and Windows, the commands and the continuous integration.

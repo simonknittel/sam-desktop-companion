@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SAM Desktop Companion
+Exec=sam-desktop-companion
+Icon=sam-desktop-companion
+Categories=Utility;
+Terminal=false
+StartupWMClass=sam-desktop-companion
