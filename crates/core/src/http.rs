@@ -1,10 +1,11 @@
-//! The HTTP client of the requests to SAM. The connector of `hyper-util` tries
-//! the other address family 300 milliseconds after the first one ("Happy
-//! Eyeballs"), thus a broken IPv6 network does not block a request.
+//! The HTTP clients of the program: the requests to SAM and the releases of
+//! the program. The connector of `hyper-util` tries the other address family
+//! 300 milliseconds after the first one ("Happy Eyeballs"), thus a broken IPv6
+//! network does not block a request.
 
 use std::time::Duration;
 
-use reqwest::{Client, Response};
+use reqwest::{Client, ClientBuilder, Response};
 use tokio::sync::OnceCell;
 
 use crate::tls::load_client_configuration;
@@ -32,23 +33,30 @@ pub(crate) struct HttpClient {
     client: OnceCell<Client>,
 }
 
+/// The TLS configuration, the connect timeout and the user agent of each
+/// HTTP client of the program
+pub(crate) async fn client_builder() -> Result<ClientBuilder, HttpError> {
+    let tls_configuration = load_client_configuration()
+        .await
+        .map_err(|_| HttpError::Client)?;
+    Ok(Client::builder()
+        .tls_backend_preconfigured(tls_configuration)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(USER_AGENT))
+}
+
 impl HttpClient {
     /// Makes the client at the first request, because the read of the root
     /// certificates takes some time
     pub(crate) async fn get(&self) -> Result<&Client, HttpError> {
         self.client
             .get_or_try_init(|| async {
-                let tls_configuration = load_client_configuration()
-                    .await
-                    .map_err(|_| HttpError::Client)?;
                 // No redirects: SAM answers each request directly, and a
                 // redirect must not send a token to a different address
-                Client::builder()
-                    .tls_backend_preconfigured(tls_configuration)
+                client_builder()
+                    .await?
                     .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(CONNECT_TIMEOUT)
                     .timeout(REQUEST_TIMEOUT)
-                    .user_agent(USER_AGENT)
                     .build()
                     .map_err(|_| HttpError::Client)
             })

@@ -15,6 +15,8 @@ mod settings_tab;
 mod status_notes;
 mod telemetry_part;
 mod title_bar;
+mod update_notes;
+mod update_section;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -36,6 +38,7 @@ use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
+use crate::updater::Updater;
 use background::sam_background;
 use telemetry_part::TelemetryChange;
 use title_bar::TitleBar;
@@ -152,6 +155,7 @@ enum Part {
 
 pub struct MainWindow {
     companion: Entity<Companion>,
+    updater: Entity<Updater>,
     tab: MainTab,
     connector_tab: ConnectorTab,
     /// The parts that the owner opened. Each part is closed until the owner
@@ -177,6 +181,7 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(
         companion: Entity<Companion>,
+        updater: Entity<Updater>,
         has_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -190,6 +195,7 @@ impl MainWindow {
                 view.handle_telemetry_write(window, cx);
                 cx.notify();
             }),
+            cx.observe(&updater, |_, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |view, window, cx| {
                 let Some(placement) = window_placement(window) else {
                     return;
@@ -222,6 +228,7 @@ impl MainWindow {
 
         Self {
             companion,
+            updater,
             tab: MainTab::Connectors,
             connector_tab: ConnectorTab::Grpc,
             open_parts: HashSet::new(),
@@ -313,8 +320,13 @@ impl MainWindow {
     }
 
     fn render_content(&self, cx: &Context<Self>) -> AnyElement {
+        let update_notes = self.render_update_notes(cx);
         if !self.companion.read(cx).is_set_up() {
-            return self.render_onboarding(cx);
+            return v_flex()
+                .gap_4()
+                .children(update_notes)
+                .child(self.render_onboarding(cx))
+                .into_any_element();
         }
 
         let tab_content = match self.tab {
@@ -323,6 +335,7 @@ impl MainWindow {
         };
         v_flex()
             .gap_4()
+            .children(update_notes)
             .children(self.render_status_notes(cx))
             .child(self.render_tab_bar(
                 "main-tabs",

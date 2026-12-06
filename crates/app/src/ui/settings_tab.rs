@@ -1,6 +1,6 @@
 //! The tab "Einstellungen": the installation folder of Star Citizen, the
 //! start with the operating system, the run in the tray, the account, the
-//! folder of the settings, and the link to the licenses
+//! updates, the folder of the settings, and the link to the licenses
 
 use gpui_kit::base::{SelectableText, v_flex};
 use gpui_kit::{
@@ -21,6 +21,7 @@ impl MainWindow {
             .child(self.render_folder_section(companion, cx))
             .child(self.render_system_section(companion, cx))
             .child(self.render_account_section(cx))
+            .child(self.render_update_section(cx))
             .child(render_storage_section(companion, cx))
             .child(self.render_licenses_part(cx))
             .into_any_element()

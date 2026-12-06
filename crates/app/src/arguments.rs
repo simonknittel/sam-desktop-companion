@@ -12,10 +12,15 @@ pub const AUTOSTART_ARGUMENT: &str = "--autostart";
 /// environment variable.
 pub const BASE_URL_ARGUMENT: &str = "--sam-base-url";
 
+/// The start of the new version after an update: the window tells the new
+/// version
+pub const UPDATED_ARGUMENT: &str = "--updated";
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
     pub is_autostart: bool,
     pub base_url: Option<String>,
+    pub is_updated: bool,
     /// The first argument without `--`: the URL of a link (see
     /// `url_scheme`). Do not write it into a log: a website gives it.
     pub url: Option<String>,
@@ -31,6 +36,7 @@ impl Arguments {
         while let Some(argument) = arguments.next() {
             match argument.to_str() {
                 Some(AUTOSTART_ARGUMENT) => parsed.is_autostart = true,
+                Some(UPDATED_ARGUMENT) => parsed.is_updated = true,
                 Some(BASE_URL_ARGUMENT) => {
                     parsed.base_url = arguments.next().and_then(|value| value.into_string().ok());
                 }
@@ -56,6 +62,7 @@ mod tests {
                 "sam-desktop-companion.exe",
                 BASE_URL_ARGUMENT,
                 "http://localhost:3000",
+                UPDATED_ARGUMENT,
                 "sam-desktop-companion://open",
                 BASE_URL_ARGUMENT,
                 "https://other.example.com",
@@ -69,6 +76,7 @@ mod tests {
             Arguments {
                 is_autostart: false,
                 base_url: Some("http://localhost:3000".to_owned()),
+                is_updated: true,
                 url: Some("sam-desktop-companion://open".to_owned()),
             }
         );

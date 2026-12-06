@@ -33,8 +33,8 @@ pub use messages::{
     TokenRenewalContent, UpMessage, UpMessageBody, WelcomeContent,
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
-pub(crate) use values::utf16_length;
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError,
 };
+pub(crate) use values::{is_lowercase_hexadecimal_digit, utf16_length};

@@ -102,5 +102,6 @@ The AppImage `sam-desktop-companion-x86_64.AppImage` needs glibc 2.35 or newer (
 - [Configuration](./docs/configuration.md): the SAM address, the settings folder and the command line.
 - [Connectors](./docs/connectors.md): the runtime, the log file connector and the gRPC connector.
 - [Desktop integration](./docs/desktop-integration.md): the URL scheme, the tray, the notifications and the start with the operating system.
+- [Updates](./docs/updates.md): the check for new releases, the signature of the release manifest, the installation and the change of a release key.
 - [Reproducible builds](./docs/reproducible-builds.md): the release builds of the Windows program and of the AppImage.
 - [Contributing](./CONTRIBUTING.md): the setup of WSL2 and Windows, the commands and the continuous integration.

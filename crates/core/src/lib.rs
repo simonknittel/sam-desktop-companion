@@ -14,3 +14,4 @@ pub mod settings;
 mod test_support;
 mod text_file;
 mod tls;
+pub mod update;

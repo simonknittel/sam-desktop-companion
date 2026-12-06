@@ -16,6 +16,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
 - The first run in the background (the window closes, or a start with the operating system, each while the option is on and the onboarding is done) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again. On Windows, a click opens the settings URL of the URL scheme.
 - When the sign-in ends while the window is closed, for example after a sign-out in SAM, a notification tells it, once for each ended sign-in. On Windows, a click opens the open URL of the URL scheme, thus the window with the sign-in.
+- When a check finds a new version while the program runs only in the tray, a notification tells it, once for each version (see [Updates](./updates.md#offer)).
 - The notifications:
   - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
   - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.

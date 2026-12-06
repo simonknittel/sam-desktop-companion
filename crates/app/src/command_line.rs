@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 
 use companion_core::settings::{DEFAULT_BASE_URL, SamAddress};
 
@@ -53,6 +54,16 @@ impl ProgramCommand {
         self
     }
 
+    /// Starts the program. The new process runs on after the end of this
+    /// process.
+    pub fn spawn(&self) -> io::Result<()> {
+        Command::new(&self.program)
+            .args(&self.arguments)
+            .stdin(Stdio::null())
+            .spawn()
+            .map(drop)
+    }
+
     #[cfg(windows)]
     pub fn program_path(&self) -> &std::path::Path {
         &self.program
@@ -88,10 +99,59 @@ impl ProgramCommand {
 /// an entry must start the AppImage file
 fn current_program_path() -> io::Result<PathBuf> {
     #[cfg(target_os = "linux")]
-    if let Some(app_image) = std::env::var_os("APPIMAGE") {
-        return Ok(PathBuf::from(app_image));
+    if let Some(app_image) = app_image_path() {
+        return Ok(app_image);
     }
     std::env::current_exe()
+}
+
+/// The program file in the AppImage (`scripts/linux-release/build-in-container.sh`)
+#[cfg(target_os = "linux")]
+const APP_IMAGE_PROGRAM_PATH: &str = "usr/bin/sam-desktop-companion";
+
+/// The AppImage file of a program in an AppImage. The runtime of the
+/// AppImage sets `APPIMAGE` and `APPDIR`. Only a regular file, not a
+/// symbolic link, because an update replaces the file.
+#[cfg(target_os = "linux")]
+fn app_image_path() -> Option<PathBuf> {
+    let app_image = PathBuf::from(std::env::var_os("APPIMAGE")?);
+    // The runtime can give a path with a symbolic link (for example in
+    // TMPDIR), but `current_exe` gives the real path
+    let app_folder = std::fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+    let program = std::env::current_exe().ok()?;
+    let is_regular_file =
+        std::fs::symlink_metadata(&app_image).is_ok_and(|metadata| metadata.file_type().is_file());
+    (is_regular_file && is_program_of_app_image(&app_image, &app_folder, &program))
+        .then_some(app_image)
+}
+
+/// A program that a different AppImage starts (for example from the
+/// terminal of an AppImage) gets `APPIMAGE` and `APPDIR` of that AppImage.
+/// Only the program file of the AppImage layout in `APPDIR` is the program
+/// of `APPIMAGE`. Else the entries and an update would use the file of a
+/// different program.
+#[cfg(target_os = "linux")]
+fn is_program_of_app_image(
+    app_image: &std::path::Path,
+    app_folder: &std::path::Path,
+    program: &std::path::Path,
+) -> bool {
+    app_image.is_absolute()
+        && app_folder.is_absolute()
+        && program == app_folder.join(APP_IMAGE_PROGRAM_PATH)
+}
+
+/// The file that an update replaces. On Linux only an AppImage: else the
+/// owner downloads the new version by hand.
+pub fn replaceable_program_path() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        app_image_path()
+    }
+    #[cfg(windows)]
+    {
+        std::env::current_exe().ok()
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -162,6 +222,46 @@ fn quote_exec_argument(argument: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Linux paths are not absolute on Windows
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_a_program_in_the_folder_of_the_app_image_uses_the_app_image_file() {
+        let app_image = PathBuf::from("/home/name/Programs/sam-desktop-companion-x86_64.AppImage");
+        let app_folder = PathBuf::from("/tmp/.mount_sam-deABC123");
+
+        assert!(is_program_of_app_image(
+            &app_image,
+            &app_folder,
+            &app_folder.join("usr/bin/sam-desktop-companion"),
+        ));
+        // A program that a different AppImage started
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &app_folder,
+            &PathBuf::from("/home/name/sam-desktop-companion"),
+        ));
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &app_folder,
+            &app_folder.join("usr/bin/other-program"),
+        ));
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &PathBuf::from("/"),
+            &PathBuf::from("/home/name/sam-desktop-companion"),
+        ));
+        assert!(!is_program_of_app_image(
+            &app_image,
+            &PathBuf::from("/tmp/.mount_sam"),
+            &PathBuf::from("/tmp/.mount_sam-deABC123/usr/bin/sam-desktop-companion"),
+        ));
+        assert!(!is_program_of_app_image(
+            &PathBuf::from("relative.AppImage"),
+            &app_folder,
+            &app_folder.join("usr/bin/sam-desktop-companion"),
+        ));
+    }
 
     #[test]
     fn the_windows_command_line_quotes_the_program_and_each_argument_with_spaces() {

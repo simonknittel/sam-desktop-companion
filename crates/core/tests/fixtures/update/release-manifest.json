@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "version": "1.2.0",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "notes_url": "https://github.com/simonknittel/sam-desktop-companion/releases/tag/v1.2.0",
+  "files": [
+    {
+      "platform": "windows-x86_64",
+      "name": "sam-desktop-companion.exe",
+      "size": 29,
+      "sha256": "7c1f668681f24e3096d8e7b2ab6bebd52a489731b3a8ce9bd3b954e117430b7c"
+    },
+    {
+      "platform": "linux-x86_64",
+      "name": "sam-desktop-companion-x86_64.AppImage",
+      "size": 29,
+      "sha256": "7c1f668681f24e3096d8e7b2ab6bebd52a489731b3a8ce9bd3b954e117430b7c"
+    }
+  ]
+}

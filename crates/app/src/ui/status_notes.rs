@@ -24,7 +24,11 @@ impl MainWindow {
         if let Some(snapshot) = companion.snapshot() {
             if let Some(reason) = shown_close_reason(&snapshot.channel) {
                 let (tone, text) = close_reason_note(reason);
-                notes.push(note(tone, text, cx).into_any_element());
+                notes.push(if companion.is_update_necessary() {
+                    self.render_update_necessary_note(tone, text, cx)
+                } else {
+                    note(tone, text, cx).into_any_element()
+                });
             }
             if let Some(problem) = snapshot.problem {
                 notes.push(

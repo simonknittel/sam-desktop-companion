@@ -104,6 +104,7 @@ fn keeps_the_runtime_id_of_the_first_start() {
             .unwrap()
             .with_timezone(&Utc),
     );
+    settings.update_notification_version = Some("0.3.0".to_owned());
     file.save(&settings).unwrap();
 
     let second_start = file.load();
