@@ -4,6 +4,8 @@ The Windows program `sam-desktop-companion.exe` and the Linux program `sam-deskt
 
 The workflow [Reproducibility](../.github/workflows/reproducibility.yml) builds each program twice in different environments and stops when the two files are different.
 
+The published programs use the Cargo profile `dist` of `Cargo.toml`: the profile `release` without the symbols in the program file. The continuous integration uses `release`. To compare your build with a published program, build with the profile of its build manifest (`profile`).
+
 ## Windows
 
 The continuous integration builds the Windows program with `scripts/build-release.ps1`.
@@ -14,6 +16,7 @@ The continuous integration builds the Windows program with `scripts/build-releas
 | - | - |
 | The code | The commit |
 | The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
+| The Cargo profile | The parameter `-CargoProfile`: `release` (the default) or `dist` |
 | Rust | `rust-toolchain.toml` |
 | The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
@@ -48,7 +51,7 @@ git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
 $env:SAM_DEFAULT_BASE_URL = "https://sam.example.com"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1 -CargoProfile dist
 ```
 
 The script stops with a message when a condition is not correct:
@@ -58,17 +61,17 @@ The script stops with a message when a condition is not correct:
 - A Cargo configuration file is outside of the repository, for example `%USERPROFILE%\.cargo\config.toml`. Move it to a different folder, or set `CARGO_HOME` to an empty folder.
 - A version of `windows-toolchain.json` or `rust-toolchain.toml` is not installed.
 
-The script ignores the environment variables that change the build, for example `RUSTFLAGS` and `CARGO_PROFILE_RELEASE_*`.
+The script ignores the environment variables that change the build, for example `RUSTFLAGS` and `CARGO_PROFILE_*`.
 
-The script writes these files into `target\x86_64-pc-windows-msvc\release`:
+The script writes these files into `target\x86_64-pc-windows-msvc\<profile>`, for example `target\x86_64-pc-windows-msvc\dist`:
 
 | File | Content |
 | - | - |
 | `sam-desktop-companion.exe` | The program |
 | `sam-desktop-companion.exe.sha256` | The SHA-256 of the program, in the format of `sha256sum` |
-| `sam-desktop-companion-build.json` | The build manifest: the SHA-256, the commit, the versions of the tools, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
+| `sam-desktop-companion-windows-build.json` | The build manifest: the SHA-256, the commit, the profile, the versions of the tools, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
 
-Only the program is reproducible. The other files in `target` (for example the PDB file) contain the paths of your computer.
+Only the program is reproducible. The other files in `target` (for example the PDB file of the profile `release`) contain the paths of your computer.
 
 ### Compare your build with a published program
 
@@ -129,10 +132,10 @@ The first build downloads the image of Rust, the Debian packages, appimagetool, 
 git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
-SAM_DEFAULT_BASE_URL=https://sam.example.com scripts/build-release-linux.sh
+SAM_DEFAULT_BASE_URL=https://sam.example.com scripts/build-release-linux.sh --profile dist
 ```
 
-For a comparison with a published AppImage, use the profile of its build manifest (`profile`) with `--profile <name>`. `--jobs <number>` sets the number of parallel jobs of Cargo. It does not change the files.
+For a comparison with a published AppImage, use the profile of its build manifest (`profile`) with `--profile <name>`. The published AppImages use `dist`. `--jobs <number>` sets the number of parallel jobs of Cargo. It does not change the files.
 
 The script stops with a message when a condition is not correct:
 

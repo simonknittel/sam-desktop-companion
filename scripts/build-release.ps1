@@ -6,10 +6,14 @@ Builds the Windows program reproducibly. See docs/reproducible-builds.md.
 .DESCRIPTION
 Uses only the versions of windows-toolchain.json and rust-toolchain.toml, and
 stops when one of them is not installed. Writes into
-target\x86_64-pc-windows-msvc\release:
+target\x86_64-pc-windows-msvc\<Cargo profile>:
 - sam-desktop-companion.exe
 - sam-desktop-companion.exe.sha256: the SHA-256 of the program file
-- sam-desktop-companion-build.json: the build manifest
+- sam-desktop-companion-windows-build.json: the build manifest
+
+.PARAMETER CargoProfile
+The Cargo profile: release (the default, for the continuous integration) or
+dist (the published programs).
 
 Environment:
 - SAM_DEFAULT_BASE_URL (necessary): the default SAM address of the program.
@@ -18,7 +22,10 @@ Environment:
 #>
 
 [CmdletBinding()]
-param()
+param(
+    [ValidateSet('release', 'dist')]
+    [string] $CargoProfile = 'release'
+)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -208,11 +215,11 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]0x1F
 
     $targetFolder = Join-Path $repositoryRoot 'target'
-    Invoke-NativeCommand cargo @('build', '--release', '--locked', '--package', $package, '--target', $target, '--target-dir', $targetFolder)
+    Invoke-NativeCommand cargo @('build', '--profile', $CargoProfile, '--locked', '--package', $package, '--target', $target, '--target-dir', $targetFolder)
 
     # The results
 
-    $releaseFolder = Join-Path $targetFolder "$target\release"
+    $releaseFolder = Join-Path $targetFolder "$target\$CargoProfile"
     $programName = "$package.exe"
     $program = Join-Path $releaseFolder $programName
     $programHash = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -225,6 +232,7 @@ try {
         sha256 = $programHash
         commit = $commit
         target = $target
+        profile = $CargoProfile
         rustc = $rustcVersion
         cargo = $cargoVersion
         visual_studio = $instance.installationVersion
@@ -236,7 +244,7 @@ try {
         shader_compiler = Get-FileVersion $shaderCompiler
         sam_default_base_url_sha256 = Get-Sha256 $defaultBaseUrl
     }
-    $manifestFile = Join-Path $releaseFolder "$package-build.json"
+    $manifestFile = Join-Path $releaseFolder "$package-windows-build.json"
     Write-TextFile $manifestFile (($manifest | ConvertTo-Json) + "`n")
 
     Write-Host "Program:  $program"

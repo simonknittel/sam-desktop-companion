@@ -125,7 +125,7 @@ jobs:
         run: |
           $hash = (Get-Content -Raw sam-desktop-companion.exe.sha256).Split(' ')[0]
           Add-Content $env:GITHUB_STEP_SUMMARY "SHA-256 of sam-desktop-companion.exe: $hash", '', '```json'
-          Get-Content sam-desktop-companion-build.json | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-Content sam-desktop-companion-windows-build.json | Add-Content $env:GITHUB_STEP_SUMMARY
           Add-Content $env:GITHUB_STEP_SUMMARY '```'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -135,6 +135,6 @@ jobs:
           path: |
             target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe
             target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe.sha256
-            target/x86_64-pc-windows-msvc/release/sam-desktop-companion-build.json
+            target/x86_64-pc-windows-msvc/release/sam-desktop-companion-windows-build.json
           if-no-files-found: error
           retention-days: 7
