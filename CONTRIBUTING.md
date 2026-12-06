@@ -55,4 +55,4 @@ The file contains only the dependencies of the program, not the build and test d
 
 - The Linux job runs on each pull request: the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests, the notices of the third-party licenses and the age of the new dependency versions.
 - The Windows job runs on each pull request, on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program, its SHA-256 and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256. The build uses the secret `SAM_DEFAULT_BASE_URL`. A pull request from a fork gets no secrets: then the build uses `https://sam.example.com`, and the job keeps no artifact.
-- The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and stops when the two program files are different.
+- The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and the AppImage twice, and stops when the two program files or the two AppImages are different.
