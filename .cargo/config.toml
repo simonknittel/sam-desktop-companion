@@ -5,3 +5,8 @@
 # when the environment has a different one, thus the program file stays
 # the same.
 CHRONO_TZ_TIMEZONE_FILTER = { value = "^Europe/Berlin$", force = true }
+# const-random makes random values at compile time: the keys of the hash
+# tables of ahash in zed-xim, the X11 input method of GPUI on Linux. A fixed
+# seed keeps the Linux program file the same. The tables contain only the
+# attribute names of the input method, thus known keys are not a risk.
+CONST_RANDOM_SEED = { value = "sam-desktop-companion", force = true }
