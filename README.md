@@ -135,4 +135,3 @@ Run the commands in the root of the repository.
 - The Linux job runs on each pull request: the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests and the age of the new dependency versions.
 - The Windows job runs on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program, its SHA-256 and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256.
 - The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and stops when the two program files are different.
-- Renovate runs in this repository like in SAM. It needs the secret `RENOVATE_TOKEN`.
