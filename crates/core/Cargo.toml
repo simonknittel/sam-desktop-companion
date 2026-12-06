@@ -29,7 +29,9 @@ hyper-util = { version = "=0.1.21", features = ["tokio"] }
 keyring-core = "=1.0.1"
 # The signature of the release manifest (docs/updates.md)
 minisign-verify = "=0.3.0"
-open = "=5.4.5"
+# shellexecute-on-windows: ShellExecuteExW, not powershell.exe. Windows
+# looks for powershell.exe in the folder of the program first.
+open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
 regex = "=1.13.2"
 # Without a crypto provider: the client gets the TLS configuration of the
 # channel (ring and the root certificates of the operating system)

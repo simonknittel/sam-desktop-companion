@@ -18,8 +18,8 @@ gpui-tray = { version = "=0.3.0", default-features = false, features = ["gpui-ki
 # the version of GPUI
 image = { version = "=0.25.10", default-features = false }
 # Opens the notices of the third-party licenses in the browser, with the
-# version of companion-core
-open = "=5.4.5"
+# version and the features of companion-core
+open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
 # Only for the feature: the assets of GPUI Kit get a fixed timestamp, not the
 # creation time of their files in CARGO_HOME. Thus the program file is
 # reproducible (docs/reproducible-builds.md).
