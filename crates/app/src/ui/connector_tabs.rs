@@ -2,8 +2,6 @@
 //! "Browser" of the sharing popover (`LogFileConnectorControl`,
 //! `LogFileConnectorGuide`, `LogEntryTypeSettings`)
 
-use std::path::PathBuf;
-
 use companion_core::runtime::{
     GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
     RuntimeStatus,
@@ -15,16 +13,10 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
-use super::components::{
-    LinkedText, collapsible, definition_row, note, secondary_text, summary_text, switch_row,
-    truncated_text,
-};
+use super::components::{LinkedText, collapsible, note, secondary_text, summary_text, switch_row};
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
-use crate::texts::{
-    NoteTone, folder_text, grpc_connection_problem_text, log_entry_type_count_text,
-    state_capability_count_text,
-};
+use crate::texts::{NoteTone, grpc_connection_problem_text, log_entry_type_count_text};
 use crate::theme::SamColors;
 
 /// `text` is a text or a [`LinkedText`]
@@ -37,24 +29,45 @@ fn guide_topic(title: &str, text: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-fn guide_topics() -> Vec<AnyElement> {
-    vec![
-        guide_topic(
-            "Ordner",
-            "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Environments darin, zum Beispiel LIVE und PTU. In jedem Environment liegen die Datei Game.log und der Ordner logbackups.",
-        ),
-        guide_topic(
-            "Upload",
-            "Deine Log-Dateien selbst werden nie hochgeladen, sondern nur Einträge der Typen, die du unter „Typen hochladen“ auswählst.",
-        ),
-        guide_topic(
-            "Ältere Einträge",
-            "Automatisch hochgeladen werden nur neue Einträge ab dem Start des SAM Desktop Companions, solange er läuft. Ohne Verbindung zu SAM warten sie, bis die Verbindung wieder besteht. Was du erlebst, während er nicht läuft, bleibt auf deinem Computer. Ältere Einträge kannst du unter „Ältere Game Logs hochladen“ nachträglich hochladen.",
-        ),
-    ]
-}
-
 impl MainWindow {
+    /// The topics of the guide of the game logs tab. Their links show a part
+    /// of the tab. `has_older_entries`: the tab shows the part of the older
+    /// entries.
+    fn game_logs_guide_topics(
+        &self,
+        has_older_entries: bool,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        /// The parts of the links, in the order of the links
+        const UPLOAD_LINKED_PARTS: [Part; 2] = [Part::Types, Part::OlderEntries];
+
+        let upload = LinkedText::new("game-logs-guide-upload")
+            .text("Es werden nur Einträge der Typen hochgeladen, die du unter ")
+            .link("Typen hochladen")
+            .text(" auswählst. Ältere Einträge kannst du unter ");
+        let upload = if has_older_entries {
+            upload.link("Ältere Game Logs hochladen")
+        } else {
+            upload.text("„Ältere Game Logs hochladen“")
+        };
+        let view = cx.weak_entity();
+        let upload = upload
+            .text(" nachträglich hochladen.")
+            .on_click(move |index, window, cx| {
+                if let Some(&part) = UPLOAD_LINKED_PARTS.get(index) {
+                    let _ = view.update(cx, |view, cx| view.show_part(part, window, cx));
+                }
+            });
+
+        vec![
+            guide_topic(
+                "Ordner",
+                "Der Connector liest den Star-Citizen-Ordner, zum Beispiel …\\Roberts Space Industries\\StarCitizen, mit allen Environments darin, zum Beispiel LIVE und PTU. In jedem Environment liegen die Datei Game.log und der Ordner logbackups.",
+            ),
+            guide_topic("Upload", upload),
+        ]
+    }
+
     /// The topics of the guide of the gRPC tab. Their links show a part of
     /// the tab.
     fn grpc_guide_topics(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -76,10 +89,10 @@ impl MainWindow {
             guide_topic(
                 "Upload",
                 LinkedText::new("grpc-guide-upload")
-                    .text("Hochgeladen werden nur die Daten, die du unter ")
+                    .text("Live-Daten werden nur hochgeladen, wenn du sie unter ")
                     .link("Daten hochladen")
-                    .text(" auswählst.")
-                    .on_click(show_part(Part::GrpcCapabilities)),
+                    .text(" einschaltest.")
+                    .on_click(show_part(Part::GrpcUpload)),
             ),
         ]
     }
@@ -136,7 +149,7 @@ impl MainWindow {
         };
         let mut content = vec![
             secondary_text(
-                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt daraus die ausgewählten Daten hoch.",
+                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt sie hoch, wenn du das erlaubst.",
             )
             .into_any_element(),
             collapsible(
@@ -154,60 +167,51 @@ impl MainWindow {
             content.push(note(NoteTone::Error, text, cx).into_any_element());
         }
         content.push(self.render_grpc_settings_part(grpc, cx));
-        content.push(self.render_grpc_capabilities_part(grpc, cx));
+        content.push(self.render_grpc_upload_part(grpc, cx));
         v_flex().gap_3().children(content).into_any_element()
     }
 
-    fn render_grpc_capabilities_part(
+    fn render_grpc_upload_part(
         &self,
         grpc: &GrpcConnectorSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let summary = format!(
-            "{} ausgewählt",
-            state_capability_count_text(&grpc.capabilities)
-        );
-        let toggle = self.toggle_listener(Part::GrpcCapabilities, cx);
-        let is_open = self.is_open(Part::GrpcCapabilities);
+        let summary = if grpc.is_upload_on { "An" } else { "Aus" };
+        let toggle = self.toggle_listener(Part::GrpcUpload, cx);
+        let is_open = self.is_open(Part::GrpcUpload);
         let content = if is_open {
-            let mut content = vec![
-                secondary_text("Wähle, welche Daten du hochladen möchtest.").into_any_element(),
-            ];
-            content.extend(grpc.capabilities.iter().map(|rule| {
-                let entity = self.companion.clone();
-                let capability_id = rule.capability_id;
+            let entity = self.companion.clone();
+            vec![
+                secondary_text(
+                    "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
+                )
+                .into_any_element(),
                 switch_row(
-                    ElementId::from(SharedString::from(format!(
-                        "capability-{}",
-                        capability_id.as_str()
-                    ))),
-                    rule.title.clone().into(),
-                    rule.is_on,
+                    "grpc-upload-switch",
+                    "Live-Daten hochladen".into(),
+                    grpc.is_upload_on,
                     false,
                     cx,
                 )
                 .on_change(move |is_on, _, _, cx| {
-                    entity.update(cx, |companion, _| {
-                        companion.set_state_capability(capability_id, is_on);
-                    });
+                    entity.update(cx, |companion, _| companion.set_grpc_upload(is_on));
                 })
-                .into_any_element()
-            }));
-            content
+                .into_any_element(),
+            ]
         } else {
             Vec::new()
         };
         collapsible(
-            "grpc-capabilities",
+            "grpc-upload",
             "Daten hochladen",
-            Some(summary_text("grpc-capabilities-summary", summary)),
+            Some(summary_text("grpc-upload-summary", summary.to_owned())),
             is_open,
             toggle,
             || content,
             cx,
         )
-        .id("grpc-capabilities-part")
-        .anchor_scroll(self.part_anchor(Part::GrpcCapabilities))
+        .id("grpc-upload-part")
+        .anchor_scroll(self.part_anchor(Part::GrpcUpload))
         .into_any_element()
     }
 
@@ -217,6 +221,14 @@ impl MainWindow {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let toggle_guide = self.toggle_listener(Part::Guide, cx);
+        let is_guide_open = self.is_open(Part::Guide);
+        // Only the log files of the selected folder have entries to upload
+        let has_older_entries = snapshot.installation_folder.path().is_some();
+        let guide_topics = if is_guide_open {
+            self.game_logs_guide_topics(has_older_entries, cx)
+        } else {
+            Vec::new()
+        };
         let mut content = vec![
             secondary_text(
                 "Dieser Connector liest die Log-Dateien von Star Citizen und lädt daraus neue Einträge der ausgewählten Typen hoch.",
@@ -226,38 +238,21 @@ impl MainWindow {
                 "guide",
                 "Anleitung",
                 None,
-                self.is_open(Part::Guide),
+                is_guide_open,
                 toggle_guide,
-                guide_topics,
+                || guide_topics,
                 cx,
             )
             .into_any_element(),
-            self.render_folder_row(snapshot, cx).into_any_element(),
         ];
         content.extend(folder_note(snapshot, cx));
         content.extend(self.render_folder_selection_note(cx));
         content.push(self.render_types_part(snapshot, cx).into_any_element());
 
-        // Only the log files of the selected folder have entries to upload
-        if snapshot.installation_folder.path().is_some() {
+        if has_older_entries {
             content.push(self.render_older_entries_part(snapshot, cx));
         }
         content
-    }
-
-    /// The folder that the runtime reads
-    fn render_folder_row(&self, snapshot: &RuntimeSnapshot, cx: &App) -> impl IntoElement {
-        let path = snapshot.installation_folder.path().map(PathBuf::as_path);
-        h_flex()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(div().flex_1().min_w_0().child(definition_row(
-                "Ordner",
-                truncated_text("folder-path", folder_text(path).into()),
-                cx,
-            )))
-            .child(self.render_change_folder_button(cx))
     }
 
     fn render_types_part(&self, snapshot: &RuntimeSnapshot, cx: &Context<Self>) -> AnyElement {
@@ -284,6 +279,8 @@ impl MainWindow {
             || content,
             cx,
         )
+        .id("types-part")
+        .anchor_scroll(self.part_anchor(Part::Types))
         .into_any_element()
     }
 }

@@ -1,5 +1,8 @@
 //! The messages of the protocol: the envelope and the content of each type
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
@@ -9,7 +12,6 @@ use super::enums::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
     UpMessageType,
 };
-use super::state_values::StateValuesContent;
 use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
@@ -63,30 +65,23 @@ impl AnnounceContent {
     /// The relay service refuses a batch of a source that the runtime did
     /// not announce with the same versions
     pub fn is_feed_source_announced(&self, source: &FeedEntriesSource) -> bool {
-        self.is_announced(
-            source.connector_id,
-            source.connector_version,
-            source.capability_id,
-            source.capability_version,
-        )
-    }
-
-    /// The relay service refuses a value of a connector or a capability that
-    /// the runtime did not announce with the same versions
-    pub fn is_announced(
-        &self,
-        connector_id: ConnectorId,
-        connector_version: u32,
-        capability_id: CapabilityId,
-        capability_version: u32,
-    ) -> bool {
         self.connectors.iter().any(|connector| {
-            connector.id == connector_id
-                && connector.version == connector_version
+            connector.id == source.connector_id
+                && connector.version == source.connector_version
                 && connector.capabilities.iter().any(|capability| {
-                    capability.id == capability_id && capability.version == capability_version
+                    capability.id == source.capability_id
+                        && capability.version == source.capability_version
                 })
         })
+    }
+
+    /// The relay service refuses the frames of a connector that the runtime
+    /// did not announce with the same version. The gRPC connector announces
+    /// no capabilities: the relay service takes them from the catalog.
+    pub fn is_connector_announced(&self, connector_id: ConnectorId, version: u32) -> bool {
+        self.connectors
+            .iter()
+            .any(|connector| connector.id == connector_id && connector.version == version)
     }
 
     /// The capability leaves the machine (principle 2: a capability without
@@ -158,6 +153,59 @@ pub struct FeedEntryKeysRequestContent {
     pub page_cursor: Option<FeedEntryKey>,
 }
 
+/// The game of the frames of a batch (decision 17 of the concept). A value
+/// is null when the connector does not know it, or when the value does not
+/// pass its check.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct GameContext {
+    /// The name of the environment folder, for example `LIVE`. Never a path.
+    pub game_environment: Option<String>,
+    /// `RequestedP4ChangeNum` of `build_manifest.id`, for example `13220821`
+    pub game_build: Option<String>,
+    /// `Version` of `build_manifest.id`, for example `4.10.201.48085`. The
+    /// relay service selects the mapping of the fields with it.
+    pub game_version: Option<String>,
+}
+
+/// One message of `TelemetryStream` of the gRPC interface of the game
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct GrpcFrame {
+    /// The time when the connector received the frame: the frames contain no
+    /// time
+    pub observed_at: IsoDateTime,
+    /// The message without a change and without the 5 bytes of the framing
+    /// of gRPC
+    #[serde(serialize_with = "serialize_base64")]
+    pub bytes: Bytes,
+}
+
+fn serialize_base64<S: Serializer>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&STANDARD.encode(bytes))
+}
+
+/// Without the bytes: they contain all data of the game, also the wallet
+/// balance
+impl std::fmt::Debug for GrpcFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("GrpcFrame")
+            .field("observed_at", &self.observed_at)
+            .field("byte_length", &self.bytes.len())
+            .finish()
+    }
+}
+
+/// The content of `grpc_frames` (protocol version 4): the frames in the
+/// order of their arrival, all of one game
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GrpcFramesContent {
+    pub connector_id: ConnectorId,
+    pub connector_version: u32,
+    #[serde(flatten)]
+    pub game: GameContext,
+    pub frames: Vec<GrpcFrame>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpMessageBody {
     Hello(HelloContent),
@@ -166,8 +214,8 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
-    /// Protocol version 3
-    StateValues(StateValuesContent),
+    /// Protocol version 4
+    GrpcFrames(GrpcFramesContent),
 }
 
 impl UpMessageBody {
@@ -179,7 +227,7 @@ impl UpMessageBody {
             Self::TokenRenewal(_) => UpMessageType::TokenRenewal,
             Self::FeedEntries(_) => UpMessageType::FeedEntries,
             Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
-            Self::StateValues(_) => UpMessageType::StateValues,
+            Self::GrpcFrames(_) => UpMessageType::GrpcFrames,
         }
     }
 }
@@ -219,7 +267,7 @@ impl Serialize for UpMessage {
             UpMessageBody::FeedEntryKeysRequest(content) => {
                 envelope.serialize_field("content", content)?
             }
-            UpMessageBody::StateValues(content) => envelope.serialize_field("content", content)?,
+            UpMessageBody::GrpcFrames(content) => envelope.serialize_field("content", content)?,
         }
         envelope.end()
     }

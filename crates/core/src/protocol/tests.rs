@@ -5,21 +5,16 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::state_values::{
-    MAXIMUM_GAME_TEXT_LENGTH, NumberField, PLAYER_VITALS_NUMBERS, VEHICLE_NUMBERS,
-    WALLET_BALANCE_NUMBERS,
-};
 use super::up_parse::{
     MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, parse_up_message,
 };
 use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, SharedDefinitions, StateCapabilityId, UpMessageType, parse_down_message,
+    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
 };
 use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
-use crate::test_support::with_float_numbers;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
@@ -30,6 +25,10 @@ const DOWN_MESSAGE_SCHEMA: &str =
 const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.json");
 const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
 const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
+
+/// The relay service accepts these message types only from runtimes of an
+/// older protocol version. This program does not send them.
+const RETIRED_UP_MESSAGE_TYPES: [&str; 1] = ["state_values"];
 
 #[derive(Deserialize)]
 struct Cases {
@@ -50,6 +49,13 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
 
     for case in cases.cases {
+        let is_retired = RETIRED_UP_MESSAGE_TYPES
+            .iter()
+            .any(|message_type| case.message["type"] == *message_type);
+        if case.direction == "up" && is_retired {
+            continue;
+        }
+
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
             "up" => parse_up_message(&text, &definitions, &rules())
@@ -67,12 +73,7 @@ fn gives_the_validity_of_each_shared_protocol_message() {
             if let Some(content) = expected["content"].as_object_mut() {
                 content.remove("unknown_field");
             }
-            assert_eq!(
-                with_float_numbers(serialized),
-                with_float_numbers(expected),
-                "{}",
-                case.description
-            );
+            assert_eq!(serialized, expected, "{}", case.description);
         }
     }
 }
@@ -150,7 +151,12 @@ fn the_enums_agree_with_the_shared_definitions() {
     let catalog: Value = serde_json::from_str(CATALOG).expect("catalog.json is JSON");
 
     assert_eq!(
-        texts(UpMessageType::ALL.iter().map(|value| value.as_str())),
+        texts(
+            UpMessageType::ALL
+                .iter()
+                .map(|value| value.as_str())
+                .chain(RETIRED_UP_MESSAGE_TYPES)
+        ),
         message_types(UP_MESSAGE_SCHEMA),
     );
     assert_eq!(
@@ -187,28 +193,23 @@ fn the_enums_agree_with_the_shared_definitions() {
         texts(ConnectorId::ALL.iter().map(|value| value.as_str())),
         schema_values(UP_MESSAGE_SCHEMA, "connector_id"),
     );
+    // The schema also has the deprecated capabilities, which a runtime of an
+    // older release announces
+    let capability_ids = texts(CapabilityId::ALL.iter().map(|value| value.as_str()));
     assert_eq!(
-        texts(CapabilityId::ALL.iter().map(|value| value.as_str())),
-        schema_values(UP_MESSAGE_SCHEMA, "capability_id"),
-    );
-    assert_eq!(
-        texts(StateCapabilityId::ALL.iter().map(|value| value.as_str())),
+        capability_ids,
         catalog["capabilities"]
             .as_array()
             .expect("a list")
             .iter()
-            .filter(|capability| capability["kind"] == "state")
             .map(|capability| capability["id"].as_str().expect("a text").to_owned())
             .collect(),
     );
-    for state_capability_id in StateCapabilityId::ALL {
-        assert_eq!(
-            state_capability_id.as_str(),
-            state_capability_id.capability_id().as_str()
-        );
-    }
+    assert!(capability_ids.is_subset(&schema_values(UP_MESSAGE_SCHEMA, "capability_id")));
 
-    // The parser of the tests takes the log entry types from the patterns
+    // The parser of the tests takes the log entry types from the patterns. The
+    // schema also has the retired types, which a runtime of an older release
+    // sends
     let pattern_types: BTreeSet<String> = rules()
         .entry_types()
         .map(|(entry_type, _)| entry_type.to_owned())
@@ -220,30 +221,37 @@ fn the_enums_agree_with_the_shared_definitions() {
         "type",
         &mut schema_types,
     );
-    assert!(!schema_types.is_empty());
-    assert_eq!(pattern_types, schema_types);
+    assert!(!pattern_types.is_empty());
+    assert!(pattern_types.is_subset(&schema_types));
 }
 
-/// The parser of the tests checks the header values of a log entry with the
-/// check of the header rule of the log files
+/// The check of a nullable text in the schema
+fn assert_value_check(property: &Value, check: &Value, name: &str) {
+    let options = &property["anyOf"];
+    assert_eq!(
+        options[0]["maxLength"], check["maximum_value_length"],
+        "{name}"
+    );
+    assert_eq!(options[0]["pattern"], check["value_source"], "{name}");
+    assert_eq!(options[1]["type"], "null", "{name}");
+}
+
+/// The parser of the tests checks the game values of a log entry and of a
+/// frame batch with the checks of the header rule of the log files
 #[test]
 fn the_check_of_the_header_values_agrees_with_the_schema() {
     let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
     let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
     let entry =
         &schema["oneOf"][4]["properties"]["content"]["oneOf"][0]["properties"]["entries"]["items"];
+    let frame_batch = content_properties(&schema, "grpc_frames");
     let fields = header["fields"].as_array().expect("a list");
     assert_eq!(fields.len(), 2);
 
     for field in fields {
         let name = field["field"].as_str().expect("a text");
-        let options = &entry["properties"][name]["anyOf"];
-        assert_eq!(
-            options[0]["maxLength"], field["maximum_value_length"],
-            "{name}"
-        );
-        assert_eq!(options[0]["pattern"], field["value_source"], "{name}");
-        assert_eq!(options[1]["type"], "null", "{name}");
+        assert_value_check(&entry["properties"][name], field, name);
+        assert_value_check(&frame_batch[name], field, name);
         assert!(
             entry["required"]
                 .as_array()
@@ -252,6 +260,11 @@ fn the_check_of_the_header_values_agrees_with_the_schema() {
             "{name}"
         );
     }
+    assert_value_check(
+        &frame_batch["game_version"],
+        &header["game_version"],
+        "game_version",
+    );
 }
 
 #[test]
@@ -306,107 +319,13 @@ fn the_limits_agree_with_the_json_schema() {
         announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
         MAXIMUM_ANNOUNCED_CAPABILITIES
     );
+
+    let definitions = SharedDefinitions::load().expect("the definitions load");
+    let limits = definitions.grpc_frame_limits();
+    let frames = &content_properties(&schema, "grpc_frames")["frames"];
+    assert_eq!(frames["maxItems"], limits.maximum_frames_per_batch);
     assert_eq!(
-        content_properties(&schema, "state_values")["values"]["maxItems"],
-        StateCapabilityId::COUNT
-    );
-}
-
-/// The schema of the value of the capability in `state_values`
-fn state_value_schema<'schema>(schema: &'schema Value, capability_id: &str) -> &'schema Value {
-    content_properties(schema, "state_values")["values"]["items"]["oneOf"]
-        .as_array()
-        .expect("a list of the capabilities")
-        .iter()
-        .find(|option| option["properties"]["capability_id"]["const"] == capability_id)
-        .map(|option| &option["properties"]["value"])
-        .expect("the capability")
-}
-
-/// The option that is not null of a nullable field
-fn without_null(schema: &Value) -> &Value {
-    schema["anyOf"]
-        .as_array()
-        .and_then(|options| options.iter().find(|option| option["type"] != "null"))
-        .unwrap_or(schema)
-}
-
-/// The schema of a field of a value, for example `vehicle.speed`
-fn field_schema<'schema>(value_schema: &'schema Value, path: &str) -> &'schema Value {
-    path.split('.').fold(value_schema, |schema, name| {
-        &without_null(schema)["properties"][name]
-    })
-}
-
-fn assert_number_ranges<Value>(
-    schema: &serde_json::Value,
-    capability_id: StateCapabilityId,
-    fields: &[NumberField<Value>],
-) {
-    let value_schema = state_value_schema(schema, capability_id.as_str());
-    for field in fields {
-        let number = without_null(field_schema(value_schema, field.name));
-        assert_eq!(
-            (number["minimum"].as_f64(), number["maximum"].as_f64()),
-            (Some(field.range.minimum), Some(field.range.maximum)),
-            "{}",
-            field.name
-        );
-    }
-}
-
-/// The numbers of the schema, also in the nested objects
-fn count_numbers(schema: &Value) -> usize {
-    let schema = without_null(schema);
-    match schema["type"].as_str() {
-        Some("number" | "integer") => 1,
-        Some("object") => schema["properties"]
-            .as_object()
-            .expect("the fields")
-            .values()
-            .map(count_numbers)
-            .sum(),
-        _ => 0,
-    }
-}
-
-/// The ranges are copies of the Zod schemas of `stateValues.ts`
-#[test]
-fn the_ranges_of_the_states_agree_with_the_json_schema() {
-    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
-
-    assert_number_ranges(
-        &schema,
-        StateCapabilityId::PlayerVitals,
-        PLAYER_VITALS_NUMBERS,
-    );
-    assert_number_ranges(&schema, StateCapabilityId::ShipStatus, VEHICLE_NUMBERS);
-    assert_number_ranges(
-        &schema,
-        StateCapabilityId::WalletBalance,
-        WALLET_BALANCE_NUMBERS,
-    );
-
-    for (capability_id, path) in [
-        (StateCapabilityId::PlayerVitals, "seat_name"),
-        (StateCapabilityId::ShipStatus, "vehicle.name"),
-        (StateCapabilityId::ShipStatus, "vehicle.class_name"),
-    ] {
-        let text = without_null(field_schema(
-            state_value_schema(&schema, capability_id.as_str()),
-            path,
-        ));
-        assert_eq!(text["minLength"], 1, "{path}");
-        assert_eq!(text["maxLength"], MAXIMUM_GAME_TEXT_LENGTH, "{path}");
-    }
-
-    // Each number of the schema has its range
-    assert_eq!(
-        PLAYER_VITALS_NUMBERS.len(),
-        count_numbers(state_value_schema(&schema, "player_vitals"))
-    );
-    assert_eq!(
-        VEHICLE_NUMBERS.len(),
-        count_numbers(&state_value_schema(&schema, "ship_status")["properties"]["vehicle"])
+        frames["items"]["properties"]["bytes"]["maxLength"],
+        limits.maximum_frame_bytes.div_ceil(3) * 4
     );
 }

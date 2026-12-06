@@ -6,15 +6,15 @@
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
 //! request for the keys of the own feed entries of protocol version 2, and
-//! the upload of the states of protocol version 3.
+//! the upload of the frames of the gRPC connector of protocol version 4.
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the
 //! events of the uploads from an `mpsc` channel.
 
+mod grpc_frame_queue;
 mod rate_limiter;
 mod socket;
-mod state_schedule;
 mod task;
 mod timings;
 mod upload_queue;
@@ -23,22 +23,23 @@ use std::future::Future;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use crate::protocol::{
     AcknowledgementErrorCode, AnnounceContent, ConnectionToken, FeedEntriesContent, FeedEntryKey,
-    IsoDateTime, LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
-    StateCapabilityId, StateValuesContent,
+    GameContext, GrpcFrame, IsoDateTime, LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion,
+    SharedDefinitions,
 };
 
 pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
 
 /// The protocol version of the desktop companion. Version 2 adds the request
-/// for the keys of the own feed entries (decision 34), version 3 the upload
-/// of the states. It is a part of this program, not of the shared
-/// definitions: a newer relay service does not change the messages that this
-/// program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 3;
+/// for the keys of the own feed entries (decision 34), version 4 the upload
+/// of the frames of the gRPC connector. It is a part of this program, not of
+/// the shared definitions: a newer relay service does not change the
+/// messages that this program can read.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 4;
 
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;
@@ -87,10 +88,21 @@ pub trait PermittedUploads: Send + Sync + 'static {
     /// entries.
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry>;
 
-    /// The values of the capability leave the machine now. The channel asks
-    /// before each send of the states and after each change of the
-    /// announcement, and removes the other values.
-    fn permits_state(&self, capability_id: StateCapabilityId) -> bool;
+    /// The frames of the gRPC connector leave the machine now. The channel
+    /// asks when a frame arrives, before each send of a batch and after each
+    /// change of the announcement, and removes the waiting frames when the
+    /// answer is no.
+    fn permits_grpc_upload(&self) -> bool;
+}
+
+/// One frame of the gRPC connector with its game
+#[derive(Clone, Debug)]
+pub struct ObservedGrpcFrame {
+    /// The same `Arc` for all frames of one connection
+    pub game: Arc<GameContext>,
+    pub frame: GrpcFrame,
+    /// The stale time of the states starts here
+    pub received_at: Instant,
 }
 
 pub struct ChannelConfiguration {
@@ -224,15 +236,8 @@ pub enum ChannelCommand {
     /// capability, and keeps each batch until its `ack`. The queue has no
     /// limit: the runtime gives the channel only a few batches at a time.
     SendFeedEntries(FeedEntriesContent),
-    /// The newest values of a connector. Each value replaces the waiting
-    /// value of its capability. The channel sends the values by the rule of
-    /// the states (see `state_schedule.rs`) when the relay service accepted
-    /// an announcement that contains the connector and the capability. A
-    /// value that the relay service refuses or does not answer does not go
-    /// up again: the next newer value replaces it. While the local access
-    /// layer or the switch of the organization do not permit a capability,
-    /// its values do not wait.
-    ObserveStates(StateValuesContent),
+    /// One frame of the gRPC connector (see "gRPC connector" of `README.md`)
+    ObserveGrpcFrame(ObservedGrpcFrame),
     /// The channel requests the pages one after the other at the rate of
     /// the relay service, also across a reconnect. Each page has its own
     /// time limit ([`ChannelTimings::key_page_timeout`]). The answer has the
@@ -324,11 +329,11 @@ impl ChannelClient {
             .await
     }
 
-    pub async fn observe_states(
+    pub async fn observe_grpc_frame(
         &self,
-        content: StateValuesContent,
+        frame: ObservedGrpcFrame,
     ) -> Result<(), ChannelStoppedError> {
-        self.send_command(ChannelCommand::ObserveStates(content))
+        self.send_command(ChannelCommand::ObserveGrpcFrame(frame))
             .await
     }
 

@@ -11,7 +11,6 @@ mod definitions;
 mod enums;
 mod messages;
 mod parse;
-mod state_values;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -19,25 +18,21 @@ mod up_parse;
 mod values;
 
 pub use definitions::{
-    CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits, RelayLimits,
-    SharedDefinitions, StateLimits,
+    CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits, GrpcFrameLimits,
+    RelayLimits, SharedDefinitions,
 };
 pub use enums::{
     AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, StateCapabilityId, UpMessageType,
+    RuntimeKind, UpMessageType,
 };
 pub use messages::{
     AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
     CapabilityRule, CloseReasonContent, DownMessage, DownMessageBody, FeedEntriesContent,
-    FeedEntriesSource, FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent,
-    HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
-    WelcomeContent,
+    FeedEntriesSource, FeedEntryKeysContent, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
+    GrpcFramesContent, HeartbeatContent, HelloContent, LocalAccessLayerSummary, LogEntry,
+    TokenRenewalContent, UpMessage, UpMessageBody, WelcomeContent,
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
-pub use state_values::{
-    CountermeasureCounts, ObservedStateValue, PlayerVitalsValue, ShipStatusValue, StatValue,
-    StateValue, StateValuesContent, VehiclePower, VehicleStatus, WalletBalanceValue,
-};
 pub(crate) use values::utf16_length;
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,

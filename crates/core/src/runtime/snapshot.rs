@@ -9,7 +9,6 @@ use super::commands::{OlderEntriesRequestId, UserConfigurationRequestId};
 use crate::channel::ChannelState;
 use crate::grpc::{GrpcConnection, UserConfigurationState};
 use crate::log_file::EntryWindow;
-use crate::protocol::StateCapabilityId;
 
 /// The state that the UI shows. The runtime publishes a new snapshot only
 /// when a value changed. Do not write a snapshot into a log: it contains the
@@ -47,8 +46,8 @@ pub struct GrpcConnectorSnapshot {
     pub environments: Vec<GrpcEnvironment>,
     /// The result of the last `RuntimeCommand::SetGrpcServer`
     pub user_configuration_write: Option<UserConfigurationWriteResult>,
-    /// In the order of the catalog
-    pub capabilities: Vec<StateCapabilityRule>,
+    /// The switch of the connector (`RuntimeCommand::SetGrpcUpload`)
+    pub is_upload_on: bool,
 }
 
 /// One environment folder of the installation folder, for the gRPC server of
@@ -82,16 +81,6 @@ pub enum UserConfigurationWrite {
     Failed,
 }
 
-/// The rule of one state capability
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StateCapabilityRule {
-    /// Give it to `RuntimeCommand::SetStateCapability`
-    pub capability_id: StateCapabilityId,
-    /// German, like the sharing popover
-    pub title: String,
-    pub is_on: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
     /// The runtime does not read the log files: it has no installation
@@ -109,11 +98,12 @@ pub enum RuntimeStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeProblem {
     /// The file of the local access layer was not readable or not valid at
-    /// the start of the program. All types and all state capabilities are
-    /// off. The next change of a rule replaces the file.
+    /// the start of the program. All types and the switch of the gRPC
+    /// connector are off. The next change of a rule replaces the file.
     LocalAccessNotLoaded,
     /// A write of the file of the local access layer failed. The rules went
-    /// back to their default: all types and all state capabilities are off.
+    /// back to their default: all types and the switch of the gRPC connector
+    /// are off.
     LocalAccessNotSaved,
 }
 

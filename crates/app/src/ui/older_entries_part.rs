@@ -13,7 +13,8 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IconName;
 use gpui_kit::component::input::Input;
 use gpui_kit::{
-    AnyElement, App, Context, IntoElement, ParentElement as _, Styled as _, Window, div,
+    AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 
 use super::components::{ButtonKind, button, collapsible, note, secondary_text};
@@ -66,6 +67,8 @@ impl MainWindow {
             || content,
             cx,
         )
+        .id("older-entries-part")
+        .anchor_scroll(self.part_anchor(Part::OlderEntries))
         .into_any_element()
     }
 

@@ -12,7 +12,7 @@ use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
     LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
 };
-use companion_core::protocol::{RuntimeVersion, StateCapabilityId};
+use companion_core::protocol::RuntimeVersion;
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
     UserConfigurationRequestId, UserConfigurationWrite,
@@ -563,11 +563,8 @@ impl Companion {
         self.send(RuntimeCommand::SetLogEntryTypes { entry_types, is_on });
     }
 
-    pub fn set_state_capability(&self, capability_id: StateCapabilityId, is_on: bool) {
-        self.send(RuntimeCommand::SetStateCapability {
-            capability_id,
-            is_on,
-        });
+    pub fn set_grpc_upload(&self, is_on: bool) {
+        self.send(RuntimeCommand::SetGrpcUpload { is_on });
     }
 
     pub fn check_user_configurations(&self) {

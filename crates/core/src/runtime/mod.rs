@@ -50,7 +50,7 @@ pub use commands::{
 pub use snapshot::{
     GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
     LogEntryTypeRule, OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot,
-    RuntimeStatus, StateCapabilityRule, UserConfigurationWrite, UserConfigurationWriteResult,
+    RuntimeStatus, UserConfigurationWrite, UserConfigurationWriteResult,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};

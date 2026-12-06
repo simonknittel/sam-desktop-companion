@@ -1,24 +1,20 @@
 //! The gRPC connector: reads `TelemetryStream` of the local gRPC interface of
 //! the game client (see `docs/remote-control-program/grpc-interface.md` of
-//! SAM), and maps each frame to the values of `player_vitals`, `ship_status`
-//! and `wallet_balance`. The runtime gives the values to the local access
-//! layer and to the channel. Before each try, the connector finds the game
-//! in the installation folder (`game_detection`). `USER.cfg` of each
-//! environment folder turns on the gRPC server of the game
-//! (`user_configuration`).
+//! SAM), and gives each message without a change as a frame, with the game
+//! of the connection. The runtime gives the frames to the channel, and SAM
+//! decodes them. Before each try, the connector finds the game in the
+//! installation folder (`game_detection`). `USER.cfg` of each environment
+//! folder turns on the gRPC server of the game (`user_configuration`).
 
 mod connector;
 mod framing;
 mod game_detection;
-mod mapping;
-mod telemetry;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::Arc;
 use std::time::Duration;
 
-pub(crate) use connector::GrpcConnector;
+pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
 pub(crate) use game_detection::DetectedGame;
 pub(crate) use game_detection::GameFinder;
 pub(crate) use user_configuration::{
@@ -26,8 +22,6 @@ pub(crate) use user_configuration::{
     check_environment_folders, set_grpc_server,
 };
 pub use user_configuration::{GrpcServerLines, PortLine, SwitchLine, UserConfigurationState};
-
-use crate::protocol::{IsoDateTime, StateValue};
 
 /// The address of the gRPC interface of the game when `USER.cfg` of the
 /// environment folder has no valid port
@@ -46,11 +40,6 @@ pub struct GrpcTimings {
     /// ended. The recordings have gaps of a maximum of 292 milliseconds
     /// between two frames.
     pub idle_timeout: Duration,
-    /// The longest time of byte-identical frames that give values. After
-    /// it, the frames give no values until a frame differs, and the
-    /// connection stays open. In the main menu, the game repeats the last
-    /// frame of the universe until it quits.
-    pub repeated_frame_limit: Duration,
     /// The delay before the first try after the start of the connector
     pub start_delay: Duration,
     /// The delays before the first tries of a cycle. A cycle starts after
@@ -65,10 +54,6 @@ impl GrpcTimings {
         Self {
             connect_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
-            // In the recordings of the universe, identical frames lasted
-            // approximately 1 second, once 43 seconds at the end of an EVA
-            // (decision of the owner on 2026-12-01, issue #2275 of SAM)
-            repeated_frame_limit: Duration::from_secs(10),
             start_delay: Duration::from_secs(1),
             // The program does not detect the process of the game. Thus it
             // finds a started game at the next try.
@@ -101,14 +86,15 @@ pub enum GrpcConnection {
     Stopped,
     /// The first try after the start of the connector
     Connecting,
-    /// The game sends valid frames
+    /// The game sends valid messages
     Connected,
     /// The game does not run, or its gRPC interface is off (`USER.cfg`). The
     /// connector tries again in its cycle (see `GrpcTimings`).
     GameNotFound,
-    /// A message of the game does not match the definitions of this program,
-    /// for example after an update of the game. The connector stopped until
-    /// the next start of the runtime.
+    /// The framing of a message of the game is not valid: a compressed
+    /// message or a message above the size limit of the framing, for example
+    /// after an update of the game. The connector stopped until the next
+    /// start of the runtime.
     MessageNotValid,
     /// The connector stopped without a reason, for example after a panic. It
     /// stays stopped until the next start of the runtime.
@@ -122,18 +108,6 @@ pub(crate) struct GrpcConnectorState {
     /// The game of the connection. None while the connector is not
     /// connected.
     pub(crate) game: Option<DetectedGame>,
-    /// The values of the newest frame. None while the connector is not
-    /// connected.
-    pub(crate) observation: Option<Arc<GrpcObservation>>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) struct GrpcObservation {
-    /// The time when the frame arrived: the frames contain no time
-    pub(crate) observed_at: IsoDateTime,
-    /// The values in the ranges of their schemas, a maximum of one for each
-    /// capability
-    pub(crate) values: Vec<StateValue>,
 }
 
 #[cfg(test)]

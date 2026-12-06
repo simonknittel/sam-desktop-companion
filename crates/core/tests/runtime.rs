@@ -28,7 +28,7 @@ use companion_core::grpc::{
 };
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions, StateCapabilityId,
+    ConnectorId, FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
 };
 use companion_core::runtime::{
     GrpcEnvironment, InstallationFolderState, OlderEntriesState, RuntimeCommand,
@@ -59,6 +59,8 @@ const KEY_PAGE_SIZE: usize = 1;
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
 const GAME_BUILD: &str = "13220821";
+/// `Version` of `build_manifest.id` of `TestComputer::write_build_manifest()`
+const GAME_VERSION: &str = "4.10.201.48085";
 
 static DEFINITIONS: LazyLock<Arc<SharedDefinitions>> =
     LazyLock::new(|| Arc::new(SharedDefinitions::load().expect("the definitions load")));
@@ -157,6 +159,26 @@ fn announces_grpc(announcement: &Value) -> bool {
         .any(|connector| connector["id"] == "grpc")
 }
 
+/// The rules of the capabilities of the gRPC connector in the announcement
+/// have the value of the switch
+fn announces_grpc_upload(announcement: &Value, is_on: bool) -> bool {
+    let capability_ids = &DEFINITIONS.connector(ConnectorId::Grpc).capability_ids;
+    let rules: Vec<&Value> = announcement["local_access_layer"]["capability_rules"]
+        .as_array()
+        .expect("a list of the rules")
+        .iter()
+        .filter(|rule| {
+            capability_ids
+                .iter()
+                .any(|capability_id| rule["capability_id"] == capability_id.as_str())
+        })
+        .collect();
+    rules.len() == capability_ids.len()
+        && rules
+            .iter()
+            .all(|rule| rule["is_on"] == is_on && rule["is_filtered"] == false)
+}
+
 #[derive(Clone, Debug, Default)]
 struct RelayRecord {
     /// The entries of all `feed_entries` messages, also of the messages
@@ -168,8 +190,8 @@ struct RelayRecord {
     key_requests: Vec<KeyRequest>,
     /// The content of each `announce`
     announcements: Vec<Value>,
-    /// The values of all `state_values` messages
-    state_values: Vec<Value>,
+    /// The content of each `grpc_frames` message
+    frame_batches: Vec<Value>,
     is_program_turned_off: bool,
     /// The relay service records the entries, but sends no `ack` and does
     /// not keep them
@@ -180,11 +202,17 @@ struct RelayRecord {
 }
 
 impl RelayRecord {
-    /// The state values of the capability
-    fn state_values_of(&self, capability_id: StateCapabilityId) -> Vec<&Value> {
-        self.state_values
+    /// The frames of all batches in their order
+    fn uploaded_frames(&self) -> Vec<Bytes> {
+        self.frame_batches
             .iter()
-            .filter(|value| value["capability_id"] == capability_id.as_str())
+            .flat_map(|batch| batch["frames"].as_array().expect("a list of the frames"))
+            .map(|frame| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(frame["bytes"].as_str().expect("the bytes"))
+                    .expect("the bytes in Base64")
+                    .into()
+            })
             .collect()
     }
 
@@ -360,12 +388,8 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
             record.send_modify(|record| record.announcements.push(message.content.clone()));
             Some(common::accepted(message, None))
         }
-        "state_values" => {
-            let values = message.content["values"]
-                .as_array()
-                .expect("a list of values")
-                .clone();
-            record.send_modify(|record| record.state_values.extend(values));
+        "grpc_frames" => {
+            record.send_modify(|record| record.frame_batches.push(message.content.clone()));
             Some(common::accepted(message, None))
         }
         // `heartbeat` and `token_renewal`
@@ -465,8 +489,8 @@ impl FakeGame {
         self.stream_count.load(Ordering::SeqCst)
     }
 
-    /// The next message of the open stream does not match the definitions:
-    /// field 6 is a number and not a message
+    /// The next message of the open stream has the flag of a compressed
+    /// message, which the connector cannot read
     fn send_not_valid_message(&self) {
         self.not_valid_message.notify_one();
     }
@@ -489,9 +513,13 @@ impl Drop for FakeGame {
     }
 }
 
-/// One message with the framing of gRPC
+/// One message with the framing of gRPC, not compressed
 fn framed(message: &[u8]) -> Bytes {
-    let mut bytes = vec![0];
+    framed_with_flag(0, message)
+}
+
+fn framed_with_flag(compression_flag: u8, message: &[u8]) -> Bytes {
+    let mut bytes = vec![compression_flag];
     bytes.extend_from_slice(
         &u32::try_from(message.len())
             .expect("a short message")
@@ -545,7 +573,7 @@ async fn serve_telemetry_stream(
     tokio::select! {
         () = send_frames => {}
         () = not_valid_message.notified() => {
-            let _ = stream.send_data(framed(&[0x30, 0x01]), false);
+            let _ = stream.send_data(framed_with_flag(1, &[0x08, 0x01]), false);
             let _ = connection.accept().await;
         }
         _ = connection.accept() => {}
@@ -626,13 +654,14 @@ impl TestComputer {
         fs::write(folder.join(file_name), content).expect("the file is written");
     }
 
-    /// `build_manifest.id` of the launcher with the build number
+    /// `build_manifest.id` of the launcher with the build number and
+    /// `GAME_VERSION`
     fn write_build_manifest(&self, environment: &str, build: &str) {
         self.write_file_of_environment(
             environment,
             "build_manifest.id",
             &format!(
-                "{{\r\n    \"Data\": {{\r\n        \"RequestedP4ChangeNum\": \"{build}\",\r\n        \"Version\": \"4.10.201.48085\"\r\n    }}\r\n}}"
+                "{{\r\n    \"Data\": {{\r\n        \"RequestedP4ChangeNum\": \"{build}\",\r\n        \"Version\": \"{GAME_VERSION}\"\r\n    }}\r\n}}"
             ),
         );
     }
@@ -1153,23 +1182,36 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
     runtime.handle.quit().await;
 }
 
-/// The values of a state capability that is off never leave the computer,
-/// and the fields of the frame that no state contains never leave the
-/// computer. The gRPC connector is in the announcement only while the game
-/// runs.
+/// The game of each batch, and the version of the connector
+fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
+    let [environment, build, version] = game.map(|value| value.map_or(Value::Null, Value::from));
+    for batch in &record.frame_batches {
+        assert_eq!(batch["connector_id"], "grpc");
+        assert_eq!(
+            batch["connector_version"],
+            DEFINITIONS.connector(ConnectorId::Grpc).version
+        );
+        assert_eq!(batch["game_environment"], environment);
+        assert_eq!(batch["game_build"], build);
+        assert_eq!(batch["game_version"], version);
+    }
+}
+
+/// No frame leaves the computer while the switch is off. When it turns on,
+/// the current frame goes up once. Then each frame that differs from the
+/// frame before it goes up once. The gRPC connector announces no capabilities, and the rules of its
+/// capabilities have the value of the switch. The connector is in the
+/// announcement only while the game runs.
 #[tokio::test]
-async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
+async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    // The values change at each frame
-    let game = FakeGame::start(
-        vec![
-            recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar"),
-            recorded_frame("Flight in space with boost: the altitude above the ground is null"),
-        ],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let seated =
+        recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar");
+    let flight =
+        recorded_frame("Flight in space with boost: the altitude above the ground is null");
+    // Like the main menu: the game repeats the same frame
+    let game = FakeGame::start(vec![seated.clone()], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
     runtime
         .wait_for(|snapshot| {
@@ -1178,98 +1220,80 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
         })
         .await;
     relay.wait_for(RelayRecord::is_grpc_announced).await;
-    tokio::time::sleep(SETTLE_TIME).await;
-    assert!(relay.record().state_values.is_empty());
-
-    for capability_id in [
-        StateCapabilityId::PlayerVitals,
-        StateCapabilityId::ShipStatus,
-    ] {
-        runtime.send(RuntimeCommand::SetStateCapability {
-            capability_id,
-            is_on: true,
-        });
-    }
-    relay
-        .wait_for(|record| {
-            !record
-                .state_values_of(StateCapabilityId::PlayerVitals)
-                .is_empty()
-                && !record
-                    .state_values_of(StateCapabilityId::ShipStatus)
-                    .is_empty()
-        })
-        .await;
-    let record = relay.record();
-    for capability_id in [
-        StateCapabilityId::PlayerVitals,
-        StateCapabilityId::ShipStatus,
-    ] {
-        assert_eq!(
-            record.state_values_of(capability_id)[0]["capability_version"],
-            DEFINITIONS
-                .capability(capability_id.capability_id())
-                .version
-        );
-    }
-    let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
-    assert_eq!(player_vitals["game_environment"], "LIVE");
-    assert_eq!(player_vitals["game_build"], Value::Null);
-    assert_eq!(
-        player_vitals["value"]["seat_name"],
-        "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
-    );
-    let vehicle = &record.state_values_of(StateCapabilityId::ShipStatus)[0]["value"]["vehicle"];
-    assert_eq!(vehicle["name"], "AEGS_Tiburon_942389233209");
-    assert_eq!(vehicle["class_name"], "AEGS_Tiburon");
-
-    // A capability that turns off stops its next values. The other
-    // capability goes up after its minimum interval.
-    runtime.send(RuntimeCommand::SetStateCapability {
-        capability_id: StateCapabilityId::PlayerVitals,
-        is_on: false,
-    });
-    runtime
-        .wait_for(|snapshot| {
-            snapshot
-                .grpc
-                .capabilities
+    let announcement = relay.record().announcements.last().cloned();
+    let grpc_connector = announcement
+        .as_ref()
+        .and_then(|announcement| announcement["connectors"].as_array())
+        .and_then(|connectors| {
+            connectors
                 .iter()
-                .all(|rule| rule.capability_id != StateCapabilityId::PlayerVitals || !rule.is_on)
+                .find(|connector| connector["id"] == "grpc")
         })
-        .await;
-    let player_vitals_count = relay
-        .record()
-        .state_values_of(StateCapabilityId::PlayerVitals)
-        .len();
-    let ship_status_count = relay
-        .record()
-        .state_values_of(StateCapabilityId::ShipStatus)
-        .len();
+        .expect("the gRPC connector");
+    assert_eq!(
+        *grpc_connector,
+        serde_json::json!({
+            "id": "grpc",
+            "version": DEFINITIONS.connector(ConnectorId::Grpc).version,
+            "capabilities": [],
+        })
+    );
+    assert!(announces_grpc_upload(
+        announcement.as_ref().expect("an announcement"),
+        false
+    ));
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert!(relay.record().frame_batches.is_empty());
+
+    // The current frame goes up once, its repeats do not go up
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     relay
         .wait_for(|record| {
-            record.state_values_of(StateCapabilityId::ShipStatus).len() > ship_status_count
+            record
+                .announcements
+                .last()
+                .is_some_and(|announcement| announces_grpc_upload(announcement, true))
         })
         .await;
-    let record = relay.record();
+    relay
+        .wait_for(|record| !record.frame_batches.is_empty())
+        .await;
+    // Longer than the upload interval
+    tokio::time::sleep(SETTLE_TIME * 3).await;
     assert_eq!(
-        record
-            .state_values_of(StateCapabilityId::PlayerVitals)
-            .len(),
-        player_vitals_count
+        relay.record().uploaded_frames(),
+        std::slice::from_ref(&seated)
     );
-    assert!(
-        record
-            .state_values_of(StateCapabilityId::WalletBalance)
-            .is_empty()
+
+    game.change_frames(vec![
+        flight.clone(),
+        flight.clone(),
+        flight.clone(),
+        seated.clone(),
+    ]);
+    relay
+        .wait_for(|record| record.uploaded_frames().len() >= 5)
+        .await;
+    let record = relay.record();
+    let frames = record.uploaded_frames();
+    assert_eq!(
+        frames[..5],
+        [&seated, &flight, &seated, &flight, &seated].map(Bytes::clone)
     );
-    // No state contains the weapons of the seat (field 4.4), because the
-    // meaning of some of their fields is not known. Thus the weapon
-    // `HRST_LaserBeam_Tiburon_942389233380` of the frames stays on the
-    // computer.
-    let weapon_entity_id = "942389233380";
-    let uploads = serde_json::to_string(&record.state_values).expect("JSON");
-    assert!(!uploads.contains(weapon_entity_id));
+    assert!(frames.windows(2).all(|pair| pair[0] != pair[1]));
+
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: false });
+    relay
+        .wait_for(|record| {
+            record
+                .announcements
+                .last()
+                .is_some_and(|announcement| announces_grpc_upload(announcement, false))
+        })
+        .await;
+    let batch_count = relay.record().frame_batches.len();
+    tokio::time::sleep(SETTLE_TIME * 3).await;
+    assert_eq!(relay.record().frame_batches.len(), batch_count);
 
     // The game stops
     drop(game);
@@ -1280,63 +1304,46 @@ async fn the_values_of_a_state_capability_that_is_off_never_go_up() {
     runtime.handle.quit().await;
 }
 
-/// In the main menu, the game repeats the last frame of the universe. After
-/// the limit, the frames give no values, and the connection stays open. The
-/// first different frame gives values again. Without new values, the
-/// channel sends no value without a change (see `state_schedule`).
+/// The relay service refuses a batch with a frame above the limit. Thus the
+/// frame stays on the computer, and the other frames go up.
 #[tokio::test]
-async fn identical_frames_give_no_values_until_a_frame_differs() {
+async fn a_frame_above_the_limit_does_not_go_up() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
+    let maximum_frame_bytes = DEFINITIONS.grpc_frame_limits().maximum_frame_bytes;
+    let largest_frame = Bytes::from(vec![0x0a; maximum_frame_bytes]);
+    let small_frame = Bytes::from_static(&[0x0a]);
     let game = FakeGame::start(
-        vec![recorded_frame(
-            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
-        )],
+        vec![
+            largest_frame.clone(),
+            vec![0x0a; maximum_frame_bytes + 1].into(),
+            small_frame.clone(),
+        ],
         AfterFrames::Repeat,
     )
     .await;
-    let repeated_frame_limit = Duration::from_millis(300);
-    let grpc_timings = GrpcTimings {
-        idle_timeout: Duration::from_millis(300),
-        repeated_frame_limit,
-        ..GrpcTimings::new()
-    };
-    let runtime = computer.spawn_runtime_with_grpc_timings(
-        &relay,
-        game.address,
-        Some(computer.installation_folder()),
-        grpc_timings,
-    );
-    runtime.send(RuntimeCommand::SetStateCapability {
-        capability_id: StateCapabilityId::ShipStatus,
-        is_on: true,
-    });
-    relay
-        .wait_for(|record| record.state_values_of(StateCapabilityId::ShipStatus).len() == 1)
-        .await;
+    let runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
 
-    tokio::time::sleep(repeated_frame_limit * 3).await;
-    assert_eq!(
-        runtime.snapshot.borrow().grpc.connection,
-        GrpcConnection::Connected
-    );
-
-    game.change_frames(vec![recorded_frame(
-        "Flight in space with boost: the altitude above the ground is null",
-    )]);
+    // The upload can start at each frame of the game. Without the check of
+    // the size, each three frames that follow each other contain the frame
+    // above the limit.
     relay
-        .wait_for(|record| record.state_values_of(StateCapabilityId::ShipStatus).len() == 2)
+        .wait_for(|record| record.uploaded_frames().len() >= 3)
         .await;
-    let record = relay.record();
-    let values = record.state_values_of(StateCapabilityId::ShipStatus);
-    assert_ne!(values[0]["value"], values[1]["value"]);
-    assert_eq!(game.stream_count(), 1);
+    let frames = relay.record().uploaded_frames();
+    assert!(frames.contains(&largest_frame) && frames.contains(&small_frame));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.len() <= maximum_frame_bytes)
+    );
     runtime.handle.quit().await;
 }
 
 /// The game stops, its port stays closed for some attempts of the connector,
 /// and the game starts again on the same port. Then the connector is
-/// connected again and uploads the values of the new frames.
+/// connected again and uploads the new frames.
 #[tokio::test]
 async fn the_connector_connects_again_after_a_restart_of_the_game() {
     let relay = FakeRelay::start().await;
@@ -1350,19 +1357,9 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     .await;
     let game_address = game.address;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game_address);
-    runtime.send(RuntimeCommand::SetStateCapability {
-        capability_id: StateCapabilityId::PlayerVitals,
-        is_on: true,
-    });
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     relay
-        .wait_for(|record| {
-            record
-                .state_values_of(StateCapabilityId::PlayerVitals)
-                .iter()
-                .any(|value| {
-                    value["value"]["seat_name"] == "AEGS_Tiburon_SeatDashboard_Pilot_942389233278"
-                })
-        })
+        .wait_for(|record| !record.frame_batches.is_empty())
         .await;
 
     drop(game);
@@ -1377,31 +1374,22 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         GrpcConnection::GameNotFound
     );
 
-    let game = FakeGame::start_on(
-        game_address,
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let on_foot = recorded_frame("On foot in the hangar, without a vehicle");
+    let game = FakeGame::start_on(game_address, vec![on_foot.clone()], AfterFrames::Repeat).await;
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
     relay.wait_for(RelayRecord::is_grpc_announced).await;
     relay
-        .wait_for(|record| {
-            record
-                .state_values_of(StateCapabilityId::PlayerVitals)
-                .last()
-                .is_some_and(|value| value["value"]["seat_name"].is_null())
-        })
+        .wait_for(|record| record.uploaded_frames().last() == Some(&on_foot))
         .await;
     assert_eq!(game.stream_count(), 1);
     runtime.handle.quit().await;
 }
 
 /// The gRPC connector needs only the port of the game. Without the Star
-/// Citizen folder, the runtime connects to SAM and uploads the values of the
-/// game, and only the log file connector waits for the folder.
+/// Citizen folder, the runtime connects to SAM and uploads the frames
+/// without the game, and only the log file connector waits for the folder.
 #[tokio::test]
 async fn the_grpc_connector_runs_without_the_installation_folder() {
     let relay = FakeRelay::start().await;
@@ -1412,10 +1400,7 @@ async fn the_grpc_connector_runs_without_the_installation_folder() {
     )
     .await;
     let mut runtime = computer.spawn_runtime_with_folder(&relay, game.address, None);
-    runtime.send(RuntimeCommand::SetStateCapability {
-        capability_id: StateCapabilityId::PlayerVitals,
-        is_on: true,
-    });
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     let snapshot = runtime
         .wait_for(|snapshot| {
             snapshot.grpc.connection == GrpcConnection::Connected
@@ -1428,12 +1413,9 @@ async fn the_grpc_connector_runs_without_the_installation_folder() {
         InstallationFolderState::NotSelected
     );
     relay
-        .wait_for(|record| {
-            !record
-                .state_values_of(StateCapabilityId::PlayerVitals)
-                .is_empty()
-        })
+        .wait_for(|record| !record.frame_batches.is_empty())
         .await;
+    assert_game_of_batches(&relay.record(), [None, None, None]);
     let announced_connectors = |record: &RelayRecord| -> Vec<String> {
         record.announcements.last().expect("an announcement")["connectors"]
             .as_array()
@@ -1480,10 +1462,10 @@ async fn a_stream_without_frames_does_not_announce_the_connector() {
     runtime.handle.quit().await;
 }
 
-/// The connector stops at a message that does not match the definitions,
-/// and leaves the announcement
+/// The connector stops at a message whose framing it cannot read, and
+/// leaves the announcement
 #[tokio::test]
-async fn a_message_that_does_not_match_the_definitions_stops_the_connector() {
+async fn a_compressed_message_stops_the_connector() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let game = FakeGame::start(
@@ -1541,8 +1523,9 @@ const COMPLETE_SERVER_LINES: GrpcServerLines = GrpcServerLines {
 };
 
 /// The connector takes the environment folder whose `Game.log` changed last
-/// (LIVE), the port of its `USER.cfg`, and its build. The values of the
-/// connection have its environment and its build.
+/// (LIVE), the port of its `USER.cfg`, its build and its version. The
+/// batches of the connection have its environment, its build and its
+/// version.
 #[tokio::test]
 async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     let relay = FakeRelay::start().await;
@@ -1581,10 +1564,7 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
 
     // The default port reaches no game
     let mut runtime = computer.spawn_runtime_with_game(&relay, address_without_game());
-    runtime.send(RuntimeCommand::SetStateCapability {
-        capability_id: StateCapabilityId::PlayerVitals,
-        is_on: true,
-    });
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     // Only the port of USER.cfg of LIVE reaches the game
     let snapshot = runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
@@ -1601,16 +1581,12 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     );
 
     relay
-        .wait_for(|record| {
-            !record
-                .state_values_of(StateCapabilityId::PlayerVitals)
-                .is_empty()
-        })
+        .wait_for(|record| !record.frame_batches.is_empty())
         .await;
-    let record = relay.record();
-    let player_vitals = record.state_values_of(StateCapabilityId::PlayerVitals)[0];
-    assert_eq!(player_vitals["game_environment"], "LIVE");
-    assert_eq!(player_vitals["game_build"], GAME_BUILD);
+    assert_game_of_batches(
+        &relay.record(),
+        [Some("LIVE"), Some(GAME_BUILD), Some(GAME_VERSION)],
+    );
     runtime.handle.quit().await;
 }
 

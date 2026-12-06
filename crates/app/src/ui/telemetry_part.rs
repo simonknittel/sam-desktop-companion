@@ -137,7 +137,13 @@ impl MainWindow {
                 .into_any_element(),
             ]
         } else {
-            vec![self.render_environment_rows(&grpc.environments, cx)]
+            vec![
+                secondary_text(
+                    "Zeigt für jedes Environment, ob die Telemetrie an ist und ob sich der SAM Desktop Companion mit dem Spiel verbinden konnte.",
+                )
+                .into_any_element(),
+                self.render_environment_rows(&grpc.environments, cx),
+            ]
         };
         collapsible(
             "grpc-settings",
