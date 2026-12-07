@@ -1,5 +1,6 @@
-//! The text files of the game: the log files, `USER.cfg` and
-//! `build_manifest.id`
+//! The read of text files: the files of the game (the log files, `USER.cfg`
+//! and `build_manifest.id`), the settings file and the files of the local
+//! access layer
 
 use std::fs::File;
 use std::io::{self, Read};
