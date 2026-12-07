@@ -41,7 +41,7 @@ Run the commands in the root of the repository.
 
 The program contains the notices of the licenses of its dependencies and of the font Roboto Mono: `THIRD-PARTY-LICENSES.html` in the root of the repository. The link "Lizenzen" in the tab "Einstellungen" opens the file in the browser, and each release has the file. The build uses the file of the repository and does not need cargo-about. Do not change the file by hand.
 
-1. Install cargo-about with the version of `CARGO_ABOUT_VERSION` in `scripts/update-third-party-licenses.sh`, for example `cargo install cargo-about --locked --features cli --version 0.9.3`. The continuous integration installs the same version.
+1. Install cargo-about with the version of `CARGO_ABOUT_VERSION` in `scripts/update-third-party-licenses.sh`. Without this version, the script stops and prints the install command.
 2. After each change of `Cargo.lock`, `about.toml` or `about.hbs`, run `scripts/update-third-party-licenses.sh`, and commit `THIRD-PARTY-LICENSES.html`. `--check` does not change the file and stops when the file is not current. The Linux job of the continuous integration does this check.
 
 The script stops in these cases:

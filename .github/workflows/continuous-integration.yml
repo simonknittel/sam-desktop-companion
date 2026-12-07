@@ -77,7 +77,9 @@ jobs:
       # scripts/update-third-party-licenses.sh. rust-cache keeps the program
       # in ~/.cargo/bin, thus only a run without the cache compiles it.
       - name: Install cargo-about
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
+        run: |
+          version="$(sed -n 's/^CARGO_ABOUT_VERSION="\([0-9.]*\)"$/\1/p' scripts/update-third-party-licenses.sh)"
+          cargo install cargo-about --locked --features cli --version "${version:?scripts/update-third-party-licenses.sh has no CARGO_ABOUT_VERSION}"
 
       - name: Check the notices of the third-party licenses
         run: scripts/update-third-party-licenses.sh --check
