@@ -248,19 +248,19 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
     }
 }
 
+/// Each time the window opens or shows again. The owner can have changed
+/// `USER.cfg` while the window was not shown.
 fn apply_window_request(request: WindowRequest, cx: &mut App) {
-    match request {
-        WindowRequest::Show => {}
-        WindowRequest::ShowSettings => {
-            let view = cx
-                .global::<MainWindowState>()
-                .view
-                .as_ref()
-                .and_then(WeakEntity::upgrade);
-            if let Some(view) = view {
-                view.update(cx, |view, cx| view.show_settings(cx));
-            }
-        }
+    let view = cx
+        .global::<MainWindowState>()
+        .view
+        .as_ref()
+        .and_then(WeakEntity::upgrade);
+    if let Some(view) = view {
+        view.update(cx, |view, cx| match request {
+            WindowRequest::Show => view.check_shown_tab(cx),
+            WindowRequest::ShowSettings => view.show_settings(cx),
+        });
     }
 }
 

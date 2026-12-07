@@ -263,12 +263,15 @@ impl MainWindow {
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = MainTab::Settings;
         self.scroll_handle.set_offset(point(px(0.), px(0.)));
+        self.check_shown_tab(cx);
         cx.notify();
     }
 
-    /// The owner can have changed `USER.cfg` while the sub-tab of the gRPC
-    /// connector was not shown
-    fn check_shown_user_configurations(&self, cx: &App) {
+    /// Checks again the state of the shown tab that can change outside of
+    /// the program: `USER.cfg` for the sub-tab of the gRPC connector. At
+    /// each change of the tab, and each time the window opens or shows
+    /// again.
+    pub fn check_shown_tab(&self, cx: &App) {
         if self.tab == MainTab::Connectors && self.connector_tab == ConnectorTab::Grpc {
             self.companion.read(cx).check_user_configurations();
         }
@@ -369,7 +372,7 @@ impl MainWindow {
                 MainTab::label,
                 |view, tab, cx| {
                     view.tab = tab;
-                    view.check_shown_user_configurations(cx);
+                    view.check_shown_tab(cx);
                 },
                 cx,
             ))

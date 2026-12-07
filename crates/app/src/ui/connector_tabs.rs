@@ -114,7 +114,7 @@ impl MainWindow {
                 ConnectorTab::label,
                 |view, tab, cx| {
                     view.connector_tab = tab;
-                    view.check_shown_user_configurations(cx);
+                    view.check_shown_tab(cx);
                 },
                 cx,
             ))
