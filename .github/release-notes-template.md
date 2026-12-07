@@ -1,10 +1,7 @@
 <!--
-The template of the release notes (see docs/releasing.md). The release
-workflow puts the table of the checksums into the last part and makes the
-draft. Write the parts "New", "Improved" and "Fixed" before the
-publication, and remove each empty part. "New fields of the game logs" is
-necessary when a new version of log_entries adds a field. The comments are
-not visible on the release page.
+The template of the release notes. See "Make a release" in docs/releasing.md.
+The release workflow puts the table of the checksums into the last part. The
+comments are not visible on the release page.
 -->
 
 ## New

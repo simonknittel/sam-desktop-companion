@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Builds the Windows program from WSL2 and starts it on Windows.
 #
-# WSL2 cannot build the Windows program (see AGENTS.md). This script copies
-# the working tree to a folder on the Windows drive, builds there with the
-# Rust toolchain of Windows (WSL interop), and starts the program.
+# WSL2 cannot build the Windows program (see CONTRIBUTING.md). This script
+# copies the working tree to a folder on the Windows drive, builds there with
+# the Rust toolchain of Windows (WSL interop), and starts the program.
 #
 # Usage: scripts/run-on-windows.sh [--release] [-- <arguments of the program>]
 #

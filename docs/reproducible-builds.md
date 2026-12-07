@@ -170,7 +170,7 @@ printf '%s' "https://sam.example.com" | sha256sum
 ### Limits
 
 - Only the AppImage for x64 processors is reproducible.
-- The program needs glibc 2.35 or newer (`minimum_glibc` in the build manifest) and the system packages of the [README](../README.md#linux).
+- The program needs the glibc version of `minimum_glibc` in the build manifest or newer, and the system packages of the [README](../README.md#linux).
 - The build needs the image of Docker Hub with the digest of `linux-toolchain.json`, the date of snapshot.debian.org and the releases of appimagetool and of the AppImage runtime on GitHub. When one of them is not available, the build stops.
 - The container image itself is not reproducible: its files have the time of its build. Only the versions of its tools are fixed.
 - A dependency that makes random values at compile time changes the program file at each build. `.cargo/config.toml` gives const-random a fixed seed (`CONST_RANDOM_SEED`). When two builds are different, compare the two program files, for example with `diffoscope`.
