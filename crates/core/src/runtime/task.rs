@@ -62,8 +62,16 @@ impl KeyCheck {
     fn spawn(channel: &ChannelClient, query: FeedEntryKeysQuery) -> Self {
         let channel = channel.clone();
         Self(tokio::spawn(async move {
-            let keys = channel.request_feed_entry_keys(query).await.ok()?;
-            Some(keys.iter().map(|key| key.as_str().to_owned()).collect())
+            match channel.request_feed_entry_keys(query).await {
+                Ok(keys) => Some(keys.iter().map(|key| key.as_str().to_owned()).collect()),
+                Err(error) => {
+                    tracing::warn!(
+                        %error,
+                        "the relay service did not give the keys of the older entries"
+                    );
+                    None
+                }
+            }
         }))
     }
 }
@@ -236,7 +244,10 @@ async fn check_folder_state_in_background(path: PathBuf) -> InstallationFolderSt
     let checked_path = path.clone();
     tokio::task::spawn_blocking(move || check_folder_state(checked_path))
         .await
-        .unwrap_or(InstallationFolderState::NotReadable { path })
+        .unwrap_or_else(|_| {
+            tracing::error!("the check of the installation folder stopped with a panic");
+            InstallationFolderState::NotReadable { path }
+        })
 }
 
 /// The log file connector can read its interface only when the installation
@@ -908,7 +919,10 @@ impl RuntimeTask {
         self.user_configurations =
             tokio::task::spawn_blocking(move || check_environment_folders(&folder))
                 .await
-                .unwrap_or_default();
+                .unwrap_or_else(|_| {
+                    tracing::error!("the check of USER.cfg stopped with a panic");
+                    Vec::new()
+                });
     }
 
     /// Only for an environment folder of the last check, thus never for a
@@ -1312,6 +1326,9 @@ impl RuntimeTask {
         else {
             return;
         };
+        if keys.is_err() {
+            tracing::error!("the check of the keys of the older entries stopped with a panic");
+        }
         let Some(relay_keys) = keys.ok().flatten() else {
             self.older = OlderEntriesStage::failed(id, OlderEntriesError::RelayCheckFailed);
             return;
