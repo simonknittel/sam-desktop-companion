@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::user_configuration::{UserConfigurationState, read_user_configuration};
+use super::user_configuration::read_port;
 use crate::log_file::{
     BUILD_MANIFEST_FILE_NAME, HeaderField, LIVE_LOG_FILE_NAME, LogFileHeaderRule,
     list_environment_folders,
@@ -75,10 +75,7 @@ impl GameFinder {
             return self.default_game();
         };
 
-        let port = match read_user_configuration(&environment_folder) {
-            UserConfigurationState::Read(lines) => lines.port(),
-            UserConfigurationState::Missing | UserConfigurationState::NotReadable => None,
-        };
+        let port = read_port(&environment_folder);
         let accepts =
             |field: HeaderField, value: &str| self.header_rule.value_check(field).accepts(value);
         let manifest = read_build_manifest(&environment_folder);

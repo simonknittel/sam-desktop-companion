@@ -17,11 +17,11 @@ use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
 pub(crate) use game_detection::GameFinder;
+pub use user_configuration::UserConfigurationState;
 pub(crate) use user_configuration::{
     DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
     check_environment_folders, set_grpc_server,
 };
-pub use user_configuration::{GrpcServerLines, PortLine, SwitchLine, UserConfigurationState};
 
 /// The address of the gRPC interface of the game when `USER.cfg` of the
 /// environment folder has no valid port
