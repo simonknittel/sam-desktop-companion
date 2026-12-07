@@ -13,7 +13,7 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 ## Run in the background
 
 - While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
-- Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program.
+- Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program, and the tab "Einstellungen" does not show the option "Beim Schließen im Infobereich weiterlaufen".
 - The first run in the background (the window closes, or a start with the operating system, each while the option is on and the onboarding is done) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again. On Windows, a click opens the settings URL of the URL scheme.
 - When the sign-in ends while the window is closed, for example after a sign-out in SAM, a notification tells it, once for each ended sign-in. On Windows, a click opens the open URL of the URL scheme, thus the window with the sign-in.
 - When a check finds a new version while the program runs only in the tray, a notification tells it, once for each version (see [Updates](./updates.md#offer)).
