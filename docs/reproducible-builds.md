@@ -67,7 +67,6 @@ The script writes these files into `target\x86_64-pc-windows-msvc\release`:
 | File | Content |
 | - | - |
 | `sam-desktop-companion.exe` | The program |
-| `sam-desktop-companion.exe.sha256` | The SHA-256 of the program, in the format of `sha256sum` |
 | `sam-desktop-companion-windows-build.json` | The build manifest: the SHA-256, the commit, the profile, the versions of the tools, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
 
 Only the program is reproducible. The other files in `target` can contain the paths of your computer.

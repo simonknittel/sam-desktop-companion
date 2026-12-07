@@ -8,7 +8,6 @@ Uses only the versions of windows-toolchain.json and rust-toolchain.toml, and
 stops when one of them is not installed. Builds with the Cargo profile
 release. Writes into target\x86_64-pc-windows-msvc\release:
 - sam-desktop-companion.exe
-- sam-desktop-companion.exe.sha256: the SHA-256 of the program file
 - sam-desktop-companion-windows-build.json: the build manifest
 
 Environment:
@@ -217,9 +216,6 @@ try {
     $programName = "$package.exe"
     $program = Join-Path $releaseFolder $programName
     $programHash = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash.ToLowerInvariant()
-
-    $hashFile = Join-Path $releaseFolder "$programName.sha256"
-    Write-TextFile $hashFile "$programHash  $programName`n"
 
     $manifest = [ordered]@{
         program = $programName
