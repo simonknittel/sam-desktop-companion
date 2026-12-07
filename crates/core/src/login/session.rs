@@ -94,7 +94,8 @@ pub enum LogOutError {
     /// there, or until it expires
     #[error("SAM did not confirm the end of the sign-in")]
     NotRevoked,
-    /// The next start reads the old refresh token, and SAM refuses it
+    /// The refresh token stays in the credential store. The next start reads
+    /// it, and signs in again when SAM did not revoke it either.
     #[error("the credential store of the operating system did not remove the sign-in")]
     NotRemoved,
 }
@@ -412,13 +413,17 @@ impl LoginInner {
         };
         if revocation.is_err() {
             tracing::warn!("SAM did not confirm the revocation of the sign-in");
-            return Err(LogOutError::NotRevoked);
         }
         if removal.is_err() {
             tracing::warn!("the credential store did not remove the refresh token");
-            return Err(LogOutError::NotRemoved);
         }
-        Ok(())
+        // The local problem first: when both steps failed, the next start
+        // signs in again with the refresh token
+        match (removal, revocation) {
+            (Err(_), _) => Err(LogOutError::NotRemoved),
+            (Ok(()), Err(_)) => Err(LogOutError::NotRevoked),
+            (Ok(()), Ok(())) => Ok(()),
+        }
     }
 }
 
