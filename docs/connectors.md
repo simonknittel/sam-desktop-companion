@@ -33,5 +33,5 @@ The sub-tab "Telemetry (gRPC)" of the tab "Connectors" shows the connector. It i
   - The channel keeps the newest `maximum_frames_per_batch` frames. Thus more frames in one interval do not go up.
   - No frame waits for a connection: the frames of a lost connection never go up. A frame older than the stale time of the states (`stale_after_milliseconds`) does not go up, also not after a refusal.
   - A batch that the relay service refused with a temporary error (`internal_error`, `token_not_valid` or `rate_limit_exceeded`) goes back in front of the waiting frames and goes up after the delay. After `capability_not_announced`, it waits for the next `announce`. The newest `maximum_frames_per_batch` frames win over a resend: a refused batch goes up again only when fewer new frames came during the pause.
-  - After `message_not_valid` or `entries_not_valid`, no frame goes up until the next connection: the relay service counts each refusal as an error, and `maximum_errors_per_minute` of the relay limits would close the connection, also for the log entries.
+  - After `message_not_valid` or `entries_not_valid`, no frame goes up until the next connection: the relay service counts each refusal as an error, and too many errors close the connection, also for the log entries.
 - The diagnostics log gets the counts of the frames that do not go up, never a frame.
