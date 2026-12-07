@@ -145,15 +145,17 @@ run_in_container "$image_tag" bash /work/source/scripts/linux-release/build-in-c
 run_in_container --network none \
     --env SAM_DEFAULT_BASE_URL \
     --env "SOURCE_DATE_EPOCH=$source_date_epoch" \
-    --env "BUILD_COMMIT=$commit" \
     --env "BUILD_JOBS=$jobs" \
-    --env "PIN_IMAGE=$image" \
-    --env "PIN_DEBIAN_SNAPSHOT=${pin_values[1]}" \
-    --env "PIN_APPIMAGETOOL_VERSION=${pin_values[2]}" \
     --env "PIN_APPIMAGETOOL_SHA256=${pin_values[3]}" \
-    --env "PIN_APPIMAGE_RUNTIME_VERSION=${pin_values[4]}" \
     --env "PIN_APPIMAGE_RUNTIME_SHA256=${pin_values[5]}" \
     "$image_tag" bash /work/source/scripts/linux-release/build-in-container.sh build
+
+# The build manifest: the values of the build in the container, the commit
+# and the pins
+python3 -I scripts/linux-release/write-build-manifest.py \
+    "$output_folder/build-values.txt" linux-toolchain.json "$commit" \
+    "$output_folder/sam-desktop-companion-linux-build.json"
+rm -- "$output_folder/build-values.txt"
 
 echo "AppImage: $output_folder/sam-desktop-companion-x86_64.AppImage"
 echo "Manifest: $output_folder/sam-desktop-companion-linux-build.json"

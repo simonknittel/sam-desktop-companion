@@ -8,7 +8,8 @@
 # - fetch: downloads the dependencies of Cargo.lock into the Cargo folder.
 #   This step has the network.
 # - build: builds the program and the AppImage without the network, and writes
-#   the results.
+#   the results. scripts/build-release-linux.sh then writes the build manifest
+#   from build-values.txt: one line name=value for each value of this build.
 #
 # The folders of the container:
 # - /work/source: the files of the commit (read-only)
@@ -17,10 +18,9 @@
 # - /work/output: the results
 #
 # Environment of the step build (from scripts/build-release-linux.sh):
-# SAM_DEFAULT_BASE_URL, SOURCE_DATE_EPOCH, BUILD_COMMIT, BUILD_JOBS
-# (optional), and the values of linux-toolchain.json: PIN_IMAGE,
-# PIN_DEBIAN_SNAPSHOT, PIN_APPIMAGETOOL_VERSION, PIN_APPIMAGETOOL_SHA256,
-# PIN_APPIMAGE_RUNTIME_VERSION, PIN_APPIMAGE_RUNTIME_SHA256.
+# SAM_DEFAULT_BASE_URL, SOURCE_DATE_EPOCH, BUILD_JOBS (optional), and the
+# SHA-256 values of linux-toolchain.json: PIN_APPIMAGETOOL_SHA256 and
+# PIN_APPIMAGE_RUNTIME_SHA256.
 
 set -euo pipefail
 
@@ -39,15 +39,6 @@ readonly documentation="See docs/reproducible-builds.md."
 fail() {
     printf 'error: %s\n' "$*" >&2
     exit 1
-}
-
-# Sets json_value to the value as a JSON string. The values are versions,
-# names and hashes, thus a control character is an error.
-to_json_string() {
-    local value="$1"
-    [[ ! $value =~ [[:cntrl:]] ]] || fail "The value '$value' contains a control character."
-    value="${value//\\/\\\\}"
-    json_value="\"${value//\"/\\\"}\""
 }
 
 sha256_of_file() {
@@ -100,7 +91,6 @@ fi
 default_base_url="${SAM_DEFAULT_BASE_URL-}"
 [[ -n $default_base_url ]] || fail "SAM_DEFAULT_BASE_URL is not set."
 [[ ${SOURCE_DATE_EPOCH-} =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number."
-[[ ${BUILD_COMMIT-} =~ ^[0-9a-f]{40,64}$ ]] || fail "BUILD_COMMIT is not a commit."
 jobs="${BUILD_JOBS-}"
 [[ -z $jobs || $jobs =~ ^[1-9][0-9]*$ ]] || fail "BUILD_JOBS is not a number."
 export SOURCE_DATE_EPOCH
@@ -180,40 +170,19 @@ program_hash="$(sha256_of_file "$program")"
 install --mode=0755 "$program" "$output_folder/$package"
 default_base_url_hash="$(printf '%s' "$default_base_url" | sha256sum)"
 
-manifest_fields=(
-    program "$appimage_name"
-    sha256 "$appimage_hash"
-    program_file "usr/bin/$package"
-    program_file_sha256 "$program_hash"
-    commit "$BUILD_COMMIT"
-    target "$target"
-    profile "$profile"
-    rustc "$rustc_version"
-    cargo "$cargo_version"
-    c_compiler "$c_compiler_version"
-    minimum_glibc "$minimum_glibc"
-    image "${PIN_IMAGE-}"
-    debian_snapshot "${PIN_DEBIAN_SNAPSHOT-}"
-    appimagetool "${PIN_APPIMAGETOOL_VERSION-}"
-    appimagetool_sha256 "${PIN_APPIMAGETOOL_SHA256-}"
-    appimage_runtime "${PIN_APPIMAGE_RUNTIME_VERSION-}"
-    appimage_runtime_sha256 "${PIN_APPIMAGE_RUNTIME_SHA256-}"
-    sam_default_base_url_sha256 "${default_base_url_hash%% *}"
-)
-{
-    printf '{\n'
-    for ((index = 0; index < ${#manifest_fields[@]}; index += 2)); do
-        separator=","
-        if ((index + 2 == ${#manifest_fields[@]})); then
-            separator=""
-        fi
-        to_json_string "${manifest_fields[index]}"
-        key="$json_value"
-        to_json_string "${manifest_fields[index + 1]}"
-        printf '  %s: %s%s\n' "$key" "$json_value" "$separator"
-    done
-    printf '}\n'
-} >"$output_folder/$package-linux-build.json"
+printf '%s=%s\n' \
+    program "$appimage_name" \
+    sha256 "$appimage_hash" \
+    program_file "usr/bin/$package" \
+    program_file_sha256 "$program_hash" \
+    target "$target" \
+    profile "$profile" \
+    rustc "$rustc_version" \
+    cargo "$cargo_version" \
+    c_compiler "$c_compiler_version" \
+    minimum_glibc "$minimum_glibc" \
+    sam_default_base_url_sha256 "${default_base_url_hash%% *}" \
+    >"$output_folder/build-values.txt"
 
 printf 'Program:  %s\n' "$program_hash"
 printf 'AppImage: %s\n' "$appimage_hash"
