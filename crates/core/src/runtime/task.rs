@@ -41,8 +41,8 @@ use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
-    ConnectorId, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, SharedDefinitions,
+    ConnectorId, ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime,
+    LocalAccessLayerSummary, LogEntry, SharedDefinitions,
 };
 
 /// The runtime gives the channel this number of batches at one time (see
@@ -271,11 +271,11 @@ fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
     )
 }
 
-/// The connectors that can read their interface now, and the rules of all
-/// capabilities. The gRPC connector can read its interface while it is
+/// The connectors that can read their interface now, and the switches of the
+/// local access layer. The gRPC connector can read its interface while it is
 /// connected to the game. It announces no capabilities: the relay service
-/// takes them from the catalog, because SAM decodes the frames. Each of its
-/// capabilities has the rule of the switch of the connector.
+/// takes them from the catalog, because SAM decodes the frames. Thus its
+/// switch is a rule of the connector, not of its capabilities.
 fn create_announcement(
     definitions: &SharedDefinitions,
     source: &FeedEntriesSource,
@@ -304,26 +304,19 @@ fn create_announcement(
         });
     }
 
-    let mut capability_rules = vec![CapabilityRule {
-        capability_id: source.capability_id,
-        is_on: summary.is_on,
-        is_filtered: summary.is_filtered,
-    }];
-    capability_rules.extend(
-        definitions
-            .connector(ConnectorId::Grpc)
-            .capability_ids
-            .iter()
-            .map(|&capability_id| CapabilityRule {
-                capability_id,
-                is_on: layer.is_grpc_upload_on(),
-                is_filtered: false,
-            }),
-    );
-
     AnnounceContent {
         connectors,
-        local_access_layer: LocalAccessLayerSummary { capability_rules },
+        local_access_layer: LocalAccessLayerSummary {
+            capability_rules: vec![CapabilityRule {
+                capability_id: source.capability_id,
+                is_on: summary.is_on,
+                is_filtered: summary.is_filtered,
+            }],
+            connector_rules: vec![ConnectorRule {
+                connector_id: ConnectorId::Grpc,
+                is_on: layer.is_grpc_upload_on(),
+            }],
+        },
     }
 }
 

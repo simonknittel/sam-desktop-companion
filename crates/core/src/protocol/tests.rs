@@ -304,6 +304,10 @@ fn the_limits_agree_with_the_json_schema() {
         announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
         MAXIMUM_ANNOUNCED_CAPABILITIES
     );
+    assert_eq!(
+        announce["local_access_layer"]["properties"]["connector_rules"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CONNECTORS
+    );
 
     let definitions = SharedDefinitions::load().expect("the definitions load");
     let limits = definitions.grpc_frame_limits();

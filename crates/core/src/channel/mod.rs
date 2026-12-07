@@ -34,12 +34,11 @@ use crate::protocol::{
 pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
 
-/// The protocol version of the desktop companion. Version 2 adds the request
-/// for the keys of the own feed entries (decision 34), version 4 the upload
-/// of the frames of the gRPC connector. It is a part of this program, not of
-/// the shared definitions: a newer relay service does not change the
-/// messages that this program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 4;
+/// The protocol version of the desktop companion. Version 5 announces the
+/// switch of the gRPC connector in `connector_rules`. It is a part of this
+/// program, not of the shared definitions: a newer relay service does not
+/// change the messages that this program can read.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
 
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;

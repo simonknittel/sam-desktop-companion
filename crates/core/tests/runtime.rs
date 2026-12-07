@@ -159,24 +159,17 @@ fn announces_grpc(announcement: &Value) -> bool {
         .any(|connector| connector["id"] == "grpc")
 }
 
-/// The rules of the capabilities of the gRPC connector in the announcement
-/// have the value of the switch
+/// The switch of the gRPC connector is its rule in `connector_rules`. The
+/// capability rules have only the capability that the log file connector
+/// announces.
 fn announces_grpc_upload(announcement: &Value, is_on: bool) -> bool {
-    let capability_ids = &DEFINITIONS.connector(ConnectorId::Grpc).capability_ids;
-    let rules: Vec<&Value> = announcement["local_access_layer"]["capability_rules"]
-        .as_array()
-        .expect("a list of the rules")
-        .iter()
-        .filter(|rule| {
-            capability_ids
-                .iter()
-                .any(|capability_id| rule["capability_id"] == capability_id.as_str())
-        })
-        .collect();
-    rules.len() == capability_ids.len()
-        && rules
+    let layer = &announcement["local_access_layer"];
+    layer["connector_rules"] == serde_json::json!([{ "connector_id": "grpc", "is_on": is_on }])
+        && layer["capability_rules"]
+            .as_array()
+            .expect("a list of the rules")
             .iter()
-            .all(|rule| rule["is_on"] == is_on && rule["is_filtered"] == false)
+            .all(|rule| rule["capability_id"] == "log_entries")
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1199,9 +1192,9 @@ fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
 
 /// No frame leaves the computer while the switch is off. When it turns on,
 /// the current frame goes up once. Then each frame that differs from the
-/// frame before it goes up once. The gRPC connector announces no capabilities, and the rules of its
-/// capabilities have the value of the switch. The connector is in the
-/// announcement only while the game runs.
+/// frame before it goes up once. The gRPC connector announces no
+/// capabilities, and its rule in `connector_rules` has the value of the
+/// switch. The connector is in the announcement only while the game runs.
 #[tokio::test]
 async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;

@@ -10,10 +10,10 @@ use serde_json::{Map, Value};
 use super::definitions::SharedDefinitions;
 use super::enums::{CapabilityId, ConnectorId, RuntimeKind, UpMessageType};
 use super::messages::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityRule, FeedEntriesContent,
-    FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, GrpcFrame, GrpcFramesContent,
-    HeartbeatContent, HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent,
-    UpMessage, UpMessageBody,
+    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityRule, ConnectorRule,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
+    GrpcFramesContent, HeartbeatContent, HelloContent, LocalAccessLayerSummary, LogEntry,
+    TokenRenewalContent, UpMessage, UpMessageBody,
 };
 use super::parse::{
     FieldNotValid, FieldResult, MessageParseError, MessageParseProblem, array, checked_text, each,
@@ -79,6 +79,17 @@ fn parse_capability_rule(value: &Value) -> FieldResult<CapabilityRule> {
     })
 }
 
+fn parse_connector_rule(value: &Value) -> FieldResult<ConnectorRule> {
+    let rule = object(value)?;
+    Ok(ConnectorRule {
+        connector_id: protocol_enum(
+            field(rule, "connector_id")?,
+            ConnectorId::from_protocol_value,
+        )?,
+        is_on: boolean(field(rule, "is_on")?)?,
+    })
+}
+
 fn parse_announce(content: &Map<String, Value>) -> FieldResult<AnnounceContent> {
     let local_access_layer = object(field(content, "local_access_layer")?)?;
     Ok(AnnounceContent {
@@ -98,6 +109,14 @@ fn parse_announce(content: &Map<String, Value>) -> FieldResult<AnnounceContent> 
                     MAXIMUM_ANNOUNCED_CAPABILITIES,
                 )?,
                 parse_capability_rule,
+            )?,
+            connector_rules: each(
+                array(
+                    field(local_access_layer, "connector_rules")?,
+                    0,
+                    MAXIMUM_ANNOUNCED_CONNECTORS,
+                )?,
+                parse_connector_rule,
             )?,
         },
     })

@@ -49,7 +49,11 @@ pub struct AnnouncedCapability {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LocalAccessLayerSummary {
+    /// The switches of the capabilities that a connector announces
     pub capability_rules: Vec<CapabilityRule>,
+    /// The switches of the connectors that announce no capabilities: one
+    /// switch for all capabilities of the connector in the catalog
+    pub connector_rules: Vec<ConnectorRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -59,6 +63,13 @@ pub struct CapabilityRule {
     pub is_on: bool,
     /// Only a part leaves the machine, for example some log entry types
     pub is_filtered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConnectorRule {
+    pub connector_id: ConnectorId,
+    /// The data of the connector leaves the machine
+    pub is_on: bool,
 }
 
 impl AnnounceContent {
