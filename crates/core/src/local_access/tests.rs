@@ -126,9 +126,16 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
 }
 
 #[test]
-fn the_grpc_switch_keeps_its_value_after_a_restart() {
+fn reads_the_file_of_0_2_0_and_the_grpc_switch_keeps_its_value_after_a_restart() {
     let computer = Computer::new();
+    // The file of version 0.2.0, which published programs write
+    fs::write(
+        computer.file_path(),
+        r#"{"version":1,"log_entry_types":[{"type":"ownDeath","turned_on_at":"2026-11-23T17:00:00.000Z"}],"grpc_upload_turned_on_at":null}"#,
+    )
+    .unwrap();
     let mut layer = computer.start_program();
+    assert!(layer.is_log_entry_type_on("ownDeath"));
     assert!(!layer.permits_grpc_upload());
 
     layer.set_grpc_upload(true, computer.now).unwrap();
