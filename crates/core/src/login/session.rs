@@ -25,7 +25,7 @@ use crate::settings::SamAddress;
 
 /// The time for the consent in the browser, also for a login to Discord
 /// before it. The code of SAM is valid for 10 minutes.
-pub const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The Secret Service can ask the user to unlock the credential store
 const CREDENTIAL_STORE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -497,10 +497,6 @@ impl Login {
         }
     }
 
-    pub fn address(&self) -> &SamAddress {
-        &self.inner.address
-    }
-
     /// A receiver of the state. `changed()` and `wait_for()` tell about each
     /// change.
     pub fn state(&self) -> watch::Receiver<LoginState> {
@@ -594,7 +590,7 @@ impl PendingLogin {
         self.is_browser_started
     }
 
-    /// Waits for the redirect at most [`LOGIN_TIME_LIMIT`], and exchanges the
+    /// Waits for the redirect at most `LOGIN_TIME_LIMIT`, and exchanges the
     /// code for the tokens. The browser then shows the result.
     pub async fn finish(mut self) -> Result<(), LoginError> {
         let result = self.wait_and_sign_in().await;

@@ -26,22 +26,16 @@ use super::values::{FeedEntryKey, MessageId, ValueNotValidError, utf16_length};
 /// reads before it knows the type
 const MAXIMUM_MESSAGE_TYPE_LENGTH: usize = 64;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MessageParseProblem {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum MessageParseError {
+    #[error("the message is not JSON")]
     NotJson,
+    #[error("the envelope of the message is not valid")]
     EnvelopeNotValid,
+    #[error("the message type is unknown")]
     UnknownType,
+    #[error("the content of the message is not valid")]
     ContentNotValid,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the message is not valid: {problem:?}")]
-pub struct MessageParseError {
-    pub problem: MessageParseProblem,
-    /// The id of a message with a valid envelope
-    pub message_id: Option<MessageId>,
-    /// The protocol version of a message with a valid envelope
-    pub protocol_version: Option<u32>,
 }
 
 /// A field that does not match its schema
@@ -158,16 +152,9 @@ pub(super) struct Envelope {
 }
 
 pub(super) fn parse_envelope(text: &str) -> Result<Envelope, MessageParseError> {
-    let not_valid = |problem| MessageParseError {
-        problem,
-        message_id: None,
-        protocol_version: None,
-    };
-
-    let value: Value =
-        serde_json::from_str(text).map_err(|_| not_valid(MessageParseProblem::NotJson))?;
+    let value: Value = serde_json::from_str(text).map_err(|_| MessageParseError::NotJson)?;
     let Value::Object(mut envelope) = value else {
-        return Err(not_valid(MessageParseProblem::EnvelopeNotValid));
+        return Err(MessageParseError::EnvelopeNotValid);
     };
 
     let parse_fields = |envelope: &Map<String, Value>| -> FieldResult<(String, MessageId, u32)> {
@@ -177,8 +164,8 @@ pub(super) fn parse_envelope(text: &str) -> Result<Envelope, MessageParseError> 
             int32(field(envelope, "protocol_version")?, 1)?,
         ))
     };
-    let (message_type, id, protocol_version) = parse_fields(&envelope)
-        .map_err(|FieldNotValid| not_valid(MessageParseProblem::EnvelopeNotValid))?;
+    let (message_type, id, protocol_version) =
+        parse_fields(&envelope).map_err(|FieldNotValid| MessageParseError::EnvelopeNotValid)?;
 
     Ok(Envelope {
         message_type,
@@ -189,14 +176,6 @@ pub(super) fn parse_envelope(text: &str) -> Result<Envelope, MessageParseError> 
 }
 
 impl Envelope {
-    pub(super) fn error(&self, problem: MessageParseProblem) -> MessageParseError {
-        MessageParseError {
-            problem,
-            message_id: Some(self.id.clone()),
-            protocol_version: Some(self.protocol_version),
-        }
-    }
-
     /// `z.object()` for the content
     pub(super) fn content(&self) -> FieldResult<&Map<String, Value>> {
         self.content.as_ref().ok_or(FieldNotValid).and_then(object)
@@ -273,17 +252,17 @@ fn parse_down_body(
 }
 
 /// Reads the text of one WebSocket message of the relay service
-pub fn parse_down_message(
+pub(crate) fn parse_down_message(
     text: &str,
     definitions: &SharedDefinitions,
 ) -> Result<DownMessage, MessageParseError> {
     let envelope = parse_envelope(text)?;
     let message_type = DownMessageType::from_protocol_value(&envelope.message_type)
-        .ok_or_else(|| envelope.error(MessageParseProblem::UnknownType))?;
+        .ok_or(MessageParseError::UnknownType)?;
     let body = envelope
         .content()
         .and_then(|content| parse_down_body(message_type, content, definitions))
-        .map_err(|FieldNotValid| envelope.error(MessageParseProblem::ContentNotValid))?;
+        .map_err(|FieldNotValid| MessageParseError::ContentNotValid)?;
 
     Ok(DownMessage {
         id: envelope.id,

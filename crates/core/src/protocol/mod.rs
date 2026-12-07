@@ -33,7 +33,7 @@ pub use messages::{
     LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
     WelcomeContent,
 };
-pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
+pub(crate) use parse::parse_down_message;
 pub use values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError,

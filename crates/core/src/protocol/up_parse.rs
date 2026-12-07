@@ -16,9 +16,8 @@ use super::messages::{
     TokenRenewalContent, UpMessage, UpMessageBody,
 };
 use super::parse::{
-    FieldNotValid, FieldResult, MessageParseError, MessageParseProblem, array, checked_text, each,
-    field, int32, integer_value, object, optional, parse_envelope, protocol_enum, text,
-    text_with_length,
+    FieldNotValid, FieldResult, MessageParseError, array, checked_text, each, field, int32,
+    integer_value, object, optional, parse_envelope, protocol_enum, text, text_with_length,
 };
 use super::values::{ConnectionToken, FeedEntryKey, IsoDateTime, RuntimeId, RuntimeVersion};
 use crate::log_file::{HeaderField, LogFileRules, ValueCheck};
@@ -324,11 +323,11 @@ pub(crate) fn parse_up_message(
 ) -> Result<UpMessage, MessageParseError> {
     let envelope = parse_envelope(text)?;
     let message_type = UpMessageType::from_protocol_value(&envelope.message_type)
-        .ok_or_else(|| envelope.error(MessageParseProblem::UnknownType))?;
+        .ok_or(MessageParseError::UnknownType)?;
     let body = envelope
         .content()
         .and_then(|content| parse_up_body(message_type, content, definitions, rules))
-        .map_err(|FieldNotValid| envelope.error(MessageParseProblem::ContentNotValid))?;
+        .map_err(|FieldNotValid| MessageParseError::ContentNotValid)?;
 
     Ok(UpMessage {
         id: envelope.id,

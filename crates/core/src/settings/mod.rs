@@ -10,7 +10,7 @@ mod folder;
 #[cfg(test)]
 mod tests;
 
-pub use address::{BASE_URL_VARIABLE, DEFAULT_BASE_URL, SamAddress, SamAddressError};
+pub use address::{DEFAULT_BASE_URL, SamAddress, SamAddressError};
 pub use diagnostics_log::{DiagnosticsLog, DiagnosticsLogError, start_diagnostics_log};
 pub use file::{LoadedSettings, Settings, SettingsFile, SettingsProblem, WindowPlacement};
 pub use folder::{SettingsFolder, SettingsFolderError, SingleCopyLock, SingleCopyLockError};

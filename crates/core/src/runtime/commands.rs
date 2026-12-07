@@ -11,7 +11,7 @@ use crate::log_file::{EntryWindow, local_time_to_utc};
 /// the oldest day of the log files. SAM shows its dates in this zone
 /// (`ORGANIZATION_TIMEZONE` of `timeZone.ts` in the domain package), thus a
 /// day is the same day as in the Log Analyzer.
-pub const ORGANIZATION_TIME_ZONE: Tz = chrono_tz::Europe::Berlin;
+const ORGANIZATION_TIME_ZONE: Tz = chrono_tz::Europe::Berlin;
 
 /// Each request for older entries gets a new id
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -69,12 +69,12 @@ pub enum RuntimeCommand {
     Quit,
 }
 
-/// The day of the time in [`ORGANIZATION_TIME_ZONE`]
+/// The day of the time in `ORGANIZATION_TIME_ZONE`
 pub fn organization_day(time: DateTime<Utc>) -> NaiveDate {
     time.with_timezone(&ORGANIZATION_TIME_ZONE).date_naive()
 }
 
-/// The window of a range of days in [`ORGANIZATION_TIME_ZONE`], like the date
+/// The window of a range of days in `ORGANIZATION_TIME_ZONE`, like the date
 /// range of the Log Analyzer (`getDateRangeFilter.ts` of SAM): from the start
 /// of the first day to the end of the last day. A missing day is no limit.
 /// None for a day at the limit of the dates of chrono.

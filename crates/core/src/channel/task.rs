@@ -819,7 +819,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let message = match parse_down_message(text, &self.definitions) {
             Ok(message) => message,
             Err(error) => {
-                tracing::warn!(problem = ?error.problem, "the relay service sent a message that is not valid");
+                tracing::warn!(%error, "the relay service sent a message that is not valid");
                 return;
             }
         };

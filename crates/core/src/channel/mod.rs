@@ -23,6 +23,7 @@ mod upload_queue;
 use std::future::Future;
 use std::sync::Arc;
 
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -221,7 +222,7 @@ pub enum FeedEntryKeysError {
     TimedOut,
 }
 
-pub enum ChannelCommand {
+enum ChannelCommand {
     Connect,
     /// Closes the connection and removes all entries of the queue: the
     /// entries of a stopped runtime do not go up after its next start. A
@@ -248,12 +249,6 @@ pub enum ChannelCommand {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ChannelSpawnError {
-    #[error("the channel needs a tokio runtime")]
-    NoRuntime,
-}
-
 /// The channel task does not run any more
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the channel task does not run")]
@@ -268,14 +263,13 @@ pub struct ChannelClient {
 }
 
 impl ChannelClient {
-    /// Starts the channel task on the current tokio runtime. The channel is
-    /// idle until [`ChannelClient::connect`].
+    /// Starts the channel task on the tokio runtime. The channel is idle
+    /// until [`ChannelClient::connect`].
     pub fn spawn<Source: ConnectionTokenSource>(
+        runtime: &Handle,
         configuration: ChannelConfiguration,
         token_source: Source,
-    ) -> Result<(Self, ChannelEvents), ChannelSpawnError> {
-        let runtime =
-            tokio::runtime::Handle::try_current().map_err(|_| ChannelSpawnError::NoRuntime)?;
+    ) -> (Self, ChannelEvents) {
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (state_sender, state) = watch::channel(ChannelState::default());
         let (event_sender, events) = mpsc::unbounded_channel();
@@ -289,7 +283,7 @@ impl ChannelClient {
         );
         runtime.spawn(channel_task.run());
 
-        Ok((Self { commands, state }, events))
+        (Self { commands, state }, events)
     }
 
     /// A receiver of the state. `changed()` and `wait_for()` tell about each
@@ -298,7 +292,7 @@ impl ChannelClient {
         self.state.clone()
     }
 
-    pub async fn send_command(&self, command: ChannelCommand) -> Result<(), ChannelStoppedError> {
+    async fn send_command(&self, command: ChannelCommand) -> Result<(), ChannelStoppedError> {
         self.commands
             .send(command)
             .await

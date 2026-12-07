@@ -25,6 +25,7 @@ use companion_core::protocol::{
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
@@ -291,7 +292,7 @@ impl TestChannel {
         };
         let token_source = FakeTokenSource::new(relay.relay_url.clone());
         let (client, events) =
-            ChannelClient::spawn(configuration, token_source).expect("a tokio runtime");
+            ChannelClient::spawn(&Handle::current(), configuration, token_source);
 
         Self {
             definitions,

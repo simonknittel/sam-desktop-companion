@@ -435,6 +435,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     );
 
     let (channel, channel_events) = ChannelClient::spawn(
+        &runtime,
         ChannelConfiguration {
             definitions: Arc::clone(&definitions),
             runtime_id: configuration.runtime_id,
@@ -444,8 +445,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
             permitted_uploads: Arc::new(LayerPermittedUploads(Arc::clone(&layer))),
         },
         token_source,
-    )
-    .map_err(|_| RuntimeSpawnError::NoRuntime)?;
+    );
     let (commands, command_receiver) = mpsc::unbounded_channel();
 
     let task = RuntimeTask {

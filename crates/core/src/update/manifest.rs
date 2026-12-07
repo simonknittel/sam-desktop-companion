@@ -20,7 +20,7 @@ const MANIFEST_SCHEMA: u64 = 1;
 
 /// Far above the size of the program files. A manifest with a larger size is
 /// not valid.
-pub(crate) const MAXIMUM_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
+const MAXIMUM_PROGRAM_BYTES: u64 = 512 * 1024 * 1024;
 
 /// The number of hexadecimal digits of a SHA-256
 const SHA256_LENGTH: usize = 64;
