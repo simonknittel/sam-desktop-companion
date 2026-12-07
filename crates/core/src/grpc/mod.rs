@@ -12,10 +12,10 @@ mod game_detection;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
-pub(crate) use game_detection::DetectedGame;
 pub(crate) use game_detection::GameFinder;
 pub(crate) use user_configuration::{
     DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
@@ -105,9 +105,11 @@ pub enum GrpcConnection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GrpcConnectorState {
     pub(crate) connection: GrpcConnection,
-    /// The game of the connection. None while the connector is not
-    /// connected.
-    pub(crate) game: Option<DetectedGame>,
+    /// The environment folder of the game of the connection. None while the
+    /// connector is not connected, or without an environment folder with
+    /// `Game.log`. It contains the name of the user: do not write it into a
+    /// log.
+    pub(crate) connected_folder: Option<PathBuf>,
 }
 
 #[cfg(test)]

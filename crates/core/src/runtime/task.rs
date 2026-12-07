@@ -33,9 +33,8 @@ use crate::channel::{
     ConnectionTokenSource, FeedEntryKeysQuery, ObservedGrpcFrame, PermittedUploads,
 };
 use crate::grpc::{
-    DetectedGame, EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector,
-    GrpcConnectorOutput, GrpcConnectorState, UserConfigurationChange, check_environment_folders,
-    set_grpc_server,
+    EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector, GrpcConnectorOutput,
+    GrpcConnectorState, UserConfigurationChange, check_environment_folders, set_grpc_server,
 };
 use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
@@ -463,7 +462,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         grpc_state: None,
         grpc_frames: None,
         grpc_connection: GrpcConnection::Stopped,
-        grpc_game: None,
+        grpc_connected_folder: None,
         user_configurations: Vec::new(),
         user_configuration_write: None,
     };
@@ -520,9 +519,10 @@ struct RuntimeTask {
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
     grpc_frames: Option<mpsc::Receiver<ObservedGrpcFrame>>,
-    /// The last connection that the runtime handled, with its game
+    /// The last connection that the runtime handled, with the environment
+    /// folder of its game
     grpc_connection: GrpcConnection,
-    grpc_game: Option<DetectedGame>,
+    grpc_connected_folder: Option<PathBuf>,
     /// The last check of `USER.cfg` of the environment folders
     user_configurations: Vec<EnvironmentUserConfiguration>,
     /// The result of the last `RuntimeCommand::SetGrpcServer`
@@ -628,12 +628,6 @@ impl RuntimeTask {
             rule.is_on = layer.is_log_entry_type_on(&rule.entry_type);
         }
 
-        let connected_folder = self
-            .grpc_game
-            .as_ref()
-            .filter(|_| self.grpc_connection == GrpcConnection::Connected)
-            .and_then(|game| game.environment_folder.as_ref());
-
         RuntimeSnapshot {
             status,
             problem: self.problem,
@@ -651,7 +645,8 @@ impl RuntimeTask {
                         name: environment.name.clone(),
                         folder: environment.folder.clone(),
                         user_configuration: environment.state,
-                        is_connected: connected_folder == Some(&environment.folder),
+                        is_connected: self.grpc_connected_folder.as_ref()
+                            == Some(&environment.folder),
                     })
                     .collect(),
                 user_configuration_write: self.user_configuration_write,
@@ -755,7 +750,7 @@ impl RuntimeTask {
         self.grpc_state = Some(grpc_state);
         self.grpc_frames = Some(grpc_frames);
         self.grpc_connection = GrpcConnection::Stopped;
-        self.grpc_game = None;
+        self.grpc_connected_folder = None;
         self.check_user_configurations().await;
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
@@ -847,7 +842,7 @@ impl RuntimeTask {
         let is_connection_change =
             is_connected != (self.grpc_connection == GrpcConnection::Connected);
         self.grpc_connection = state.connection;
-        self.grpc_game = state.game;
+        self.grpc_connected_folder = state.connected_folder;
         if is_connection_change {
             self.update_announcement().await;
         }
@@ -880,7 +875,7 @@ impl RuntimeTask {
         tracing::error!("the gRPC connector stopped without a reason");
         let was_connected = self.grpc_connection == GrpcConnection::Connected;
         self.grpc_connection = GrpcConnection::Failed;
-        self.grpc_game = None;
+        self.grpc_connected_folder = None;
         if was_connected {
             self.update_announcement().await;
         }
