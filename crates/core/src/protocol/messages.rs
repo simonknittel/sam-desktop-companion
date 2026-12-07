@@ -15,6 +15,7 @@ use super::enums::{
 use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
+use crate::channel::CHANNEL_PROTOCOL_VERSION;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {
@@ -217,7 +218,9 @@ pub struct GrpcFramesContent {
     pub frames: Vec<GrpcFrame>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Serializes as its content
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum UpMessageBody {
     Hello(HelloContent),
     Announce(AnnounceContent),
@@ -253,11 +256,12 @@ pub struct UpMessage {
 }
 
 impl UpMessage {
-    /// Wraps the content into an envelope with a new message id
-    pub fn new(body: UpMessageBody, protocol_version: u32) -> Self {
+    /// Wraps the content into an envelope with a new message id and the
+    /// protocol version of this program
+    pub fn new(body: UpMessageBody) -> Self {
         Self {
             id: MessageId::generate(),
-            protocol_version,
+            protocol_version: CHANNEL_PROTOCOL_VERSION,
             body,
         }
     }
@@ -269,17 +273,7 @@ impl Serialize for UpMessage {
         envelope.serialize_field("type", self.body.message_type().as_str())?;
         envelope.serialize_field("id", &self.id)?;
         envelope.serialize_field("protocol_version", &self.protocol_version)?;
-        match &self.body {
-            UpMessageBody::Hello(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::Announce(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::Heartbeat(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::TokenRenewal(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::FeedEntries(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::FeedEntryKeysRequest(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            UpMessageBody::GrpcFrames(content) => envelope.serialize_field("content", content)?,
-        }
+        envelope.serialize_field("content", &self.body)?;
         envelope.end()
     }
 }
@@ -339,7 +333,9 @@ pub struct FeedEntryKeysContent {
     pub next_page_cursor: Option<FeedEntryKey>,
 }
 
+/// Serializes as its content
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize), serde(untagged))]
 pub enum DownMessageBody {
     Welcome(WelcomeContent),
     /// The relay service closes the connection with the code of the reason
@@ -382,18 +378,7 @@ impl Serialize for DownMessage {
         envelope.serialize_field("type", self.body.message_type().as_str())?;
         envelope.serialize_field("id", &self.id)?;
         envelope.serialize_field("protocol_version", &self.protocol_version)?;
-        match &self.body {
-            DownMessageBody::Welcome(content) => envelope.serialize_field("content", content)?,
-            DownMessageBody::Refusal(content) | DownMessageBody::Close(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            DownMessageBody::Acknowledgement(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            DownMessageBody::FeedEntryKeys(content) => {
-                envelope.serialize_field("content", content)?
-            }
-        }
+        envelope.serialize_field("content", &self.body)?;
         envelope.end()
     }
 }

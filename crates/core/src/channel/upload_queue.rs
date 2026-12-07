@@ -10,7 +10,6 @@ use crate::protocol::{
     UpMessageBody,
 };
 
-use super::CHANNEL_PROTOCOL_VERSION;
 use super::sent_batches::SentBatches;
 
 #[derive(Clone, Debug)]
@@ -39,13 +38,10 @@ fn get_entry_byte_length(entry: &LogEntry) -> usize {
 /// the same length. Each entry adds its own bytes, and each entry after the
 /// first adds one comma.
 fn get_empty_batch_byte_length(source: &FeedEntriesSource) -> usize {
-    let message = UpMessage::new(
-        UpMessageBody::FeedEntries(FeedEntriesContent {
-            source: source.clone(),
-            entries: Vec::new(),
-        }),
-        CHANNEL_PROTOCOL_VERSION,
-    );
+    let message = UpMessage::new(UpMessageBody::FeedEntries(FeedEntriesContent {
+        source: source.clone(),
+        entries: Vec::new(),
+    }));
     serde_json::to_string(&message).map_or(usize::MAX, |text| text.len())
 }
 

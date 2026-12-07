@@ -30,10 +30,10 @@ use super::socket::{
 };
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
-    CHANNEL_PROTOCOL_VERSION, ChannelCloseReason, ChannelCommand, ChannelConfiguration,
-    ChannelEvent, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
-    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery,
-    ObservedGrpcFrame, PermittedUploads,
+    ChannelCloseReason, ChannelCommand, ChannelConfiguration, ChannelEvent, ChannelState,
+    ChannelStatus, ChannelTimings, ConnectionTokenError, ConnectionTokenGrant,
+    ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery, ObservedGrpcFrame,
+    PermittedUploads,
 };
 
 type TokenRequestFuture =
@@ -613,15 +613,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         };
 
         self.grpc_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::GrpcFrames(GrpcFramesContent {
-                connector_id: ConnectorId::Grpc,
-                connector_version,
-                game,
-                frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let message = UpMessage::new(UpMessageBody::GrpcFrames(GrpcFramesContent {
+            connector_id: ConnectorId::Grpc,
+            connector_version,
+            game,
+            frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
+        }));
         connection.send(&message);
         self.grpc_frames.mark_sent(message.id, frames);
     }
@@ -785,15 +782,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let ConnectionStage::Opening { token, .. } = previous_stage else {
             return;
         };
-        connection.send(&UpMessage::new(
-            UpMessageBody::Hello(HelloContent {
-                token,
-                runtime_id: self.runtime_id.clone(),
-                runtime_kind: RuntimeKind::DesktopCompanion,
-                runtime_version: self.runtime_version.clone(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        ));
+        connection.send(&UpMessage::new(UpMessageBody::Hello(HelloContent {
+            token,
+            runtime_id: self.runtime_id.clone(),
+            runtime_kind: RuntimeKind::DesktopCompanion,
+            runtime_version: self.runtime_version.clone(),
+        })));
     }
 
     fn handle_socket_message(&mut self, message: Option<Result<Message, tungstenite::Error>>) {
@@ -871,10 +865,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        let heartbeat = UpMessage::new(
-            UpMessageBody::Heartbeat(HeartbeatContent {}),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let heartbeat = UpMessage::new(UpMessageBody::Heartbeat(HeartbeatContent {}));
         connection.outstanding_heartbeat_id = Some(heartbeat.id.clone());
         connection.send(&heartbeat);
         connection.heartbeat_at = Some(now + self.timings.heartbeat_interval);
@@ -900,10 +891,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         match result {
             Ok(grant) => {
-                let message = UpMessage::new(
-                    UpMessageBody::TokenRenewal(TokenRenewalContent { token: grant.token }),
-                    CHANNEL_PROTOCOL_VERSION,
-                );
+                let message = UpMessage::new(UpMessageBody::TokenRenewal(TokenRenewalContent {
+                    token: grant.token,
+                }));
                 connection.renewal = Some(PendingRenewal {
                     message_id: message.id.clone(),
                     requested_at,
@@ -940,10 +930,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         connection.announce_retry_at = None;
         connection.announce_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::Announce(self.announcement.clone()),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let message = UpMessage::new(UpMessageBody::Announce(self.announcement.clone()));
         connection.pending_announcement = Some((message.id.clone(), self.announcement.clone()));
         connection.send(&message);
     }
@@ -1082,13 +1069,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
 
             self.upload_rate_limiter.record(now);
-            let message = UpMessage::new(
-                UpMessageBody::FeedEntries(FeedEntriesContent {
-                    source: batch.source.clone(),
-                    entries: batch.entries.clone(),
-                }),
-                CHANNEL_PROTOCOL_VERSION,
-            );
+            let message = UpMessage::new(UpMessageBody::FeedEntries(FeedEntriesContent {
+                source: batch.source.clone(),
+                entries: batch.entries.clone(),
+            }));
             if let Some(connection) = self.connection.as_ref() {
                 connection.send(&message);
             }
@@ -1163,15 +1147,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
 
         self.key_request_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+        let message = UpMessage::new(UpMessageBody::FeedEntryKeysRequest(
+            FeedEntryKeysRequestContent {
                 capability_id: CapabilityId::LogEntries,
                 start: request.query.start.clone(),
                 end: request.query.end.clone(),
                 page_cursor: request.next_page_cursor.clone(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+            },
+        ));
         request.pending_message_id = Some(message.id.clone());
         connection.send(&message);
     }
