@@ -18,7 +18,7 @@ use companion_core::channel::{
 };
 use companion_core::protocol::{
     AcknowledgementErrorCode, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
-    CapabilityId, CapabilityRule, ConnectionToken, ConnectorId, FeedEntriesContent,
+    CapabilityId, CapabilityRule, ConnectionToken, ConnectorId, ConnectorRule, FeedEntriesContent,
     FeedEntriesSource, FeedEntryKey, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
     HelloContent, IsoDateTime, LocalAccessLayerSummary, LogEntry, RelayCloseReason, RuntimeId,
     RuntimeKind, RuntimeVersion, SharedDefinitions,
@@ -55,11 +55,6 @@ fn load_definitions() -> Arc<SharedDefinitions> {
 fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
     let log_file = definitions.connector(ConnectorId::LogFile);
     let grpc = definitions.connector(ConnectorId::Grpc);
-    let rule = |capability_id| CapabilityRule {
-        capability_id,
-        is_on: true,
-        is_filtered: false,
-    };
     AnnounceContent {
         connectors: vec![
             AnnouncedConnector {
@@ -77,11 +72,15 @@ fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
             },
         ],
         local_access_layer: LocalAccessLayerSummary {
-            capability_rules: [CapabilityId::LogEntries]
-                .iter()
-                .chain(&grpc.capability_ids)
-                .map(|&capability_id| rule(capability_id))
-                .collect(),
+            capability_rules: vec![CapabilityRule {
+                capability_id: CapabilityId::LogEntries,
+                is_on: true,
+                is_filtered: false,
+            }],
+            connector_rules: vec![ConnectorRule {
+                connector_id: ConnectorId::Grpc,
+                is_on: true,
+            }],
         },
     }
 }
@@ -339,8 +338,6 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     let mut connection = relay.next_connection().await;
 
     let hello = connection.receive().await;
-    // The desktop companion gets the own entry keys from the relay service
-    // (version 2) and uploads the frames of the gRPC connector (version 4)
     assert_eq!(hello.protocol_version, u64::from(CHANNEL_PROTOCOL_VERSION));
     hello.assert_content(
         "hello",
@@ -355,6 +352,7 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     connection.send(common::welcome()).await;
     let announcement = connection.receive().await;
     announcement.assert_content("announce", create_announcement(&channel.definitions));
+    common::assert_valid_announcement(&announcement.content);
     connection.acknowledge(&announcement, None).await;
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)

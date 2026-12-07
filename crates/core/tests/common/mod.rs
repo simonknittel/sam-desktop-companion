@@ -22,6 +22,80 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
+const UP_MESSAGE_SCHEMA: &str =
+    include_str!("../../../../shared/definitions/up-message.schema.json");
+
+/// Checks the content of an `announce` against the JSON Schema of the up
+/// messages in the shared definitions
+pub fn assert_valid_announcement(content: &Value) {
+    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
+    let announce = schema["oneOf"]
+        .as_array()
+        .expect("a list of the messages")
+        .iter()
+        .find(|message| message["properties"]["type"]["const"] == "announce")
+        .expect("the message type announce");
+    assert_matches_schema(content, &announce["properties"]["content"], "content");
+}
+
+/// Knows only the keywords of the schema of `announce`: a different keyword
+/// stops the test, thus a new rule of the schema cannot pass without a
+/// check. Stricter than JSON Schema: a property that the schema does not
+/// name stops the test, because the relay service removes it.
+fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
+    for (keyword, rule) in schema.as_object().expect("a schema") {
+        match keyword.as_str() {
+            "type" => {
+                let expected_type = rule.as_str().expect("one type");
+                let has_type = match expected_type {
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "string" => value.is_string(),
+                    "boolean" => value.is_boolean(),
+                    "integer" => value.is_i64() || value.is_u64(),
+                    other => panic!("{path}: the check does not know the type {other}"),
+                };
+                assert!(has_type, "{path} is not of the type {expected_type}");
+            }
+            "properties" => {
+                let properties = rule.as_object().expect("the properties");
+                for (name, property) in value.as_object().into_iter().flatten() {
+                    let property_schema = properties
+                        .get(name)
+                        .unwrap_or_else(|| panic!("the schema has no {path}.{name}"));
+                    assert_matches_schema(property, property_schema, &format!("{path}.{name}"));
+                }
+            }
+            "required" => {
+                for name in rule.as_array().expect("the required properties") {
+                    let name = name.as_str().expect("a property name");
+                    assert!(value.get(name).is_some(), "{path} has no {name}");
+                }
+            }
+            "items" => {
+                for (index, item) in value.as_array().into_iter().flatten().enumerate() {
+                    assert_matches_schema(item, rule, &format!("{path}[{index}]"));
+                }
+            }
+            "maxItems" => {
+                let maximum = rule.as_u64().expect("a number");
+                let count = value.as_array().map_or(0, Vec::len);
+                assert!(
+                    u64::try_from(count).is_ok_and(|count| count <= maximum),
+                    "{path} has more than {maximum} items"
+                );
+            }
+            "enum" => assert!(
+                rule.as_array().expect("the values").contains(value),
+                "{path}: {value} is not a value of the schema"
+            ),
+            "minimum" => assert!(value.as_f64() >= rule.as_f64(), "{path} is too small"),
+            "maximum" => assert!(value.as_f64() <= rule.as_f64(), "{path} is too large"),
+            other => panic!("{path}: the check does not know the keyword {other}"),
+        }
+    }
+}
+
 /// Gives the tokens `token-1`, `token-2`, …
 pub struct FakeTokenSource {
     relay_url: RelayUrl,

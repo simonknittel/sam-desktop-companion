@@ -26,10 +26,6 @@ const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.jso
 const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
 const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
 
-/// The relay service accepts these message types only from runtimes of an
-/// older protocol version. This program does not send them.
-const RETIRED_UP_MESSAGE_TYPES: [&str; 1] = ["state_values"];
-
 #[derive(Deserialize)]
 struct Cases {
     cases: Vec<Case>,
@@ -49,13 +45,6 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
 
     for case in cases.cases {
-        let is_retired = RETIRED_UP_MESSAGE_TYPES
-            .iter()
-            .any(|message_type| case.message["type"] == *message_type);
-        if case.direction == "up" && is_retired {
-            continue;
-        }
-
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
             "up" => parse_up_message(&text, &definitions, &rules())
@@ -151,12 +140,7 @@ fn the_enums_agree_with_the_shared_definitions() {
     let catalog: Value = serde_json::from_str(CATALOG).expect("catalog.json is JSON");
 
     assert_eq!(
-        texts(
-            UpMessageType::ALL
-                .iter()
-                .map(|value| value.as_str())
-                .chain(RETIRED_UP_MESSAGE_TYPES)
-        ),
+        texts(UpMessageType::ALL.iter().map(|value| value.as_str())),
         message_types(UP_MESSAGE_SCHEMA),
     );
     assert_eq!(
@@ -193,8 +177,6 @@ fn the_enums_agree_with_the_shared_definitions() {
         texts(ConnectorId::ALL.iter().map(|value| value.as_str())),
         schema_values(UP_MESSAGE_SCHEMA, "connector_id"),
     );
-    // The schema also has the deprecated capabilities, which a runtime of an
-    // older release announces
     let capability_ids = texts(CapabilityId::ALL.iter().map(|value| value.as_str()));
     assert_eq!(
         capability_ids,
@@ -205,7 +187,10 @@ fn the_enums_agree_with_the_shared_definitions() {
             .map(|capability| capability["id"].as_str().expect("a text").to_owned())
             .collect(),
     );
-    assert!(capability_ids.is_subset(&schema_values(UP_MESSAGE_SCHEMA, "capability_id")));
+    assert_eq!(
+        capability_ids,
+        schema_values(UP_MESSAGE_SCHEMA, "capability_id")
+    );
 
     // The parser of the tests takes the log entry types from the patterns. The
     // schema also has the retired types, which a runtime of an older release
@@ -318,6 +303,10 @@ fn the_limits_agree_with_the_json_schema() {
     assert_eq!(
         announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
         MAXIMUM_ANNOUNCED_CAPABILITIES
+    );
+    assert_eq!(
+        announce["local_access_layer"]["properties"]["connector_rules"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CONNECTORS
     );
 
     let definitions = SharedDefinitions::load().expect("the definitions load");

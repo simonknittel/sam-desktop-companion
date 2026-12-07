@@ -13,7 +13,8 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -21,7 +22,7 @@ use super::loopback::{LoopbackListener, MAXIMUM_CONNECTIONS};
 use super::pkce::{AuthorizationSecrets, create_code_challenge};
 use super::redirect::{AuthorizationError, RedirectCheck, check_redirect};
 use super::*;
-use crate::channel::{ConnectionTokenError, ConnectionTokenSource};
+use crate::channel::{ConnectionTokenError, ConnectionTokenSource, RelayUrl};
 use crate::protocol::RuntimeId;
 use crate::settings::SamAddress;
 
@@ -313,10 +314,8 @@ fn answer_route(state: &mut FakeSamState, authorization: Option<&str>) -> Respon
         StatusCode::OK,
         json!({
             "token": "connection-token",
-            "expires_at": "2026-11-26T12:00:00.000Z",
             "relay_url": state.relay_url,
             "citizen_id": state.citizen_id,
-            "handle": "Test-Handle",
         })
         .to_string(),
     )
@@ -481,7 +480,6 @@ async fn refreshes_with_the_new_refresh_token_each_time() {
 
     let identity = login.state().borrow().identity.clone().unwrap();
     assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
-    assert_eq!(identity.handle, "Test-Handle");
 }
 
 #[tokio::test]
@@ -665,4 +663,66 @@ async fn revokes_the_sign_in_at_the_log_out() {
         source.request_connection_token().await.unwrap_err(),
         ConnectionTokenError::SessionEnded
     );
+}
+
+#[derive(Deserialize)]
+struct TokenAnswerCases {
+    cases: Vec<TokenAnswerCase>,
+}
+
+#[derive(Deserialize)]
+struct TokenAnswerCase {
+    description: String,
+    answer: Value,
+}
+
+/// The answers of the route in the shared test data of SAM
+#[tokio::test]
+async fn reads_each_shared_answer_of_the_route() {
+    let cases: TokenAnswerCases = serde_json::from_str(include_str!(
+        "../../../../shared/fixtures/connection-token-answers/cases.json"
+    ))
+    .unwrap();
+    assert!(!cases.cases.is_empty());
+
+    for case in cases.cases {
+        // A new sign-in for each case: the source accepts only the citizen of
+        // its first answer
+        let sam = FakeSam::start().await;
+        let (login, _store) = sam.open_login().await;
+        let source = create_source(&login);
+        let answer = &case.answer;
+        sam.answer_route_with(StatusCode::OK, &answer.to_string());
+
+        let result = source.request_connection_token().await;
+        match answer["relay_url"].as_str() {
+            Some(relay_url) => {
+                let grant = result.unwrap();
+                assert_eq!(
+                    grant.token.as_str(),
+                    answer["token"],
+                    "{}",
+                    case.description
+                );
+                assert_eq!(
+                    grant.relay_url,
+                    RelayUrl::parse(relay_url).unwrap(),
+                    "{}",
+                    case.description
+                );
+            }
+            None => assert_eq!(
+                result.unwrap_err(),
+                ConnectionTokenError::NoRelay,
+                "{}",
+                case.description
+            ),
+        }
+        let identity = login.state().borrow().identity.clone().unwrap();
+        assert_eq!(
+            identity.citizen_id, answer["citizen_id"],
+            "{}",
+            case.description
+        );
+    }
 }

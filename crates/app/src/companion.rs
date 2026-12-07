@@ -273,10 +273,6 @@ impl Companion {
         })
     }
 
-    pub fn identity(&self) -> Option<&SignedInIdentity> {
-        self.login_state.identity.as_ref()
-    }
-
     pub fn login_attempt(&self) -> Option<&LoginAttempt> {
         self.login_attempt.as_ref()
     }

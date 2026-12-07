@@ -14,20 +14,16 @@ use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
 use crate::http::read_body;
 use crate::local_access::is_valid_citizen_id;
-use crate::protocol::{ConnectionToken, IsoDateTime, RuntimeId};
+use crate::protocol::{ConnectionToken, RuntimeId};
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
 
-/// Far above the length of a handle of Star Citizen
-const MAXIMUM_HANDLE_LENGTH: usize = 100;
-
-/// The citizen of the sign-in. The local access layer needs the citizen id,
-/// and the tab "Konto" shows the handle. Its `Debug` output does not contain
-/// the values, because a handle must not go into the diagnostics log.
+/// The citizen of the sign-in: the local access layer and the check of a
+/// changed citizen need the citizen id. Its `Debug` output does not contain
+/// the citizen id.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SignedInIdentity {
     pub citizen_id: String,
-    pub handle: String,
 }
 
 impl fmt::Debug for SignedInIdentity {
@@ -45,10 +41,8 @@ struct ConnectionTokenRequest<'a> {
 #[derive(Deserialize)]
 struct ConnectionTokenAnswer {
     token: String,
-    expires_at: String,
     relay_url: Option<String>,
     citizen_id: String,
-    handle: String,
 }
 
 struct AcceptedAnswer {
@@ -63,20 +57,14 @@ enum RouteAnswer {
     AccessTokenRefused,
 }
 
-fn is_valid_handle(handle: &str) -> bool {
-    (1..=MAXIMUM_HANDLE_LENGTH).contains(&handle.chars().count())
-        && !handle.chars().any(char::is_control)
-}
-
 fn parse_answer(body: &[u8]) -> Option<AcceptedAnswer> {
     let answer: ConnectionTokenAnswer = serde_json::from_slice(body).ok()?;
-    IsoDateTime::parse(&answer.expires_at).ok()?;
     let token = ConnectionToken::parse(&answer.token).ok()?;
     let relay_url = match &answer.relay_url {
         Some(relay_url) => Some(RelayUrl::parse(relay_url).ok()?),
         None => None,
     };
-    if !is_valid_citizen_id(&answer.citizen_id) || !is_valid_handle(&answer.handle) {
+    if !is_valid_citizen_id(&answer.citizen_id) {
         return None;
     }
 
@@ -84,7 +72,6 @@ fn parse_answer(body: &[u8]) -> Option<AcceptedAnswer> {
         grant: relay_url.map(|relay_url| ConnectionTokenGrant { token, relay_url }),
         identity: SignedInIdentity {
             citizen_id: answer.citizen_id,
-            handle: answer.handle,
         },
     })
 }

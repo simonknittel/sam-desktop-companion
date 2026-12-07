@@ -27,10 +27,11 @@ pub use enums::{
 };
 pub use messages::{
     AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
-    CapabilityRule, CloseReasonContent, DownMessage, DownMessageBody, FeedEntriesContent,
-    FeedEntriesSource, FeedEntryKeysContent, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
-    GrpcFramesContent, HeartbeatContent, HelloContent, LocalAccessLayerSummary, LogEntry,
-    TokenRenewalContent, UpMessage, UpMessageBody, WelcomeContent,
+    CapabilityRule, CloseReasonContent, ConnectorRule, DownMessage, DownMessageBody,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysContent, FeedEntryKeysRequestContent,
+    GameContext, GrpcFrame, GrpcFramesContent, HeartbeatContent, HelloContent,
+    LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
+    WelcomeContent,
 };
 pub use parse::{MessageParseError, MessageParseProblem, parse_down_message};
 pub use values::{
