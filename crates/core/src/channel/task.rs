@@ -570,8 +570,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .is_some_and(|connection| connection.is_grpc_upload_stopped)
     }
 
-    /// Without a connection, no frame waits: the frames of a stopped runtime
-    /// or of a lost connection do not go up later
+    /// Without a connection, no frame waits: a frame from the time without a
+    /// connection never goes up
     fn observe_grpc_frame(&mut self, frame: ObservedGrpcFrame) {
         if self.state.status != ChannelStatus::Connected || !self.is_grpc_upload_permitted() {
             return;

@@ -224,9 +224,9 @@ pub enum FeedEntryKeysError {
 
 enum ChannelCommand {
     Connect,
-    /// Closes the connection and removes all entries of the queue: the
-    /// entries of a stopped runtime do not go up after its next start. A
-    /// reconnect after a lost connection keeps the queue.
+    /// Closes the connection and removes all entries of the queue: after a
+    /// change of the installation folder, the entries of the previous folder
+    /// do not go up. A reconnect after a lost connection keeps the queue.
     Disconnect,
     /// After a change of the local access layer or of the connectors: the
     /// channel removes the waiting entries that the local access layer does
