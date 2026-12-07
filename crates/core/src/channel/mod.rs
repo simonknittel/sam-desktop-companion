@@ -14,6 +14,7 @@
 
 mod grpc_frame_queue;
 mod rate_limiter;
+mod sent_batches;
 mod socket;
 mod task;
 mod timings;

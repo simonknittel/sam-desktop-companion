@@ -11,6 +11,7 @@ use crate::protocol::{
 };
 
 use super::CHANNEL_PROTOCOL_VERSION;
+use super::sent_batches::SentBatches;
 
 #[derive(Clone, Debug)]
 pub(crate) struct QueuedBatch {
@@ -63,8 +64,7 @@ pub(crate) struct UploadQueue {
     definitions: Arc<SharedDefinitions>,
     /// In the order of the upload
     waiting_batches: VecDeque<QueuedBatch>,
-    /// In the order of the sending
-    sent_batches: Vec<(MessageId, QueuedBatch)>,
+    sent_batches: SentBatches<QueuedBatch>,
 }
 
 impl UploadQueue {
@@ -72,7 +72,7 @@ impl UploadQueue {
         Self {
             definitions,
             waiting_batches: VecDeque::new(),
-            sent_batches: Vec::new(),
+            sent_batches: SentBatches::default(),
         }
     }
 
@@ -131,17 +131,12 @@ impl UploadQueue {
     }
 
     pub(crate) fn mark_sent(&mut self, message_id: MessageId, batch: QueuedBatch) {
-        self.sent_batches.push((message_id, batch));
+        self.sent_batches.push(message_id, batch);
     }
 
     /// Removes the batch of an `ack`. None for a different message.
     pub(crate) fn take_sent(&mut self, message_id: &MessageId) -> Option<QueuedBatch> {
-        let position = self
-            .sent_batches
-            .iter()
-            .position(|(sent_message_id, _)| sent_message_id == message_id)?;
-        let (_, batch) = self.sent_batches.remove(position);
-        Some(batch)
+        self.sent_batches.take(message_id)
     }
 
     /// Puts a refused batch back to the front, to send it again
@@ -152,7 +147,7 @@ impl UploadQueue {
     /// Puts the batches without an `ack` back to the front, after a lost
     /// connection
     pub(crate) fn return_sent(&mut self) {
-        for (_, batch) in self.sent_batches.drain(..).rev() {
+        for batch in self.sent_batches.drain().rev() {
             self.waiting_batches.push_front(batch);
         }
     }

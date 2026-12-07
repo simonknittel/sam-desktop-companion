@@ -9,6 +9,7 @@ use bytes::Bytes;
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
+use super::sent_batches::SentBatches;
 use crate::protocol::{GrpcFrameLimits, MessageId};
 
 /// The frames that did not go up since the last log
@@ -28,8 +29,7 @@ pub(crate) struct GrpcFrameQueue {
     /// The bytes of the last frame that entered the queue
     last_frame_bytes: Option<Bytes>,
     waiting: VecDeque<ObservedGrpcFrame>,
-    /// In the order of the sending
-    sent_batches: Vec<(MessageId, Vec<ObservedGrpcFrame>)>,
+    sent_batches: SentBatches<Vec<ObservedGrpcFrame>>,
     dropped: DroppedFrameCounts,
     /// The repeated frames since the last clear, for one info line at the
     /// clear. The game repeats frames often (in the main menu 15 times each
@@ -45,7 +45,7 @@ impl GrpcFrameQueue {
             stale_after: Duration::from_millis(limits.stale_after_milliseconds),
             last_frame_bytes: None,
             waiting: VecDeque::new(),
-            sent_batches: Vec::new(),
+            sent_batches: SentBatches::default(),
             dropped: DroppedFrameCounts::default(),
             repeated_count: 0,
         }
@@ -89,17 +89,12 @@ impl GrpcFrameQueue {
     }
 
     pub(crate) fn mark_sent(&mut self, message_id: MessageId, frames: Vec<ObservedGrpcFrame>) {
-        self.sent_batches.push((message_id, frames));
+        self.sent_batches.push(message_id, frames);
     }
 
     /// Removes the frames of an `ack`. None for a different message.
     pub(crate) fn take_sent(&mut self, message_id: &MessageId) -> Option<Vec<ObservedGrpcFrame>> {
-        let position = self
-            .sent_batches
-            .iter()
-            .position(|(sent_message_id, _)| sent_message_id == message_id)?;
-        let (_, frames) = self.sent_batches.remove(position);
-        Some(frames)
+        self.sent_batches.take(message_id)
     }
 
     /// Puts the frames of a refused batch back to the front, to send them
@@ -115,14 +110,9 @@ impl GrpcFrameQueue {
     /// Without a connection, or while the upload is not permitted, no frame
     /// waits
     pub(crate) fn clear(&mut self) {
-        let sent_count: usize = self
-            .sent_batches
-            .iter()
-            .map(|(_, frames)| frames.len())
-            .sum();
+        let sent_count: usize = self.sent_batches.drain().map(|frames| frames.len()).sum();
         self.dropped.not_sent += (self.waiting.len() + sent_count) as u64;
         self.waiting.clear();
-        self.sent_batches.clear();
         self.last_frame_bytes = None;
         self.log_dropped();
         if self.repeated_count > 0 {

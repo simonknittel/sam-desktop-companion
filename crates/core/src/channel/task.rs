@@ -155,6 +155,18 @@ struct KeyRequest {
     answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
 }
 
+/// What the channel does with a message that the relay service refused: the
+/// "send again" notes of `AcknowledgementErrorCode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    /// The message does not go up again
+    Drop,
+    /// The message waits for the `ack` of a new `announce`
+    Reannounce,
+    /// The message goes up again after the pause
+    Pause(Duration),
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Timer {
     Reconnect,
@@ -614,20 +626,38 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.grpc_frames.mark_sent(message.id, frames);
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
-    /// batches of the feed entries. After a batch that is not valid, no frame
-    /// goes up until the next connection (see "gRPC connector" of
-    /// `docs/connectors.md`).
+    /// The rule for a refused message. `rate_interval` is the interval of
+    /// its message type.
+    fn retry_rule(&self, error_code: AcknowledgementErrorCode, rate_interval: Duration) -> Retry {
+        match error_code {
+            AcknowledgementErrorCode::MessageNotValid
+            | AcknowledgementErrorCode::EntriesNotValid => Retry::Drop,
+            AcknowledgementErrorCode::CapabilityNotAnnounced => Retry::Reannounce,
+            AcknowledgementErrorCode::RateLimitExceeded => Retry::Pause(rate_interval),
+            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
+                Retry::Pause(self.timings.retry_delay)
+            }
+        }
+    }
+
+    /// The uploads wait for the `ack` of a new `announce`
+    fn announce_again(&mut self) {
+        if let Some(connection) = self.connection.as_mut() {
+            connection.acknowledged_announcement = None;
+        }
+        self.send_announcement();
+    }
+
+    /// After a batch that is not valid, no frame goes up until the next
+    /// connection (see "gRPC connector" of `docs/connectors.md`)
     fn handle_refused_grpc_frames(
         &mut self,
         frames: Vec<ObservedGrpcFrame>,
         error_code: AcknowledgementErrorCode,
     ) {
         let frame_count = frames.len();
-        let now = Instant::now();
-        let pause = match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        match self.retry_rule(error_code, self.grpc_upload_interval) {
+            Retry::Drop => {
                 tracing::warn!(
                     %error_code,
                     frame_count,
@@ -639,19 +669,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.grpc_frames.clear();
                 return;
             }
-            // The frames wait for the `ack` of a new `announce`
-            AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                if let Some(connection) = self.connection.as_mut() {
-                    connection.acknowledged_announcement = None;
-                }
-                self.send_announcement();
-                None
-            }
-            AcknowledgementErrorCode::RateLimitExceeded => Some(self.grpc_upload_interval),
-            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                Some(self.timings.retry_delay)
-            }
-        };
+            Retry::Reannounce => self.announce_again(),
+            Retry::Pause(pause) => self.grpc_rate_limiter.pause(Instant::now(), pause),
+        }
 
         tracing::warn!(
             %error_code,
@@ -659,9 +679,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             "the relay service refused gRPC frames with a temporary error"
         );
         self.grpc_frames.return_to_front(frames);
-        if let Some(pause) = pause {
-            self.grpc_rate_limiter.pause(now, pause);
-        }
         self.send_grpc_frames();
     }
 
@@ -1020,35 +1037,18 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`
     fn handle_refused_batch(&mut self, batch: QueuedBatch, error_code: AcknowledgementErrorCode) {
-        let now = Instant::now();
-
-        match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        match self.retry_rule(error_code, self.upload_interval) {
+            Retry::Drop => {
                 self.report_dropped(batch.entries.len());
+                return;
             }
-            // The uploads wait for the `ack` of a new `announce`
-            AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                self.queue.return_to_front(batch);
-                if let Some(connection) = self.connection.as_mut() {
-                    connection.acknowledged_announcement = None;
-                }
-                self.send_announcement();
-            }
-            AcknowledgementErrorCode::RateLimitExceeded => {
-                self.queue.return_to_front(batch);
-                self.upload_rate_limiter.pause(now, self.upload_interval);
-                self.send_waiting_batches();
-            }
-            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                self.queue.return_to_front(batch);
-                self.upload_rate_limiter
-                    .pause(now, self.timings.retry_delay);
-                self.send_waiting_batches();
-            }
+            Retry::Reannounce => self.announce_again(),
+            Retry::Pause(pause) => self.upload_rate_limiter.pause(Instant::now(), pause),
         }
+
+        self.queue.return_to_front(batch);
+        self.send_waiting_batches();
     }
 
     /// Sends the waiting batches in their order, as the rate permits, and
@@ -1205,37 +1205,33 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.send_key_request_page();
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
-    /// batches
     fn handle_refused_key_request(&mut self, error_code: AcknowledgementErrorCode) {
-        let now = Instant::now();
         if let Some(request) = self.key_requests.front_mut() {
             request.pending_message_id = None;
         }
 
-        match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        let rate_interval = Duration::from_millis(
+            self.definitions
+                .relay_limits()
+                .feed_entry_key_request_interval_milliseconds,
+        );
+        let pause = match self.retry_rule(error_code, rate_interval) {
+            Retry::Drop => {
                 if let Some(request) = self.key_requests.pop_front() {
                     let _ = request
                         .answer
                         .send(Err(FeedEntryKeysError::Refused(error_code)));
                 }
+                None
             }
-            AcknowledgementErrorCode::RateLimitExceeded => {
-                let interval = Duration::from_millis(
-                    self.definitions
-                        .relay_limits()
-                        .feed_entry_key_request_interval_milliseconds,
-                );
-                self.key_request_rate_limiter.pause(now, interval);
-            }
-            AcknowledgementErrorCode::CapabilityNotAnnounced
-            | AcknowledgementErrorCode::TokenNotValid
-            | AcknowledgementErrorCode::InternalError => {
-                self.key_request_rate_limiter
-                    .pause(now, self.timings.retry_delay);
-            }
+            // The exception: a key request does not wait for the `ack` of an
+            // `announce`, thus it does not announce again. It tries again
+            // after the delay of a temporary error.
+            Retry::Reannounce => Some(self.timings.retry_delay),
+            Retry::Pause(pause) => Some(pause),
+        };
+        if let Some(pause) = pause {
+            self.key_request_rate_limiter.pause(Instant::now(), pause);
         }
 
         self.send_key_request_page();
