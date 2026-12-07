@@ -81,7 +81,7 @@ impl Default for GrpcTimings {
 /// The connection of the connector to the game
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GrpcConnection {
-    /// The connector does not run, because the runtime does not run
+    /// The runtime did not start the connector yet
     #[default]
     Stopped,
     /// The first try after the start of the connector

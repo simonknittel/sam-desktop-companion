@@ -89,10 +89,17 @@ fn create_key_query(entries: &[Arc<RawMatch>]) -> Option<FeedEntryKeysQuery> {
     })
 }
 
+/// A drop stops the read between two files
 struct ReadJob {
     handle: JoinHandle<FolderRead>,
     /// Stops the read between two files
     stop: Arc<AtomicBool>,
+}
+
+impl Drop for ReadJob {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 struct FolderRead {
@@ -467,7 +474,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         folder_generation: 0,
         store: OwnEntryStore::default(),
         oldest_session_start: None,
-        is_running: false,
         has_completed_read: false,
         problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
         read: None,
@@ -519,8 +525,7 @@ struct RuntimeTask {
     store: OwnEntryStore,
     oldest_session_start: Option<DateTime<Utc>>,
 
-    is_running: bool,
-    /// A read of this run read all files of its windows
+    /// A read since the last start read all files of its windows
     has_completed_read: bool,
     problem: Option<RuntimeProblem>,
     read: Option<ReadJob>,
@@ -540,7 +545,7 @@ struct RuntimeTask {
     last_older_request_number: u64,
 
     default_grpc_address: SocketAddr,
-    /// Runs while the runtime runs
+    /// Each start starts a new connector
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
     grpc_frames: Option<mpsc::Receiver<ObservedGrpcFrame>>,
@@ -574,22 +579,24 @@ impl RuntimeTask {
                 frame = wait_for_grpc_frame(&mut self.grpc_frames) => Event::GrpcFrame(frame),
             };
 
-            let flow = self.handle_event(event).await;
-            self.publish_snapshot(&snapshot);
-            if flow.is_break() {
+            if self.handle_event(event).await.is_break() {
                 break;
             }
+            self.publish_snapshot(&snapshot);
         }
+
+        // The drop of the handle ends the channel task, and the channel task
+        // closes its connection. `RuntimeHandle::quit` returns after it.
+        let mut channel_state = self.channel_state_receiver.clone();
+        drop(self);
+        while channel_state.changed().await.is_ok() {}
     }
 
     async fn handle_event(&mut self, event: Event) -> ControlFlow<()> {
         match event {
             Event::Command(Some(command)) => return self.handle_command(command).await,
             // All handles of the runtime are dropped
-            Event::Command(None) => {
-                self.stop().await;
-                return ControlFlow::Break(());
-            }
+            Event::Command(None) => return ControlFlow::Break(()),
             Event::ChannelState(true) => {
                 let state = *self.channel_state_receiver.borrow_and_update();
                 self.handle_channel_state(state).await;
@@ -630,18 +637,14 @@ impl RuntimeTask {
                 self.confirm_older_entries(request_id).await
             }
             RuntimeCommand::CancelOlderEntries => self.cancel_older_entries(),
-            RuntimeCommand::Quit => {
-                self.stop().await;
-                return ControlFlow::Break(());
-            }
+            RuntimeCommand::Quit => return ControlFlow::Break(()),
         }
         ControlFlow::Continue(())
     }
 
     fn create_snapshot(&self) -> RuntimeSnapshot {
         let layer = lock(&self.layer);
-        let is_reading = self.is_running && self.folder_state.path().is_some();
-        let status = match (is_reading, self.has_completed_read) {
+        let status = match (self.folder_state.path().is_some(), self.has_completed_read) {
             (false, _) => RuntimeStatus::Stopped,
             (true, false) => RuntimeStatus::Starting,
             (true, true) => RuntimeStatus::Reading,
@@ -746,11 +749,6 @@ impl RuntimeTask {
     /// Connects to SAM and starts the gRPC connector, also without an
     /// installation folder. The reads of the log files need the folder.
     async fn start(&mut self) {
-        if self.is_running {
-            return;
-        }
-
-        self.is_running = true;
         self.has_completed_read = false;
         self.is_relay_welcomed = false;
 
@@ -768,6 +766,7 @@ impl RuntimeTask {
             default_address: self.default_grpc_address,
             header_rule: self.rules.header_rule.clone(),
         };
+        // The drop of the connector of the previous folder stops it
         self.grpc_connector = Some(GrpcConnector::spawn(
             finder,
             self.timings.grpc.clone(),
@@ -778,6 +777,8 @@ impl RuntimeTask {
         ));
         self.grpc_state = Some(grpc_state);
         self.grpc_frames = Some(grpc_frames);
+        self.grpc_connection = GrpcConnection::Stopped;
+        self.grpc_game = None;
         self.check_user_configurations().await;
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
@@ -786,33 +787,35 @@ impl RuntimeTask {
         self.request_read();
     }
 
-    /// At a different installation folder or at the quit. The entries that
-    /// wait in the outbox or in the channel are lost: nothing of the live
-    /// upload is on the disk. The events of the dropped entries of the
-    /// channel settle the ledger.
-    async fn stop(&mut self) {
-        if !self.is_running {
-            return;
+    async fn select_installation_folder(&mut self, path: PathBuf) {
+        if self.folder_state.path() == Some(&path) {
+            let state = check_folder_state_in_background(path).await;
+            self.set_folder_state(state).await;
+            self.check_user_configurations().await;
+        } else {
+            self.restart_with_folder(path).await;
         }
+    }
 
-        self.is_running = false;
-        self.has_completed_read = false;
-        self.read_at = None;
-        self.is_read_requested = false;
+    /// The runtime starts again, and reads the new folder live from the
+    /// start. The entries that wait in the outbox or in the channel are lost:
+    /// nothing of the live upload is on the disk. The events of the dropped
+    /// entries of the channel settle the ledger.
+    async fn restart_with_folder(&mut self, path: PathBuf) {
+        // The result of a read in flight is for the previous folder
         if let Some(read) = &self.read {
             read.stop.store(true, Ordering::Relaxed);
         }
-        lock(&self.layer).stop_reading();
+        self.folder_generation += 1;
+        self.reader = Some(LogFileReader::new(Arc::clone(&self.rules)));
+        self.store.clear();
+        self.oldest_session_start = None;
         self.outbox.clear();
-        self.grpc_connector = None;
-        self.grpc_state = None;
-        self.grpc_frames = None;
-        self.grpc_connection = GrpcConnection::Stopped;
-        self.grpc_game = None;
 
         if self.channel.disconnect().await.is_ok() {
             // Each later state of the channel is from after the disconnect.
-            // Thus the next start does not take a `welcome` of this run.
+            // Thus the start does not take a `welcome` of the previous
+            // folder.
             let _ = self
                 .channel_state_receiver
                 .wait_for(|state| state.status == ChannelStatus::Idle)
@@ -823,25 +826,7 @@ impl RuntimeTask {
         // An upload of older entries ends here when the channel had none of
         // its entries, else at the events of the dropped entries
         self.complete_older_entries_upload();
-    }
 
-    async fn select_installation_folder(&mut self, path: PathBuf) {
-        if self.folder_state.path() == Some(&path) {
-            let state = check_folder_state_in_background(path).await;
-            self.set_folder_state(state).await;
-            self.check_user_configurations().await;
-            return;
-        }
-
-        // The start with the new folder reads live from its time. The stop
-        // also stops a read in flight and a request for older entries.
-        self.stop().await;
-
-        // The result of a read in flight is for the previous folder
-        self.folder_generation += 1;
-        self.reader = Some(LogFileReader::new(Arc::clone(&self.rules)));
-        self.store.clear();
-        self.oldest_session_start = None;
         self.folder_state = check_folder_state_in_background(path).await;
         self.start().await;
     }
@@ -851,7 +836,7 @@ impl RuntimeTask {
     async fn set_folder_state(&mut self, state: InstallationFolderState) {
         let is_change = can_read_interface(&self.folder_state) != can_read_interface(&state);
         self.folder_state = state;
-        if is_change && self.is_running {
+        if is_change {
             self.update_announcement().await;
         }
     }
@@ -994,7 +979,7 @@ impl RuntimeTask {
     /// The live window and the window of a request for older entries
     fn start_read(&mut self) {
         self.read_at = None;
-        if !self.is_running || self.read.is_some() {
+        if self.read.is_some() {
             return;
         }
         let Some(folder) = self.folder_state.path().cloned() else {
@@ -1068,14 +1053,12 @@ impl RuntimeTask {
             }
         }
 
-        if self.is_running {
-            let delay = if self.is_read_requested {
-                Duration::ZERO
-            } else {
-                self.timings.read_interval
-            };
-            self.read_at = Some(Instant::now() + delay);
-        }
+        let delay = if self.is_read_requested {
+            Duration::ZERO
+        } else {
+            self.timings.read_interval
+        };
+        self.read_at = Some(Instant::now() + delay);
     }
 
     async fn apply_read(
@@ -1113,15 +1096,10 @@ impl RuntimeTask {
         let added = self.store.append(output.matches);
         self.oldest_session_start = output.oldest_session_start;
 
-        // A read of a stopped run also adds its entries to the store: the
-        // reader does not give them again, and a request for older entries
-        // offers them
-        if self.is_running {
-            if !output.is_stopped {
-                self.has_completed_read = true;
-            }
-            self.handle_read_entries(added).await;
+        if !output.is_stopped {
+            self.has_completed_read = true;
         }
+        self.handle_read_entries(added).await;
 
         if let Some(id) = older_request_id {
             self.continue_older_count(id, output.is_stopped, output.failed_file_count);
@@ -1183,13 +1161,11 @@ impl RuntimeTask {
     }
 
     async fn handle_channel_state(&mut self, state: ChannelState) {
-        if self.is_running {
-            if state.status == ChannelStatus::Connected {
-                self.is_relay_welcomed = true;
-            }
-            if let Some(relay_state) = relay_upload_state(&state) {
-                lock(&self.layer).set_relay_state(relay_state, Utc::now());
-            }
+        if state.status == ChannelStatus::Connected {
+            self.is_relay_welcomed = true;
+        }
+        if let Some(relay_state) = relay_upload_state(&state) {
+            lock(&self.layer).set_relay_state(relay_state, Utc::now());
         }
 
         // No entry goes up: the runtime does not keep them for the upload
@@ -1234,10 +1210,6 @@ impl RuntimeTask {
     /// the current state of the channel again, because the channel can
     /// already be connected again: then the runtime reads live from now on.
     async fn handle_program_turned_off(&mut self) {
-        if !self.is_running {
-            return;
-        }
-
         lock(&self.layer).set_relay_state(RelayUploadState::Stopped, Utc::now());
 
         let state = self.current_channel_state();
@@ -1251,10 +1223,10 @@ impl RuntimeTask {
     fn prepare_older_entries(&mut self, window: EntryWindow) {
         self.last_older_request_number += 1;
         let id = OlderEntriesRequestId(self.last_older_request_number);
-        if !self.is_running || self.folder_state.path().is_none() {
+        if self.folder_state.path().is_none() {
             self.older = OlderEntriesStage::Failed {
                 id,
-                error: OlderEntriesError::NotRunning,
+                error: OlderEntriesError::NoInstallationFolder,
             };
             return;
         }
@@ -1445,7 +1417,8 @@ impl RuntimeTask {
         }
     }
 
-    /// A stop or a different folder ends the request before its confirmation
+    /// A different installation folder ends the request before its
+    /// confirmation
     fn expire_older_entries_request(&mut self) {
         if let Some(id) = self.older.pending_id() {
             self.older = OlderEntriesStage::Failed {

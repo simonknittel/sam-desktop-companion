@@ -75,7 +75,7 @@ pub struct LocalAccessLayer {
     rule_types: HashSet<String>,
     turned_on_at_by_type: TurnedOnAtByType,
     grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
-    /// None while the program does not read live
+    /// None before the start of the reading
     reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
 }
@@ -178,8 +178,8 @@ impl LocalAccessLayer {
         self.relay_state != RelayUploadState::Stopped && self.is_grpc_upload_on()
     }
 
-    /// The time since which the program reads live. None while it does not
-    /// read.
+    /// The time since which the program reads live. None before the start
+    /// of the reading.
     pub fn reads_live_since(&self) -> Option<DateTime<Utc>> {
         self.reads_live_since
     }
@@ -201,11 +201,6 @@ impl LocalAccessLayer {
     /// installation folder
     pub fn start_reading(&mut self, now: DateTime<Utc>) {
         self.reads_live_since = Some(to_milliseconds(now));
-    }
-
-    /// The program stops to read, for example at a sign-out or at a quit
-    pub fn stop_reading(&mut self) {
-        self.reads_live_since = None;
     }
 
     /// What the relay told: the `welcome` of each connection and the switch.

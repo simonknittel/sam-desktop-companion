@@ -64,8 +64,8 @@ pub enum RuntimeCommand {
     /// Ends the request for older entries. During the upload, the entries
     /// that did not go to the channel yet stay on the computer.
     CancelOlderEntries,
-    /// Stops the reading (see `RuntimeHandle::quit`). The entries that wait
-    /// for the connection are lost.
+    /// Ends the runtime task (see `RuntimeHandle::quit`). The entries that
+    /// wait for the connection are lost.
     Quit,
 }
 
