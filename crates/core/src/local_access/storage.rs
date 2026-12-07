@@ -58,9 +58,7 @@ pub struct InvalidCitizenIdError;
 struct StoredFile {
     version: u32,
     log_entry_types: Vec<StoredTypeRule>,
-    /// Optional, thus an older program and this program can read the file
-    /// of the other program. Without the field, the switch is off.
-    #[serde(default)]
+    /// Null when the switch is off
     grpc_upload_turned_on_at: Option<String>,
 }
 
