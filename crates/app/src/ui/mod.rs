@@ -257,9 +257,12 @@ impl MainWindow {
         }
     }
 
-    /// For the settings URL, for example from a click on a notification
+    /// Shows the tab "Einstellungen" from its top, where the Star Citizen
+    /// folder is: for the settings URL (for example from a click on a
+    /// notification) and for the links of the folder notes
     pub fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = MainTab::Settings;
+        self.scroll_handle.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }
 

@@ -196,8 +196,7 @@ impl MainWindow {
                 || self.game_logs_guide_topics(has_older_entries, cx),
                 cx,
             ))
-            .children(folder_note(snapshot, cx))
-            .children(self.render_folder_selection_note(cx))
+            .children(self.render_folder_note(snapshot, cx))
             .child(self.render_types_part(snapshot, cx))
             .when(has_older_entries, |tab| {
                 tab.child(self.render_older_entries_part(snapshot, cx))
@@ -224,32 +223,47 @@ impl MainWindow {
             cx,
         )
     }
-}
 
-fn folder_note(snapshot: &RuntimeSnapshot, cx: &App) -> Option<AnyElement> {
-    let (tone, text) = match &snapshot.installation_folder {
-        InstallationFolderState::NotReadable { .. } => (
-            NoteTone::Warning,
-            "Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle einen anderen Ordner.",
-        ),
-        InstallationFolderState::Readable {
-            environment_folders,
-            ..
-        } if environment_folders.is_empty() => (
-            NoteTone::Warning,
-            "Im Star-Citizen-Ordner gibt es kein Environment mehr, zum Beispiel LIVE. Wähle den Ordner neu.",
-        ),
-        InstallationFolderState::Readable {
-            log_file_count: 0, ..
-        } => (
-            NoteTone::Info,
-            "Es gibt noch keine Log-Dateien. Star Citizen schreibt sie, sobald du das Spiel startest.",
-        ),
-        InstallationFolderState::Readable { .. } | InstallationFolderState::NotSelected => {
-            return None;
-        }
-    };
-    Some(note(tone, text, cx).into_any_element())
+    /// A problem of the Star Citizen folder, or no log files yet. A link
+    /// leads to the folder in the tab "Einstellungen".
+    fn render_folder_note(
+        &self,
+        snapshot: &RuntimeSnapshot,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let text = LinkedText::new("folder-note");
+        let (tone, text) = match &snapshot.installation_folder {
+            InstallationFolderState::NotReadable { .. } => (
+                NoteTone::Warning,
+                text.text("Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle in den ")
+                    .link("Einstellungen")
+                    .text(" einen anderen Ordner."),
+            ),
+            InstallationFolderState::Readable {
+                environment_folders,
+                ..
+            } if environment_folders.is_empty() => (
+                NoteTone::Warning,
+                text.text("Im Star-Citizen-Ordner gibt es kein Environment mehr, zum Beispiel LIVE. Wähle den Ordner in den ")
+                    .link("Einstellungen")
+                    .text(" neu."),
+            ),
+            InstallationFolderState::Readable {
+                log_file_count: 0, ..
+            } => (
+                NoteTone::Info,
+                text.text("Es gibt noch keine Log-Dateien. Star Citizen schreibt sie, sobald du das Spiel startest."),
+            ),
+            InstallationFolderState::Readable { .. } | InstallationFolderState::NotSelected => {
+                return None;
+            }
+        };
+        let view = cx.weak_entity();
+        let text = text.on_click(move |_, _, cx| {
+            let _ = view.update(cx, |view, cx| view.show_settings(cx));
+        });
+        Some(note(tone, text, cx).into_any_element())
+    }
 }
 
 /// Two columns, like `sm:columns-2` of the sharing popover. A category does
