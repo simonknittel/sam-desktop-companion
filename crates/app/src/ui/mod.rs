@@ -19,6 +19,7 @@ mod update_notes;
 mod update_section;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::time::Duration;
 
 use gpui_kit::base::{Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
@@ -38,6 +39,7 @@ use companion_core::settings::WindowPlacement;
 
 use crate::companion::Companion;
 use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
+use crate::tray;
 use crate::updater::Updater;
 use background::sam_background;
 use telemetry_part::TelemetryChange;
@@ -187,7 +189,6 @@ pub struct MainWindow {
     /// The open dialog of "Telemetrie aktivieren" or "Telemetrie
     /// deaktivieren"
     telemetry_change: Option<TelemetryChange>,
-    has_tray: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -195,7 +196,6 @@ impl MainWindow {
     pub fn new(
         companion: Entity<Companion>,
         updater: Entity<Updater>,
-        has_tray: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -252,7 +252,6 @@ impl MainWindow {
             date_range_error: None,
             counted_types: None,
             telemetry_change: None,
-            has_tray,
             _subscriptions: subscriptions,
         }
     }
@@ -268,12 +267,16 @@ impl MainWindow {
     }
 
     /// Checks again the state of the shown tab that can change outside of
-    /// the program: `USER.cfg` for the sub-tab of the gRPC connector. At
-    /// each change of the tab, and each time the window opens or shows
-    /// again.
-    pub fn check_shown_tab(&self, cx: &App) {
-        if self.tab == MainTab::Connectors && self.connector_tab == ConnectorTab::Grpc {
-            self.companion.read(cx).check_user_configurations();
+    /// the program: `USER.cfg` for the sub-tab of the gRPC connector, and
+    /// the tray for the tab "Einstellungen". At each change of the tab, and
+    /// each time the window opens or shows again.
+    pub fn check_shown_tab(&self, cx: &mut App) {
+        match (self.tab, self.connector_tab) {
+            (MainTab::Connectors, ConnectorTab::Grpc) => {
+                self.companion.read(cx).check_user_configurations();
+            }
+            (MainTab::Connectors, ConnectorTab::GameLogs) => {}
+            (MainTab::Settings, _) => tray::check_host(Duration::ZERO, cx).detach(),
         }
     }
 

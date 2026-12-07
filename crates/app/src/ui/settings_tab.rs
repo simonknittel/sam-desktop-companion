@@ -12,6 +12,7 @@ use super::components::{note, secondary_text, section, switch_row, truncated_tex
 use crate::companion::Companion;
 use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_text};
 use crate::theme::SamColors;
+use crate::tray;
 
 impl MainWindow {
     pub(super) fn render_settings_tab(&self, cx: &App) -> AnyElement {
@@ -50,7 +51,9 @@ impl MainWindow {
         let tray_entity = self.companion.clone();
         let starts_with_system = companion.starts_with_system();
         let keeps_running_in_tray = companion.keeps_running_in_tray();
-        let tray_hint = self.has_tray.then_some(if keeps_running_in_tray {
+        // Without a tray, closing the window quits the program
+        let has_tray = tray::has_host(cx);
+        let tray_hint = has_tray.then_some(if keeps_running_in_tray {
             "Wenn du dieses Fenster schließt, läuft der SAM Desktop Companion im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest den SAM Desktop Companion."
         } else {
             "Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
@@ -71,7 +74,7 @@ impl MainWindow {
                     });
                 }),
             )
-            .when(self.has_tray, |section| {
+            .when(has_tray, |section| {
                 section.child(
                     switch_row(
                         "keeps-running-in-tray",

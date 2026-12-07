@@ -26,6 +26,7 @@ mod url_scheme;
 mod window_request;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use companion_core::login::{Login, LoginDefinitions};
 use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
@@ -192,7 +193,6 @@ fn prepare(
 struct MainWindowState {
     handle: Option<AnyWindowHandle>,
     view: Option<WeakEntity<MainWindow>>,
-    has_tray: bool,
 }
 
 impl Global for MainWindowState {}
@@ -202,9 +202,7 @@ fn open_main_window(cx: &mut App) {
 }
 
 fn show_main_window(request: WindowRequest, cx: &mut App) {
-    let state = cx.global::<MainWindowState>();
-    let has_tray = state.has_tray;
-    if let Some(handle) = state.handle {
+    if let Some(handle) = cx.global::<MainWindowState>().handle {
         let is_open = handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
@@ -233,7 +231,7 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
     let companion = companion::companion(cx);
     let updater = updater::updater(cx);
     match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| MainWindow::new(companion, updater, has_tray, window, cx))
+        cx.new(|cx| MainWindow::new(companion, updater, window, cx))
     }) {
         Ok((handle, view)) => {
             #[cfg(windows)]
@@ -274,21 +272,30 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     }
     state.handle = None;
     state.view = None;
-    let has_tray = state.has_tray;
     updater::updater(cx).update(cx, |updater, cx| updater.hide_updated_note(cx));
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
-    let companion = companion::companion(cx).read(cx);
-    if !has_tray || !companion.keeps_running_in_tray() || !companion.is_set_up() {
+    if can_run_in_tray(cx) {
+        run_in_tray(Duration::ZERO, quit_program, cx);
+    } else {
         quit_program(cx);
-        return;
     }
+}
 
-    let has_tray_host = cx.background_spawn(async { tray::has_tray_host() });
+/// The option is on and the onboarding is done
+fn can_run_in_tray(cx: &App) -> bool {
+    let companion = companion::companion(cx).read(cx);
+    companion.keeps_running_in_tray() && companion.is_set_up()
+}
+
+/// Keeps the program in the tray when the desktop shows the tray icon after
+/// `wait`, else calls `without_tray`
+fn run_in_tray(wait: Duration, without_tray: fn(&mut App), cx: &mut App) {
+    let has_host = tray::check_host(wait, cx);
     cx.spawn(async move |cx| {
-        if has_tray_host.await {
+        if has_host.await {
             cx.update(notify_background_run);
         } else {
-            cx.update(quit_program);
+            cx.update(without_tray);
         }
     })
     .detach();
@@ -333,8 +340,7 @@ fn create_update_client() -> Option<UpdateClient> {
 /// While the program runs only in the tray, a notification tells the new
 /// version
 fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
-    let state = cx.global::<MainWindowState>();
-    if state.handle.is_none() && state.has_tray {
+    if cx.global::<MainWindowState>().handle.is_none() && tray::has_host(cx) {
         companion::companion(cx).update(cx, |companion, cx| {
             companion.notify_update_available(version, cx);
         });
@@ -424,11 +430,10 @@ fn run_program(
     cx.set_global(GlobalCompanion(companion.clone()));
     register_actions(cx);
 
-    let has_tray = tray::create(cx);
+    tray::create(cx);
     cx.set_global(MainWindowState {
         handle: None,
         view: None,
-        has_tray,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
@@ -463,43 +468,16 @@ fn run_program(
     })
     .detach();
 
-    let keeps_running_in_tray = companion.read(cx).keeps_running_in_tray();
+    // The start with the operating system while the run in the tray is on
+    // opens no window, only after the onboarding. Else the window shows the
+    // missing step.
     match window_request {
         Some(request) => show_main_window(request, cx),
-        None if !has_tray || !keeps_running_in_tray => open_main_window(cx),
-        None => run_in_background(cx),
-    }
-}
-
-/// The start with the operating system while the run in the tray is on
-/// opens no window, only after the onboarding. Else the window shows the
-/// missing step.
-fn run_in_background(cx: &mut App) {
-    if !companion::companion(cx).read(cx).is_set_up() {
-        open_main_window(cx);
-        return;
-    }
-    cx.spawn(async move |cx| {
-        if has_tray_host_after_start(cx).await {
-            cx.update(notify_background_run);
-        } else {
-            cx.update(open_main_window);
+        None if can_run_in_tray(cx) => {
+            run_in_tray(tray::HOST_WAIT_AFTER_START, open_main_window, cx);
         }
-    })
-    .detach();
-}
-
-/// A Linux desktop without a host of the tray shows nothing of the program.
-/// The panel of the desktop can start after the program.
-#[cfg(target_os = "linux")]
-async fn has_tray_host_after_start(cx: &mut gpui_kit::AsyncApp) -> bool {
-    cx.background_executor().timer(tray::TRAY_HOST_WAIT).await;
-    cx.background_spawn(async { tray::has_tray_host() }).await
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn has_tray_host_after_start(_cx: &mut gpui_kit::AsyncApp) -> bool {
-    true
+        None => open_main_window(cx),
+    }
 }
 
 /// Asks the running copy to show its window. False when it did not confirm.
