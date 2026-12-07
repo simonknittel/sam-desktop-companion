@@ -16,6 +16,11 @@ use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
 
+/// The protocol version of the messages of this program. It is a part of
+/// this program, not of the shared definitions: a newer relay service does
+/// not change the messages that this program can read.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {
     pub token: ConnectionToken,
@@ -151,7 +156,7 @@ pub struct LogEntry {
 }
 
 /// The keys of the own entries that the relay service has, for a time window
-/// on the time of the observation. Protocol version 2.
+/// on the time of the observation
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FeedEntryKeysRequestContent {
     pub capability_id: CapabilityId,
@@ -206,8 +211,8 @@ impl std::fmt::Debug for GrpcFrame {
     }
 }
 
-/// The content of `grpc_frames` (protocol version 4): the frames in the
-/// order of their arrival, all of one game
+/// The content of `grpc_frames`: the frames in the order of their arrival,
+/// all of one game
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GrpcFramesContent {
     pub connector_id: ConnectorId,
@@ -217,7 +222,9 @@ pub struct GrpcFramesContent {
     pub frames: Vec<GrpcFrame>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Serializes as its content
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
 pub enum UpMessageBody {
     Hello(HelloContent),
     Announce(AnnounceContent),
@@ -225,7 +232,6 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
-    /// Protocol version 4
     GrpcFrames(GrpcFramesContent),
 }
 
@@ -253,11 +259,12 @@ pub struct UpMessage {
 }
 
 impl UpMessage {
-    /// Wraps the content into an envelope with a new message id
-    pub fn new(body: UpMessageBody, protocol_version: u32) -> Self {
+    /// Wraps the content into an envelope with a new message id and the
+    /// protocol version of this program
+    pub fn new(body: UpMessageBody) -> Self {
         Self {
             id: MessageId::generate(),
-            protocol_version,
+            protocol_version: CHANNEL_PROTOCOL_VERSION,
             body,
         }
     }
@@ -269,17 +276,7 @@ impl Serialize for UpMessage {
         envelope.serialize_field("type", self.body.message_type().as_str())?;
         envelope.serialize_field("id", &self.id)?;
         envelope.serialize_field("protocol_version", &self.protocol_version)?;
-        match &self.body {
-            UpMessageBody::Hello(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::Announce(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::Heartbeat(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::TokenRenewal(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::FeedEntries(content) => envelope.serialize_field("content", content)?,
-            UpMessageBody::FeedEntryKeysRequest(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            UpMessageBody::GrpcFrames(content) => envelope.serialize_field("content", content)?,
-        }
+        envelope.serialize_field("content", &self.body)?;
         envelope.end()
     }
 }
@@ -327,7 +324,7 @@ impl AcknowledgementContent {
     }
 }
 
-/// The answer to an accepted `feed_entry_keys_request`. Protocol version 2.
+/// The answer to an accepted `feed_entry_keys_request`
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize))]
 pub struct FeedEntryKeysContent {
@@ -339,7 +336,9 @@ pub struct FeedEntryKeysContent {
     pub next_page_cursor: Option<FeedEntryKey>,
 }
 
+/// Serializes as its content
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize), serde(untagged))]
 pub enum DownMessageBody {
     Welcome(WelcomeContent),
     /// The relay service closes the connection with the code of the reason
@@ -382,18 +381,7 @@ impl Serialize for DownMessage {
         envelope.serialize_field("type", self.body.message_type().as_str())?;
         envelope.serialize_field("id", &self.id)?;
         envelope.serialize_field("protocol_version", &self.protocol_version)?;
-        match &self.body {
-            DownMessageBody::Welcome(content) => envelope.serialize_field("content", content)?,
-            DownMessageBody::Refusal(content) | DownMessageBody::Close(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            DownMessageBody::Acknowledgement(content) => {
-                envelope.serialize_field("content", content)?
-            }
-            DownMessageBody::FeedEntryKeys(content) => {
-                envelope.serialize_field("content", content)?
-            }
-        }
+        envelope.serialize_field("content", &self.body)?;
         envelope.end()
     }
 }

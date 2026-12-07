@@ -25,7 +25,7 @@ use crate::settings::SamAddress;
 
 /// The time for the consent in the browser, also for a login to Discord
 /// before it. The code of SAM is valid for 10 minutes.
-pub const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
+const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 /// The Secret Service can ask the user to unlock the credential store
 const CREDENTIAL_STORE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -94,7 +94,8 @@ pub enum LogOutError {
     /// there, or until it expires
     #[error("SAM did not confirm the end of the sign-in")]
     NotRevoked,
-    /// The next start reads the old refresh token, and SAM refuses it
+    /// The refresh token stays in the credential store. The next start reads
+    /// it, and signs in again when SAM did not revoke it either.
     #[error("the credential store of the operating system did not remove the sign-in")]
     NotRemoved,
 }
@@ -412,13 +413,17 @@ impl LoginInner {
         };
         if revocation.is_err() {
             tracing::warn!("SAM did not confirm the revocation of the sign-in");
-            return Err(LogOutError::NotRevoked);
         }
         if removal.is_err() {
             tracing::warn!("the credential store did not remove the refresh token");
-            return Err(LogOutError::NotRemoved);
         }
-        Ok(())
+        // The local problem first: when both steps failed, the next start
+        // signs in again with the refresh token
+        match (removal, revocation) {
+            (Err(_), _) => Err(LogOutError::NotRemoved),
+            (Ok(()), Err(_)) => Err(LogOutError::NotRevoked),
+            (Ok(()), Ok(())) => Ok(()),
+        }
     }
 }
 
@@ -490,10 +495,6 @@ impl Login {
                 login_attempt: AtomicU64::new(0),
             }),
         }
-    }
-
-    pub fn address(&self) -> &SamAddress {
-        &self.inner.address
     }
 
     /// A receiver of the state. `changed()` and `wait_for()` tell about each
@@ -589,7 +590,7 @@ impl PendingLogin {
         self.is_browser_started
     }
 
-    /// Waits for the redirect at most [`LOGIN_TIME_LIMIT`], and exchanges the
+    /// Waits for the redirect at most `LOGIN_TIME_LIMIT`, and exchanges the
     /// code for the tokens. The browser then shows the result.
     pub async fn finish(mut self) -> Result<(), LoginError> {
         let result = self.wait_and_sign_in().await;

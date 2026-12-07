@@ -289,7 +289,7 @@ pub fn log_out_error_text(error: LogOutError) -> &'static str {
             "Du bist abgemeldet, aber SAM hat das nicht bestätigt. Entferne die Anmeldung bei Bedarf in SAM im Sharing-Popover unter „Runtimes“ › „Desktop Companion“."
         }
         LogOutError::NotRemoved => {
-            "Du bist abgemeldet, aber die Anmeldung konnte nicht aus dem Keyring des Systems entfernt werden."
+            "Du bist abgemeldet, aber deine Anmeldung ist noch auf diesem Computer gespeichert. Wenn du nach dem nächsten Start wieder angemeldet bist, klicke noch einmal auf „Abmelden“."
         }
     }
 }

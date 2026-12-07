@@ -5,8 +5,8 @@
 //! handshake and the announcement, the heartbeats, the token renewal, the
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
-//! request for the keys of the own feed entries of protocol version 2, and
-//! the upload of the frames of the gRPC connector of protocol version 4.
+//! request for the keys of the own feed entries, and the upload of the frames
+//! of the gRPC connector.
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the
@@ -14,6 +14,7 @@
 
 mod grpc_frame_queue;
 mod rate_limiter;
+mod sent_batches;
 mod socket;
 mod task;
 mod timings;
@@ -22,6 +23,7 @@ mod upload_queue;
 use std::future::Future;
 use std::sync::Arc;
 
+use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
@@ -33,12 +35,6 @@ use crate::protocol::{
 
 pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
-
-/// The protocol version of the desktop companion. Version 5 announces the
-/// switch of the gRPC connector in `connector_rules`. It is a part of this
-/// program, not of the shared definitions: a newer relay service does not
-/// change the messages that this program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
 
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;
@@ -71,8 +67,8 @@ pub enum ConnectionTokenError {
 }
 
 /// Gives a new connection token and the URL of the relay service, for the
-/// `hello` and for each renewal. The channel stops a request after
-/// [`ChannelTimings::token_request_timeout`].
+/// `hello` and for each renewal. The channel stops a request after a time
+/// limit.
 pub trait ConnectionTokenSource: Send + Sync + 'static {
     fn request_connection_token(
         &self,
@@ -220,11 +216,11 @@ pub enum FeedEntryKeysError {
     TimedOut,
 }
 
-pub enum ChannelCommand {
+enum ChannelCommand {
     Connect,
-    /// Closes the connection and removes all entries of the queue: the
-    /// entries of a stopped runtime do not go up after its next start. A
-    /// reconnect after a lost connection keeps the queue.
+    /// Closes the connection and removes all entries of the queue: after a
+    /// change of the installation folder, the entries of the previous folder
+    /// do not go up. A reconnect after a lost connection keeps the queue.
     Disconnect,
     /// After a change of the local access layer or of the connectors: the
     /// channel removes the waiting entries that the local access layer does
@@ -247,12 +243,6 @@ pub enum ChannelCommand {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum ChannelSpawnError {
-    #[error("the channel needs a tokio runtime")]
-    NoRuntime,
-}
-
 /// The channel task does not run any more
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the channel task does not run")]
@@ -267,14 +257,13 @@ pub struct ChannelClient {
 }
 
 impl ChannelClient {
-    /// Starts the channel task on the current tokio runtime. The channel is
-    /// idle until [`ChannelClient::connect`].
+    /// Starts the channel task on the tokio runtime. The channel is idle
+    /// until [`ChannelClient::connect`].
     pub fn spawn<Source: ConnectionTokenSource>(
+        runtime: &Handle,
         configuration: ChannelConfiguration,
         token_source: Source,
-    ) -> Result<(Self, ChannelEvents), ChannelSpawnError> {
-        let runtime =
-            tokio::runtime::Handle::try_current().map_err(|_| ChannelSpawnError::NoRuntime)?;
+    ) -> (Self, ChannelEvents) {
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
         let (state_sender, state) = watch::channel(ChannelState::default());
         let (event_sender, events) = mpsc::unbounded_channel();
@@ -288,7 +277,7 @@ impl ChannelClient {
         );
         runtime.spawn(channel_task.run());
 
-        Ok((Self { commands, state }, events))
+        (Self { commands, state }, events)
     }
 
     /// A receiver of the state. `changed()` and `wait_for()` tell about each
@@ -297,7 +286,7 @@ impl ChannelClient {
         self.state.clone()
     }
 
-    pub async fn send_command(&self, command: ChannelCommand) -> Result<(), ChannelStoppedError> {
+    async fn send_command(&self, command: ChannelCommand) -> Result<(), ChannelStoppedError> {
         self.commands
             .send(command)
             .await

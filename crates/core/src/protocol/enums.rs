@@ -34,8 +34,6 @@ macro_rules! protocol_enum {
             /// All values in the order of the declaration
             pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
-            pub const COUNT: usize = Self::ALL.len();
-
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $value,)+
@@ -84,7 +82,6 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
-        /// Since protocol version 4
         GrpcFrames = "grpc_frames",
     }
 }

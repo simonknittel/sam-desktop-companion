@@ -28,12 +28,16 @@ use super::socket::{
     OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
     open_socket, split_socket,
 };
+use super::timings::{
+    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, TOKEN_REQUEST_TIMEOUT, handshake_timeout,
+    heartbeat_interval, write_timeout,
+};
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
-    CHANNEL_PROTOCOL_VERSION, ChannelCloseReason, ChannelCommand, ChannelConfiguration,
-    ChannelEvent, ChannelState, ChannelStatus, ChannelTimings, ConnectionTokenError,
-    ConnectionTokenGrant, ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery,
-    ObservedGrpcFrame, PermittedUploads,
+    ChannelCloseReason, ChannelCommand, ChannelConfiguration, ChannelEvent, ChannelState,
+    ChannelStatus, ChannelTimings, ConnectionTokenError, ConnectionTokenGrant,
+    ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery, ObservedGrpcFrame,
+    PermittedUploads,
 };
 
 type TokenRequestFuture =
@@ -93,13 +97,13 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest, timings: &ChannelTimings) -> Self {
+    fn new(token_request: TokenRequest) -> Self {
         Self {
             // One less of burst than the relay service accepts, like the
             // uploads
             announce_rate_limiter: RateLimiter::new(
-                timings.announce_interval,
-                timings.announce_burst_size.saturating_sub(1),
+                ANNOUNCE_INTERVAL,
+                ANNOUNCE_BURST_SIZE.saturating_sub(1),
             ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
@@ -153,6 +157,18 @@ struct KeyRequest {
     /// The end of the time limit of the current page
     page_deadline: Instant,
     answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
+}
+
+/// What the channel does with a message that the relay service refused: the
+/// "send again" notes of `AcknowledgementErrorCode`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Retry {
+    /// The message does not go up again
+    Drop,
+    /// The message waits for the `ack` of a new `announce`
+    Reannounce,
+    /// The message goes up again after the pause
+    Pause(Duration),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -554,8 +570,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .is_some_and(|connection| connection.is_grpc_upload_stopped)
     }
 
-    /// Without a connection, no frame waits: the frames of a stopped runtime
-    /// or of a lost connection do not go up later
+    /// Without a connection, no frame waits: a frame from the time without a
+    /// connection never goes up
     fn observe_grpc_frame(&mut self, frame: ObservedGrpcFrame) {
         if self.state.status != ChannelStatus::Connected || !self.is_grpc_upload_permitted() {
             return;
@@ -601,33 +617,48 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         };
 
         self.grpc_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::GrpcFrames(GrpcFramesContent {
-                connector_id: ConnectorId::Grpc,
-                connector_version,
-                game,
-                frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let message = UpMessage::new(UpMessageBody::GrpcFrames(GrpcFramesContent {
+            connector_id: ConnectorId::Grpc,
+            connector_version,
+            game,
+            frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
+        }));
         connection.send(&message);
         self.grpc_frames.mark_sent(message.id, frames);
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
-    /// batches of the feed entries. After a batch that is not valid, no frame
-    /// goes up until the next connection (see "gRPC connector" of
-    /// `docs/connectors.md`).
+    /// The rule for a refused message. `rate_interval` is the interval of
+    /// its message type.
+    fn retry_rule(&self, error_code: AcknowledgementErrorCode, rate_interval: Duration) -> Retry {
+        match error_code {
+            AcknowledgementErrorCode::MessageNotValid
+            | AcknowledgementErrorCode::EntriesNotValid => Retry::Drop,
+            AcknowledgementErrorCode::CapabilityNotAnnounced => Retry::Reannounce,
+            AcknowledgementErrorCode::RateLimitExceeded => Retry::Pause(rate_interval),
+            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
+                Retry::Pause(self.timings.retry_delay)
+            }
+        }
+    }
+
+    /// The uploads wait for the `ack` of a new `announce`
+    fn announce_again(&mut self) {
+        if let Some(connection) = self.connection.as_mut() {
+            connection.acknowledged_announcement = None;
+        }
+        self.send_announcement();
+    }
+
+    /// After a batch that is not valid, no frame goes up until the next
+    /// connection (see "gRPC connector" of `docs/connectors.md`)
     fn handle_refused_grpc_frames(
         &mut self,
         frames: Vec<ObservedGrpcFrame>,
         error_code: AcknowledgementErrorCode,
     ) {
         let frame_count = frames.len();
-        let now = Instant::now();
-        let pause = match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        match self.retry_rule(error_code, self.grpc_upload_interval) {
+            Retry::Drop => {
                 tracing::warn!(
                     %error_code,
                     frame_count,
@@ -639,19 +670,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.grpc_frames.clear();
                 return;
             }
-            // The frames wait for the `ack` of a new `announce`
-            AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                if let Some(connection) = self.connection.as_mut() {
-                    connection.acknowledged_announcement = None;
-                }
-                self.send_announcement();
-                None
-            }
-            AcknowledgementErrorCode::RateLimitExceeded => Some(self.grpc_upload_interval),
-            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                Some(self.timings.retry_delay)
-            }
-        };
+            Retry::Reannounce => self.announce_again(),
+            Retry::Pause(pause) => self.grpc_rate_limiter.pause(Instant::now(), pause),
+        }
 
         tracing::warn!(
             %error_code,
@@ -659,9 +680,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             "the relay service refused gRPC frames with a temporary error"
         );
         self.grpc_frames.return_to_front(frames);
-        if let Some(pause) = pause {
-            self.grpc_rate_limiter.pause(now, pause);
-        }
         self.send_grpc_frames();
     }
 
@@ -706,19 +724,21 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn request_token(&self) -> TokenRequest {
         let token_source = Arc::clone(&self.token_source);
-        let timeout = self.timings.token_request_timeout;
         TokenRequest {
             requested_at: Instant::now(),
             future: Box::pin(async move {
-                tokio::time::timeout(timeout, token_source.request_connection_token())
-                    .await
-                    .unwrap_or(Err(ConnectionTokenError::Temporary))
+                tokio::time::timeout(
+                    TOKEN_REQUEST_TIMEOUT,
+                    token_source.request_connection_token(),
+                )
+                .await
+                .unwrap_or(Err(ConnectionTokenError::Temporary))
             }),
         }
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token(), &self.timings));
+        self.connection = Some(Connection::new(self.request_token()));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }
@@ -737,7 +757,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             Arc::clone(&self.tls_configuration),
             self.definitions.relay_limits().maximum_message_bytes,
         );
-        let handshake_deadline = Instant::now() + self.timings.handshake_timeout;
+        let handshake_deadline =
+            Instant::now() + handshake_timeout(self.definitions.relay_limits());
         if let Some(connection) = self.connection.as_mut() {
             connection.stage = ConnectionStage::Opening {
                 socket,
@@ -756,7 +777,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 return;
             }
         };
-        let (reader, writer) = split_socket(socket, self.timings.write_timeout);
+        let (reader, writer) = split_socket(socket, write_timeout(self.definitions.relay_limits()));
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -768,15 +789,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let ConnectionStage::Opening { token, .. } = previous_stage else {
             return;
         };
-        connection.send(&UpMessage::new(
-            UpMessageBody::Hello(HelloContent {
-                token,
-                runtime_id: self.runtime_id.clone(),
-                runtime_kind: RuntimeKind::DesktopCompanion,
-                runtime_version: self.runtime_version.clone(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        ));
+        connection.send(&UpMessage::new(UpMessageBody::Hello(HelloContent {
+            token,
+            runtime_id: self.runtime_id.clone(),
+            runtime_kind: RuntimeKind::DesktopCompanion,
+            runtime_version: self.runtime_version.clone(),
+        })));
     }
 
     fn handle_socket_message(&mut self, message: Option<Result<Message, tungstenite::Error>>) {
@@ -801,7 +819,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let message = match parse_down_message(text, &self.definitions) {
             Ok(message) => message,
             Err(error) => {
-                tracing::warn!(problem = ?error.problem, "the relay service sent a message that is not valid");
+                tracing::warn!(%error, "the relay service sent a message that is not valid");
                 return;
             }
         };
@@ -829,7 +847,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         connection.is_welcomed = true;
         connection.handshake_deadline = None;
-        connection.heartbeat_at = Some(now + self.timings.heartbeat_interval);
+        connection.heartbeat_at = Some(now + heartbeat_interval(self.definitions.relay_limits()));
         connection.schedule_token_timers(&self.timings, now);
         self.send_announcement();
 
@@ -854,13 +872,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        let heartbeat = UpMessage::new(
-            UpMessageBody::Heartbeat(HeartbeatContent {}),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let heartbeat = UpMessage::new(UpMessageBody::Heartbeat(HeartbeatContent {}));
         connection.outstanding_heartbeat_id = Some(heartbeat.id.clone());
         connection.send(&heartbeat);
-        connection.heartbeat_at = Some(now + self.timings.heartbeat_interval);
+        connection.heartbeat_at = Some(now + heartbeat_interval(self.definitions.relay_limits()));
     }
 
     fn renew_token(&mut self) {
@@ -883,10 +898,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         match result {
             Ok(grant) => {
-                let message = UpMessage::new(
-                    UpMessageBody::TokenRenewal(TokenRenewalContent { token: grant.token }),
-                    CHANNEL_PROTOCOL_VERSION,
-                );
+                let message = UpMessage::new(UpMessageBody::TokenRenewal(TokenRenewalContent {
+                    token: grant.token,
+                }));
                 connection.renewal = Some(PendingRenewal {
                     message_id: message.id.clone(),
                     requested_at,
@@ -923,10 +937,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         connection.announce_retry_at = None;
         connection.announce_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::Announce(self.announcement.clone()),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+        let message = UpMessage::new(UpMessageBody::Announce(self.announcement.clone()));
         connection.pending_announcement = Some((message.id.clone(), self.announcement.clone()));
         connection.send(&message);
     }
@@ -1020,35 +1031,18 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`
     fn handle_refused_batch(&mut self, batch: QueuedBatch, error_code: AcknowledgementErrorCode) {
-        let now = Instant::now();
-
-        match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        match self.retry_rule(error_code, self.upload_interval) {
+            Retry::Drop => {
                 self.report_dropped(batch.entries.len());
+                return;
             }
-            // The uploads wait for the `ack` of a new `announce`
-            AcknowledgementErrorCode::CapabilityNotAnnounced => {
-                self.queue.return_to_front(batch);
-                if let Some(connection) = self.connection.as_mut() {
-                    connection.acknowledged_announcement = None;
-                }
-                self.send_announcement();
-            }
-            AcknowledgementErrorCode::RateLimitExceeded => {
-                self.queue.return_to_front(batch);
-                self.upload_rate_limiter.pause(now, self.upload_interval);
-                self.send_waiting_batches();
-            }
-            AcknowledgementErrorCode::TokenNotValid | AcknowledgementErrorCode::InternalError => {
-                self.queue.return_to_front(batch);
-                self.upload_rate_limiter
-                    .pause(now, self.timings.retry_delay);
-                self.send_waiting_batches();
-            }
+            Retry::Reannounce => self.announce_again(),
+            Retry::Pause(pause) => self.upload_rate_limiter.pause(Instant::now(), pause),
         }
+
+        self.queue.return_to_front(batch);
+        self.send_waiting_batches();
     }
 
     /// Sends the waiting batches in their order, as the rate permits, and
@@ -1082,13 +1076,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
 
             self.upload_rate_limiter.record(now);
-            let message = UpMessage::new(
-                UpMessageBody::FeedEntries(FeedEntriesContent {
-                    source: batch.source.clone(),
-                    entries: batch.entries.clone(),
-                }),
-                CHANNEL_PROTOCOL_VERSION,
-            );
+            let message = UpMessage::new(UpMessageBody::FeedEntries(FeedEntriesContent {
+                source: batch.source.clone(),
+                entries: batch.entries.clone(),
+            }));
             if let Some(connection) = self.connection.as_ref() {
                 connection.send(&message);
             }
@@ -1163,15 +1154,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
 
         self.key_request_rate_limiter.record(now);
-        let message = UpMessage::new(
-            UpMessageBody::FeedEntryKeysRequest(FeedEntryKeysRequestContent {
+        let message = UpMessage::new(UpMessageBody::FeedEntryKeysRequest(
+            FeedEntryKeysRequestContent {
                 capability_id: CapabilityId::LogEntries,
                 start: request.query.start.clone(),
                 end: request.query.end.clone(),
                 page_cursor: request.next_page_cursor.clone(),
-            }),
-            CHANNEL_PROTOCOL_VERSION,
-        );
+            },
+        ));
         request.pending_message_id = Some(message.id.clone());
         connection.send(&message);
     }
@@ -1205,37 +1195,33 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.send_key_request_page();
     }
 
-    /// Follows the "send again" notes of `AcknowledgementErrorCode`, like the
-    /// batches
     fn handle_refused_key_request(&mut self, error_code: AcknowledgementErrorCode) {
-        let now = Instant::now();
         if let Some(request) = self.key_requests.front_mut() {
             request.pending_message_id = None;
         }
 
-        match error_code {
-            AcknowledgementErrorCode::MessageNotValid
-            | AcknowledgementErrorCode::EntriesNotValid => {
+        let rate_interval = Duration::from_millis(
+            self.definitions
+                .relay_limits()
+                .feed_entry_key_request_interval_milliseconds,
+        );
+        let pause = match self.retry_rule(error_code, rate_interval) {
+            Retry::Drop => {
                 if let Some(request) = self.key_requests.pop_front() {
                     let _ = request
                         .answer
                         .send(Err(FeedEntryKeysError::Refused(error_code)));
                 }
+                None
             }
-            AcknowledgementErrorCode::RateLimitExceeded => {
-                let interval = Duration::from_millis(
-                    self.definitions
-                        .relay_limits()
-                        .feed_entry_key_request_interval_milliseconds,
-                );
-                self.key_request_rate_limiter.pause(now, interval);
-            }
-            AcknowledgementErrorCode::CapabilityNotAnnounced
-            | AcknowledgementErrorCode::TokenNotValid
-            | AcknowledgementErrorCode::InternalError => {
-                self.key_request_rate_limiter
-                    .pause(now, self.timings.retry_delay);
-            }
+            // The exception: a key request does not wait for the `ack` of an
+            // `announce`, thus it does not announce again. It tries again
+            // after the delay of a temporary error.
+            Retry::Reannounce => Some(self.timings.retry_delay),
+            Retry::Pause(pause) => Some(pause),
+        };
+        if let Some(pause) = pause {
+            self.key_request_rate_limiter.pause(Instant::now(), pause);
         }
 
         self.send_key_request_page();

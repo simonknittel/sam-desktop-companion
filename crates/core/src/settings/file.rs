@@ -1,8 +1,7 @@
 //! The settings file of a settings folder
 
 use std::fmt;
-use std::fs::File;
-use std::io::{self, Read};
+use std::io;
 use std::path::PathBuf;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -11,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::folder::SettingsFolder;
 use crate::atomic_file::write_atomically;
 use crate::protocol::RuntimeId;
+use crate::text_file::read_small_file;
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
@@ -96,10 +96,9 @@ impl Settings {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsProblem {
+    /// Also a file above the maximum size
     #[error("the settings file cannot be read")]
     Unreadable(#[source] io::Error),
-    #[error("the settings file is larger than {MAXIMUM_FILE_BYTES} bytes")]
-    TooLarge,
     #[error("the settings file is not valid JSON of the expected structure")]
     InvalidJson(#[source] serde_json::Error),
     #[error("the settings file has a value that is not valid: {0}")]
@@ -109,7 +108,7 @@ pub enum SettingsProblem {
 }
 
 /// The settings, and the problem of the file. With a problem, the settings
-/// are the defaults (except after [`SettingsProblem::NotWritten`]).
+/// are the defaults.
 #[derive(Debug)]
 pub struct LoadedSettings {
     pub settings: Settings,
@@ -189,18 +188,11 @@ impl SettingsFile {
 
     /// `None` when there is no file
     fn read(&self) -> Result<Option<Settings>, SettingsProblem> {
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
+        let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(SettingsProblem::Unreadable(error)),
         };
-        let mut bytes = Vec::new();
-        file.take(MAXIMUM_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(SettingsProblem::Unreadable)?;
-        if bytes.len() as u64 > MAXIMUM_FILE_BYTES {
-            return Err(SettingsProblem::TooLarge);
-        }
 
         let stored: StoredSettings =
             serde_json::from_slice(&bytes).map_err(SettingsProblem::InvalidJson)?;

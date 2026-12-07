@@ -95,7 +95,10 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
     let search = Arc::clone(finder);
     tokio::task::spawn_blocking(move || search.find())
         .await
-        .unwrap_or_else(|_| finder.default_game())
+        .unwrap_or_else(|_| {
+            tracing::error!("the search of the game stopped with a panic");
+            finder.default_game()
+        })
 }
 
 /// One try after the start delay of `GrpcTimings`, then the cycle of the

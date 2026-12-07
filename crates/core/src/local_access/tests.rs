@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -10,27 +9,20 @@ use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::RawMatch;
 use crate::log_file::test_support::rules;
+use crate::test_support::TemporaryFolder;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 
-static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
-
 /// One settings folder and one clock for all runs of the program
 struct Computer {
-    settings_folder: PathBuf,
+    settings_folder: TemporaryFolder,
     now: DateTime<Utc>,
 }
 
 impl Computer {
     fn new() -> Self {
-        let settings_folder = std::env::temp_dir().join(format!(
-            "companion-core-local-access-{}-{}",
-            std::process::id(),
-            FOLDER_NUMBER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&settings_folder).unwrap();
         Self {
-            settings_folder,
+            settings_folder: TemporaryFolder::new("local-access"),
             now: DateTime::parse_from_rfc3339("2026-11-23T18:00:00.000Z")
                 .unwrap()
                 .with_timezone(&Utc),
@@ -43,11 +35,11 @@ impl Computer {
 
     fn file_path(&self) -> PathBuf {
         self.settings_folder
-            .join(format!("local_access_layer_{CITIZEN_ID}.json"))
+            .path(&format!("local_access_layer_{CITIZEN_ID}.json"))
     }
 
     fn load(&self) -> (LocalAccessLayer, Option<LoadProblem>) {
-        LocalAccessLayer::load(&self.settings_folder, CITIZEN_ID, &rules()).unwrap()
+        LocalAccessLayer::load(self.settings_folder.root(), CITIZEN_ID, &rules()).unwrap()
     }
 
     /// A run of the program after the `welcome` of the relay
@@ -70,12 +62,6 @@ impl Computer {
             game_environment: None,
             game_build: None,
         }
-    }
-}
-
-impl Drop for Computer {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.settings_folder);
     }
 }
 
@@ -112,7 +98,7 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
 #[test]
 fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     let computer = Computer::new();
-    assert!(LocalAccessLayer::load(&computer.settings_folder, "../other", &rules()).is_err());
+    assert!(LocalAccessLayer::load(computer.settings_folder.root(), "../other", &rules()).is_err());
 
     fs::write(
         computer.file_path(),
@@ -140,12 +126,12 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
 }
 
 #[test]
-fn the_grpc_switch_is_off_after_the_update_and_keeps_its_value_after_a_restart() {
+fn reads_the_file_of_0_2_0_and_the_grpc_switch_keeps_its_value_after_a_restart() {
     let computer = Computer::new();
-    // The file of an older program, with a rule for each state capability
+    // The file of version 0.2.0, which published programs write
     fs::write(
         computer.file_path(),
-        "{\"version\": 1, \"log_entry_types\": [{\"type\": \"ownDeath\", \"turned_on_at\": \"2026-11-23T17:00:00.000Z\"}], \"state_capabilities\": [\"player_vitals\", \"wallet_balance\"]}",
+        r#"{"version":1,"log_entry_types":[{"type":"ownDeath","turned_on_at":"2026-11-23T17:00:00.000Z"}],"grpc_upload_turned_on_at":null}"#,
     )
     .unwrap();
     let mut layer = computer.start_program();
@@ -154,16 +140,14 @@ fn the_grpc_switch_is_off_after_the_update_and_keeps_its_value_after_a_restart()
 
     layer.set_grpc_upload(true, computer.now).unwrap();
     drop(layer);
-    // An older program can still read the file
-    let stored: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(computer.file_path()).unwrap()).unwrap();
-    assert_eq!(stored["version"], 1);
-
     let mut layer = computer.start_program();
     assert!(layer.permits_grpc_upload());
-    assert!(layer.is_log_entry_type_on("ownDeath"));
 
     // The switch of the organization stops the frames
     layer.set_relay_state(RelayUploadState::Stopped, computer.now);
     assert!(!layer.permits_grpc_upload());
+
+    layer.set_grpc_upload(false, computer.now).unwrap();
+    drop(layer);
+    assert!(!computer.start_program().permits_grpc_upload());
 }

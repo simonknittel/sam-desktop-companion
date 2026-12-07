@@ -3,14 +3,15 @@
 //! citizen
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Read};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
+use crate::text_file::read_small_file;
 
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
@@ -38,10 +39,9 @@ pub(crate) type GrpcUploadTurnedOnAt = Option<DateTime<Utc>>;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
+    /// Also a file above the maximum size
     #[error("the file of the local access layer cannot be read")]
     Unreadable(#[source] io::Error),
-    #[error("the file of the local access layer is larger than {MAXIMUM_FILE_BYTES} bytes")]
-    TooLarge,
     #[error("the file of the local access layer is not valid JSON of the expected structure")]
     InvalidJson(#[source] serde_json::Error),
     #[error("the file of the local access layer has a value that is not valid: {0}")]
@@ -58,9 +58,7 @@ pub struct InvalidCitizenIdError;
 struct StoredFile {
     version: u32,
     log_entry_types: Vec<StoredTypeRule>,
-    /// Optional, thus an older program and this program can read the file
-    /// of the other program. Without the field, the switch is off.
-    #[serde(default)]
+    /// Null when the switch is off
     grpc_upload_turned_on_at: Option<String>,
 }
 
@@ -114,18 +112,11 @@ impl LocalAccessFile {
     /// `None` when there is no file. The types are not checked against the
     /// patterns yet.
     pub fn load(&self) -> Result<Option<(TurnedOnAtByType, GrpcUploadTurnedOnAt)>, LoadProblem> {
-        let file = match File::open(&self.path) {
-            Ok(file) => file,
+        let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
+            Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(LoadProblem::Unreadable(error)),
         };
-        let mut bytes = Vec::new();
-        file.take(MAXIMUM_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(LoadProblem::Unreadable)?;
-        if bytes.len() as u64 > MAXIMUM_FILE_BYTES {
-            return Err(LoadProblem::TooLarge);
-        }
 
         let stored: StoredFile =
             serde_json::from_slice(&bytes).map_err(LoadProblem::InvalidJson)?;

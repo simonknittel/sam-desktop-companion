@@ -12,7 +12,7 @@ pub const DEFAULT_BASE_URL: Option<&str> = option_env!("SAM_DEFAULT_BASE_URL");
 
 /// The environment variable that changes the SAM address at run time, for
 /// example to the local stack
-pub const BASE_URL_VARIABLE: &str = "SAM_BASE_URL";
+const BASE_URL_VARIABLE: &str = "SAM_BASE_URL";
 
 /// Far above the length of an origin
 const MAXIMUM_BASE_URL_LENGTH: usize = 2_048;
