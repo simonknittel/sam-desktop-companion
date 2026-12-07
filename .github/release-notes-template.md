@@ -36,4 +36,4 @@ The Linux version (`sam-desktop-companion-x86_64.AppImage`) is experimental. We 
 | - | - |
 __CHECKSUMS__
 
-To check a file or to build the program yourself, see [Reproducible builds](https://github.com/simonknittel/sam-desktop-companion/blob/main/docs/reproducible-builds.md).
+To check a file, see [Check the download](https://github.com/simonknittel/sam-desktop-companion/blob/main/README.md#check-the-download). To build the program yourself, see [Reproducible builds](https://github.com/simonknittel/sam-desktop-companion/blob/main/docs/reproducible-builds.md).

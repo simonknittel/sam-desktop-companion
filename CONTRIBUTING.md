@@ -52,7 +52,9 @@ The file contains only the dependencies of the program, not the build and test d
 
 ## Continuous integration
 
-- The Linux job runs on each pull request: the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests, the notices of the third-party licenses and the age of the new dependency versions.
-- The Windows job runs on each pull request, on `main` and on a manual start. It builds the Windows program with `scripts/build-release.ps1` and keeps the program and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256. The build uses the secret `SAM_DEFAULT_BASE_URL`. A pull request from a fork gets no secrets: then the build uses `https://sam.example.com`, and the job keeps no artifact.
+- The workflow `Continuous integration` has a Linux job and a Windows job. Both run on each pull request, on `main` and on a manual start.
+  - The Linux job checks the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests and the notices of the third-party licenses. On a pull request, it also checks the age of the new dependency versions.
+  - The Windows job runs the tests and builds the Windows program with `scripts/build-release.ps1`. It keeps the program and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256. The build uses the secret `SAM_DEFAULT_BASE_URL`. A pull request from a fork gets no secrets: then the build uses `https://sam.example.com`, and the job keeps no artifact.
+- The workflow `Sync the shared definitions` runs every day and on a manual start. When the latest release of SAM has different shared definitions or shared test data, it pushes them to the branch `sync-shared-definitions`, opens or updates a pull request, and starts the workflow `Continuous integration` on the branch.
 - The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and the AppImage twice, and stops when the two program files or the two AppImages are different. The workflow `Release` uses the same builds: both call `build-twice.yml`.
 - The workflow `Release` runs only on a manual start on `main`. It builds, compares and signs a release, and makes a draft release. See [Releasing](./docs/releasing.md).
