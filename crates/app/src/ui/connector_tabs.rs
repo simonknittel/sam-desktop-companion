@@ -238,7 +238,7 @@ impl MainWindow {
                 NoteTone::Warning,
                 text.text("Der Star-Citizen-Ordner kann nicht gelesen werden. Prüfe, ob es ihn noch gibt, oder wähle in den ")
                     .link("Einstellungen")
-                    .text(" einen anderen Ordner."),
+                    .text(" einen anderen Ordner aus."),
             ),
             InstallationFolderState::Readable {
                 environment_folders,
@@ -247,7 +247,7 @@ impl MainWindow {
                 NoteTone::Warning,
                 text.text("Im Star-Citizen-Ordner gibt es kein Environment mehr, zum Beispiel LIVE. Wähle den Ordner in den ")
                     .link("Einstellungen")
-                    .text(" neu."),
+                    .text(" neu aus."),
             ),
             InstallationFolderState::Readable {
                 log_file_count: 0, ..

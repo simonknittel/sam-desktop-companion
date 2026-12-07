@@ -119,7 +119,7 @@ pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
 pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
     match error {
         OlderEntriesError::NoInstallationFolder => {
-            "Wähle zuerst in den Einstellungen den Star-Citizen-Ordner."
+            "Wähle zuerst in den Einstellungen den Star-Citizen-Ordner aus."
         }
         OlderEntriesError::RelayNotAvailable => RELAY_NOT_AVAILABLE_TEXT,
         OlderEntriesError::ReadFailed => "Die Log-Dateien konnten nicht gelesen werden.",
