@@ -1349,25 +1349,31 @@ async fn a_frame_above_the_limit_does_not_go_up() {
     runtime.handle.quit().await;
 }
 
-/// The game stops, its port stays closed, and the game starts again on the
-/// same port. The end of the connection starts the cycle of the attempts
-/// again, also when a later attempt made the connection: the connector finds
-/// the game again after the first delay of the cycle, not after the later
-/// delay. Then the connector uploads the new frames.
+/// The game stops and starts again on the same port. The end of the
+/// connection starts the cycle of the tries again, also when a later try
+/// made the connection: the connector finds the game again after a delay of
+/// the cycle, not after the later delay. Then the connector uploads the new
+/// frames.
 #[tokio::test]
 async fn the_connector_connects_again_after_a_restart_of_the_game() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game_address = address_without_game();
     let cycle_delay = Duration::from_millis(200);
+    let cycle_attempt_count = 3;
     let later_attempt_delay = Duration::from_secs(3);
     let grpc_timings = GrpcTimings {
         idle_timeout: Duration::from_millis(300),
         start_delay: cycle_delay,
-        attempt_delays: vec![cycle_delay, cycle_delay],
+        attempt_delays: vec![cycle_delay; cycle_attempt_count],
         later_attempt_delay,
         ..GrpcTimings::new()
     };
+    // Before the game starts, the port closes each connection. Thus the test
+    // knows when the tries of the cycle ended.
+    let closed_port = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("a free port");
+    let game_address = closed_port.local_addr().expect("a local address");
     let mut runtime = computer.spawn_runtime_with_grpc_timings(
         &relay,
         game_address,
@@ -1375,13 +1381,20 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         grpc_timings,
     );
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
-    // After the start attempt and the attempts of the cycle
-    tokio::time::sleep(cycle_delay * 5).await;
-    assert_eq!(
-        runtime.snapshot.borrow().grpc.connection,
-        GrpcConnection::GameNotFound
-    );
+    // The try after the start delay and the tries of the cycle
+    for _ in 0..=cycle_attempt_count {
+        let (connection, _) = timeout(WAIT_TIMEOUT, closed_port.accept())
+            .await
+            .expect("a try in time")
+            .expect("a connection");
+        drop(connection);
+    }
+    drop(closed_port);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
 
+    // A later try makes the first connection
     let game = FakeGame::start_on(
         game_address,
         vec![recorded_frame(
@@ -1398,8 +1411,6 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
-    relay.wait_for(|record| !record.is_grpc_announced()).await;
-
     let restart = tokio::time::Instant::now();
     let on_foot = recorded_frame("On foot in the hangar, without a vehicle");
     let game = FakeGame::start_on(game_address, vec![on_foot.clone()], AfterFrames::Repeat).await;
@@ -1407,11 +1418,22 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
     assert!(restart.elapsed() < later_attempt_delay / 2);
-    relay.wait_for(RelayRecord::is_grpc_announced).await;
     relay
         .wait_for(|record| record.uploaded_frames().last() == Some(&on_foot))
         .await;
     assert_eq!(game.stream_count(), 1);
+
+    // Without the connector before the first connection and after the end of
+    // the stream
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+    let mut is_grpc_announced: Vec<bool> = relay
+        .record()
+        .announcements
+        .iter()
+        .map(announces_grpc)
+        .collect();
+    is_grpc_announced.dedup();
+    assert_eq!(is_grpc_announced, [false, true, false, true]);
     runtime.handle.quit().await;
 }
 
