@@ -108,7 +108,7 @@ pub enum SettingsProblem {
 }
 
 /// The settings, and the problem of the file. With a problem, the settings
-/// are the defaults (except after [`SettingsProblem::NotWritten`]).
+/// are the defaults.
 #[derive(Debug)]
 pub struct LoadedSettings {
     pub settings: Settings,
