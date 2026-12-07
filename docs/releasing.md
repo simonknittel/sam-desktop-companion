@@ -14,7 +14,7 @@ The workflow [Release](../.github/workflows/release.yml) builds, compares and si
 | `SHA256SUMS` | The SHA-256 of the programs, in the format of `sha256sum` |
 | `THIRD-PARTY-LICENSES.html` | The notices of the third-party licenses |
 
-The names do not change from release to release. Thus `https://github.com/simonknittel/sam-desktop-companion/releases/latest/download/<file name>` always gives the file of the newest release.
+The names do not change from release to release, because the programs get the files of the newest release by their names (see [Release files](./updates.md#release-files)).
 
 ## Settings of the repository
 
@@ -29,8 +29,8 @@ Do these steps one time, before the first release:
 
 1. Change `version` in `[workspace.package]` of `Cargo.toml`, and run `cargo update --workspace` to change the versions of the crates of the workspace in `Cargo.lock`. Merge this change into `main` with a pull request. Each version must be higher than the version of the newest release.
 2. Start the workflow Release on `main`: in the tab "Actions" of GitHub, or with `gh workflow run release.yml --ref main`.
-3. The job "Check the version" stops when the tag of the version exists, or when the version is not higher than the newest release. A draft of the version has no tag: the job "Make the draft release" stops at the end when such a draft exists.
-4. The workflow builds the Windows program and the AppImage twice, with the Cargo profile `dist`, and compares the files. It stops when the two files are different (see [Reproducible builds](./reproducible-builds.md)).
+3. The job "Check the version" stops when the tag, a release or a draft of the version exists, or when the version is not higher than the newest release.
+4. The workflow builds the Windows program and the AppImage twice, and compares the files. It stops when the two files are different (see [Reproducible builds](./reproducible-builds.md)).
 5. GitHub asks the owner to approve the job "Sign". Approve it only for a run that you started. The job writes the release manifest, signs it with the key of the environment, and verifies the signature with the keys of `release-keys/`.
 6. The job "Make the draft release" makes the draft `v<version>` with all files of the release. The summary of the run has the link.
 7. Write the notes of the draft in English. The template is [`.github/release-notes-template.md`](../.github/release-notes-template.md):
@@ -39,14 +39,15 @@ Do these steps one time, before the first release:
 8. Check the files of the draft before you publish it. Each token with write access to the repository can change the files of a draft, and the published files cannot change. In the root of the repository, on the commit of the build:
 
    ```bash
-   gh release download v<version> --repo simonknittel/sam-desktop-companion --dir release
-   cd release
-   minisign -V -p ../release-keys/<key id>.pub -m release-manifest.json
+   repository="$PWD"
+   cd "$(mktemp -d)"
+   gh release download v<version> --repo simonknittel/sam-desktop-companion
+   minisign -V -p "$repository/release-keys/<key id>.pub" -m release-manifest.json
    sha256sum --check SHA256SUMS
    python3 -I -c 'import json; print(json.load(open("release-manifest.json"))["commit"])'
    ```
 
-   The last command must give the commit of the build (`git rev-parse HEAD`).
+   The last command must give the commit of the build (`git -C "$repository" rev-parse HEAD`). The files are in a temporary folder, because the build scripts stop when the repository has files that are not in Git.
 9. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files.
 
 ## A failed or a wrong release

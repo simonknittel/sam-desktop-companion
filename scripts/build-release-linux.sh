@@ -2,9 +2,8 @@
 # Builds the Linux program and its AppImage reproducibly. See
 # docs/reproducible-builds.md.
 #
-# Usage: scripts/build-release-linux.sh [--profile <name>] [--jobs <number>]
+# Usage: scripts/build-release-linux.sh [--jobs <number>]
 #
-# - --profile: the Cargo profile. The default is release.
 # - --jobs: the number of parallel jobs of Cargo. It does not change the
 #   results. The default is the number of processors.
 #
@@ -35,18 +34,12 @@ fail() {
 }
 
 usage() {
-    echo "Usage: scripts/build-release-linux.sh [--profile <name>] [--jobs <number>]"
+    echo "Usage: scripts/build-release-linux.sh [--jobs <number>]"
 }
 
-profile=release
 jobs=""
 while (($# > 0)); do
     case "$1" in
-        --profile)
-            (($# >= 2)) || fail "--profile needs a name."
-            profile="$2"
-            shift 2
-            ;;
         --jobs)
             (($# >= 2)) || fail "--jobs needs a number."
             jobs="$2"
@@ -62,7 +55,6 @@ while (($# > 0)); do
             ;;
     esac
 done
-[[ $profile =~ ^[a-z][a-z0-9_-]*$ ]] || fail "'$profile' is not the name of a Cargo profile."
 [[ -z $jobs || $jobs =~ ^[1-9][0-9]*$ ]] || fail "--jobs needs a number."
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -153,16 +145,18 @@ run_in_container "$image_tag" bash /work/source/scripts/linux-release/build-in-c
 run_in_container --network none \
     --env SAM_DEFAULT_BASE_URL \
     --env "SOURCE_DATE_EPOCH=$source_date_epoch" \
-    --env "BUILD_COMMIT=$commit" \
-    --env "BUILD_PROFILE=$profile" \
     --env "BUILD_JOBS=$jobs" \
-    --env "PIN_IMAGE=$image" \
-    --env "PIN_DEBIAN_SNAPSHOT=${pin_values[1]}" \
-    --env "PIN_APPIMAGETOOL_VERSION=${pin_values[2]}" \
     --env "PIN_APPIMAGETOOL_SHA256=${pin_values[3]}" \
-    --env "PIN_APPIMAGE_RUNTIME_VERSION=${pin_values[4]}" \
     --env "PIN_APPIMAGE_RUNTIME_SHA256=${pin_values[5]}" \
     "$image_tag" bash /work/source/scripts/linux-release/build-in-container.sh build
+
+# The build manifest: the values of the build in the container, the commit
+# and the pins. The files of the commit, because the working tree can change
+# during the build.
+python3 -I "$work_folder/source/scripts/linux-release/write-build-manifest.py" \
+    "$output_folder/build-values.txt" "$work_folder/source/linux-toolchain.json" "$commit" \
+    "$output_folder/sam-desktop-companion-linux-build.json"
+rm -- "$output_folder/build-values.txt"
 
 echo "AppImage: $output_folder/sam-desktop-companion-x86_64.AppImage"
 echo "Manifest: $output_folder/sam-desktop-companion-linux-build.json"

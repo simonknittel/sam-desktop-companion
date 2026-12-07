@@ -1,7 +1,7 @@
 # Builds the Windows program twice with scripts/build-release.ps1, and the
-# Linux program and its AppImage twice with scripts/build-release-linux.sh,
-# with the Cargo profile dist of the published programs. Stops when the two
-# builds of a file are different. See docs/reproducible-builds.md.
+# Linux program and its AppImage twice with scripts/build-release-linux.sh.
+# Stops when the two builds of a file are different. See
+# docs/reproducible-builds.md.
 #
 # The two Windows builds use different folders (one with spaces), different
 # Cargo and rustup folders, a different core.autocrlf of Git and a different
@@ -76,14 +76,14 @@ jobs:
         working-directory: ${{ matrix.folder }}
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
-        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1 -CargoProfile dist
+        run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-prefix }}-windows-${{ matrix.variant }}
           path: |
-            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion.exe
-            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/dist/sam-desktop-companion-windows-build.json
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe
+            ${{ matrix.folder }}/target/x86_64-pc-windows-msvc/release/sam-desktop-companion-windows-build.json
           if-no-files-found: error
           retention-days: 7
 
@@ -126,7 +126,7 @@ jobs:
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
           JOBS: ${{ matrix.jobs }}
-        run: scripts/build-release-linux.sh --profile dist ${JOBS:+--jobs "$JOBS"}
+        run: scripts/build-release-linux.sh ${JOBS:+--jobs "$JOBS"}
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -4,7 +4,7 @@ The Windows program `sam-desktop-companion.exe` and the Linux program `sam-deskt
 
 The workflow [Reproducibility](../.github/workflows/reproducibility.yml) builds each program twice in different environments and stops when the two files are different.
 
-The published programs use the Cargo profile `dist` of `Cargo.toml`: the profile `release` without the symbols in the program file. The continuous integration uses `release`. To compare your build with a published program, build with the profile of its build manifest (`profile`).
+The build scripts use the Cargo profile `release` of `Cargo.toml`, like the continuous integration and the releases. A build uses the scripts and the steps of the commit that you build. Thus a check of `0.2.0` uses the steps of the tag [`v0.2.0`](https://github.com/simonknittel/sam-desktop-companion/blob/v0.2.0/docs/reproducible-builds.md), with the Cargo profile `dist`.
 
 ## Windows
 
@@ -16,7 +16,6 @@ The continuous integration builds the Windows program with `scripts/build-releas
 | - | - |
 | The code | The commit |
 | The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
-| The Cargo profile | The parameter `-CargoProfile`: `release` (the default) or `dist` |
 | Rust | `rust-toolchain.toml` |
 | The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
@@ -51,7 +50,7 @@ git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
 $env:SAM_DEFAULT_BASE_URL = "https://sam.example.com"
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1 -CargoProfile dist
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 ```
 
 The script stops with a message when a condition is not correct:
@@ -63,15 +62,14 @@ The script stops with a message when a condition is not correct:
 
 The script ignores the environment variables that change the build, for example `RUSTFLAGS` and `CARGO_PROFILE_*`.
 
-The script writes these files into `target\x86_64-pc-windows-msvc\<profile>`, for example `target\x86_64-pc-windows-msvc\dist`:
+The script writes these files into `target\x86_64-pc-windows-msvc\release`:
 
 | File | Content |
 | - | - |
 | `sam-desktop-companion.exe` | The program |
-| `sam-desktop-companion.exe.sha256` | The SHA-256 of the program, in the format of `sha256sum` |
 | `sam-desktop-companion-windows-build.json` | The build manifest: the SHA-256, the commit, the profile, the versions of the tools, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
 
-Only the program is reproducible. The other files in `target` (for example the PDB file of the profile `release`) contain the paths of your computer.
+Only the program is reproducible. The other files in `target` can contain the paths of your computer.
 
 ### Compare your build with a published program
 
@@ -111,7 +109,6 @@ The AppImage contains only the program, the desktop file and the icon. The progr
 | - | - |
 | The code | The commit. The script copies only the files of the commit into the container (`git archive`). |
 | The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
-| The Cargo profile | The argument `--profile` (the default is `release`) |
 | Rust | `rust-toolchain.toml`. The image of Rust must contain this version. |
 | Debian 12 "bookworm" with gcc and binutils | `image` in `linux-toolchain.json`: the image of Rust with its digest |
 | The system packages of GPUI | `debian_snapshot` in `linux-toolchain.json`: the date of [snapshot.debian.org](https://snapshot.debian.org) |
@@ -132,10 +129,10 @@ The first build downloads the image of Rust, the Debian packages, appimagetool, 
 git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
-SAM_DEFAULT_BASE_URL=https://sam.example.com scripts/build-release-linux.sh --profile dist
+SAM_DEFAULT_BASE_URL=https://sam.example.com scripts/build-release-linux.sh
 ```
 
-For a comparison with a published AppImage, use the profile of its build manifest (`profile`) with `--profile <name>`. The published AppImages use `dist`. `--jobs <number>` sets the number of parallel jobs of Cargo. It does not change the files.
+`--jobs <number>` sets the number of parallel jobs of Cargo. It does not change the files.
 
 The script stops with a message when a condition is not correct:
 
@@ -173,7 +170,7 @@ printf '%s' "https://sam.example.com" | sha256sum
 ### Limits
 
 - Only the AppImage for x64 processors is reproducible.
-- The program needs glibc 2.35 or newer (`minimum_glibc` in the build manifest) and the system packages of the [README](../README.md#linux).
+- The program needs the glibc version of `minimum_glibc` in the build manifest or newer, and the system packages of the [README](../README.md#linux).
 - The build needs the image of Docker Hub with the digest of `linux-toolchain.json`, the date of snapshot.debian.org and the releases of appimagetool and of the AppImage runtime on GitHub. When one of them is not available, the build stops.
 - The container image itself is not reproducible: its files have the time of its build. Only the versions of its tools are fixed.
 - A dependency that makes random values at compile time changes the program file at each build. `.cargo/config.toml` gives const-random a fixed seed (`CONST_RANDOM_SEED`). When two builds are different, compare the two program files, for example with `diffoscope`.

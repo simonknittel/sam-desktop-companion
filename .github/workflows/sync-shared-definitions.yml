@@ -1,15 +1,12 @@
 # Copies the shared definitions and the shared test data from the latest
 # release tag of SAM (decision 32 of the Remote Control Program). When they
-# changed, the workflow runs the checks and opens or updates one pull request.
+# are different from main and from the branch sync-shared-definitions, the
+# workflow pushes them to that branch, opens or updates one pull request, and
+# starts the workflow Continuous integration on the branch.
 #
-# A pull request that GITHUB_TOKEN makes starts no other workflow, thus this
-# workflow runs the checks itself and writes their result into the
-# description.
-#
-# The checks run the code of the build scripts and of the dependencies, thus
-# the job "sync" has only read access. Only the job "publish" can write: it
-# copies the same definitions again, makes sure that they are the files that
-# the checks used, and pushes them. It runs no Cargo.
+# A push with GITHUB_TOKEN starts no workflow, but a workflow_dispatch does.
+# The job runs only the copy script of main and no Cargo, thus it can have
+# the write permissions.
 
 name: Sync the shared definitions
 
@@ -27,23 +24,19 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CARGO_TERM_COLOR: always
   BRANCH: sync-shared-definitions
 
 jobs:
   sync:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    outputs:
-      changed: ${{ steps.changes.outputs.changed }}
-      tag: ${{ steps.release.outputs.tag }}
-      tree: ${{ steps.changes.outputs.tree }}
-      result: ${{ steps.checks.outputs.result }}
+    timeout-minutes: 10
+    permissions:
+      actions: write # Required to start the workflow Continuous integration
+      contents: write # Required to push the branch
+      pull-requests: write # Required to open or update the pull request
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
 
       - name: Find the latest release of SAM
         id: release
@@ -56,79 +49,55 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
         run: scripts/sync-shared-definitions.sh "$TAG"
 
-      - name: Check for changes
+      # Only the definitions and the test data count: the copy script writes
+      # the ref of each new release of SAM into shared/source.json.
+      - name: Compare the copy with main and with the branch
         id: changes
-        run: |
-          if [[ -n "$(git status --porcelain -- shared)" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            # The job "publish" pushes only this tree
-            git add --all shared
-            echo "tree=$(git write-tree)" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install the system packages of GPUI
-        if: steps.changes.outputs.changed == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends \
-            libdbus-1-dev libfontconfig-dev libfreetype-dev libvulkan-dev \
-            libwayland-dev libx11-xcb-dev libxcb1-dev libxkbcommon-dev \
-            libxkbcommon-x11-dev pkg-config
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.changes.outputs.changed == 'true'
-
-      - name: Run the checks
-        id: checks
-        if: steps.changes.outputs.changed == 'true'
-        run: |
-          result="passed"
-          cargo fmt --check || result="failed"
-          cargo clippy --all-targets --locked -- -D warnings || result="failed"
-          cargo test --locked || result="failed"
-          echo "result=$result" >> "$GITHUB_OUTPUT"
-
-  publish:
-    needs: sync
-    if: needs.sync.outputs.changed == 'true'
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    permissions:
-      contents: write # Required to push the branch
-      pull-requests: write # Required to open or update the pull request
-
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Copy the shared definitions again
         env:
-          TAG: ${{ needs.sync.outputs.tag }}
-          TREE: ${{ needs.sync.outputs.tree }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
-          scripts/sync-shared-definitions.sh "$TAG"
-          git add --all shared
-          if [[ "$(git write-tree)" != "$TREE" ]]; then
-            echo "::error::The copy is different from the files that the job sync checked."
-            exit 1
+          set -euo pipefail
+          folders=(shared/definitions shared/fixtures)
+          if [[ -z "$(git status --porcelain -- "${folders[@]}")" ]]; then
+            echo "main has the shared definitions of SAM $TAG." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
-      - name: Open or update the pull request
+          git add --all shared
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null; then
+            git fetch --quiet --depth 1 origin "$BRANCH"
+            if git diff --cached --quiet FETCH_HEAD -- "${folders[@]}"; then
+              echo "The branch $BRANCH has the shared definitions of SAM $TAG." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "push=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push the branch, and open or update the pull request
+        if: steps.changes.outputs.push == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.sync.outputs.tag }}
-          RESULT: ${{ needs.sync.outputs.result }}
+          TAG: ${{ steps.release.outputs.tag }}
         run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
           git switch --create "$BRANCH"
           git commit --message "chore(shared): copy the shared definitions of SAM $TAG"
           git push --force origin "$BRANCH"
 
-          body="$(printf 'Copies the shared definitions and the shared test data of SAM %s.\n\nThe checks of this workflow (format, Clippy, tests): **%s**. See the run %s.' \
-            "$TAG" "$RESULT" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID")"
-
-          if gh pr view "$BRANCH" --json state --jq .state 2>/dev/null | grep -q OPEN; then
-            gh pr edit "$BRANCH" --title "chore(shared): copy the shared definitions of SAM $TAG" --body "$body"
+          title="chore(shared): copy the shared definitions of SAM $TAG"
+          body="Copies the shared definitions and the shared test data of SAM $TAG. The workflow Continuous integration runs on the branch."
+          state="$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null || true)"
+          if [[ "$state" == "OPEN" ]]; then
+            gh pr edit "$BRANCH" --title "$title" --body "$body"
           else
-            gh pr create --head "$BRANCH" --title "chore(shared): copy the shared definitions of SAM $TAG" --body "$body"
+            gh pr create --head "$BRANCH" --title "$title" --body "$body"
           fi
+          echo "Pushed the shared definitions of SAM $TAG to $BRANCH." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the workflow Continuous integration on the branch
+        if: steps.changes.outputs.push == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run continuous-integration.yml --ref "$BRANCH"

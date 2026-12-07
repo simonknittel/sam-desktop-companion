@@ -10,10 +10,9 @@
 # --check: does not change the file. Stops with an error when the file is not
 # current (the continuous integration).
 #
-# The script needs cargo-about with the version of CARGO_ABOUT_VERSION.
-# Install it with:
-#   cargo install cargo-about --locked --features cli --version <version>
-# The continuous integration installs the same version.
+# The script needs cargo-about with the version of CARGO_ABOUT_VERSION. It
+# prints the install command. The continuous integration reads the version
+# from this script.
 
 set -euo pipefail
 

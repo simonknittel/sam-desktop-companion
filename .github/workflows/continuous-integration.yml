@@ -1,8 +1,8 @@
 # The checks of the desktop companion.
 #
 # Both jobs run on each pull request, on main and on a manual start. The
-# Windows job builds the Windows program with scripts/build-release.ps1 and
-# keeps it with its SHA-256 and its build manifest as an artifact for the
+# Windows job builds the Windows program with scripts/build-release.ps1, like
+# a release, and keeps it with its build manifest as an artifact for the
 # manual tests.
 
 name: Continuous integration
@@ -77,7 +77,9 @@ jobs:
       # scripts/update-third-party-licenses.sh. rust-cache keeps the program
       # in ~/.cargo/bin, thus only a run without the cache compiles it.
       - name: Install cargo-about
-        run: cargo install cargo-about --locked --features cli --version 0.9.3
+        run: |
+          version="$(sed -n 's/^CARGO_ABOUT_VERSION="\([0-9.]*\)"$/\1/p' scripts/update-third-party-licenses.sh)"
+          cargo install cargo-about --locked --features cli --version "${version:?scripts/update-third-party-licenses.sh has no CARGO_ABOUT_VERSION}"
 
       - name: Check the notices of the third-party licenses
         run: scripts/update-third-party-licenses.sh --check
@@ -123,10 +125,9 @@ jobs:
       - name: Write the SHA-256 to the summary
         working-directory: target/x86_64-pc-windows-msvc/release
         run: |
-          $hash = (Get-Content -Raw sam-desktop-companion.exe.sha256).Split(' ')[0]
-          Add-Content $env:GITHUB_STEP_SUMMARY "SHA-256 of sam-desktop-companion.exe: $hash", '', '```json'
-          Get-Content sam-desktop-companion-windows-build.json | Add-Content $env:GITHUB_STEP_SUMMARY
-          Add-Content $env:GITHUB_STEP_SUMMARY '```'
+          $manifest = Get-Content -Raw sam-desktop-companion-windows-build.json
+          $hash = ($manifest | ConvertFrom-Json).sha256
+          Add-Content $env:GITHUB_STEP_SUMMARY "SHA-256 of sam-desktop-companion.exe: $hash", '', '```json', $manifest.TrimEnd(), '```'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: env.SAM_DEFAULT_BASE_URL_IS_SET == 'true'
@@ -134,7 +135,6 @@ jobs:
           name: sam-desktop-companion-windows
           path: |
             target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe
-            target/x86_64-pc-windows-msvc/release/sam-desktop-companion.exe.sha256
             target/x86_64-pc-windows-msvc/release/sam-desktop-companion-windows-build.json
           if-no-files-found: error
           retention-days: 7
