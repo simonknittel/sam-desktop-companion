@@ -5,8 +5,8 @@ use companion_core::login::LoginStatus;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, SharedString, Styled as _,
-    div, prelude::FluentBuilder as _,
+    AnyElement, App, ClipboardItem, IntoElement, ParentElement as _, Styled as _, div,
+    prelude::FluentBuilder as _,
 };
 
 use super::MainWindow;
@@ -48,13 +48,6 @@ fn credential_store_notes(companion: &Companion, cx: &App) -> Option<AnyElement>
 impl MainWindow {
     pub(super) fn render_account_section(&self, cx: &App) -> AnyElement {
         let companion = self.companion.read(cx);
-        let handle: SharedString = companion
-            .identity()
-            .map_or_else(
-                || "Wird geladen …".to_owned(),
-                |identity| identity.handle.clone(),
-            )
-            .into();
         let entity = self.companion.clone();
         let log_out = button("log-out", None, "Abmelden", ButtonKind::Muted, cx)
             .disabled(companion.is_logging_out())
@@ -71,20 +64,11 @@ impl MainWindow {
             .into_any_element();
 
         section("Konto", Some(actions), false, cx)
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(definition_row(
-                        "Handle",
-                        truncated_text("handle", handle),
-                        cx,
-                    ))
-                    .child(definition_row(
-                        "SAM",
-                        truncated_text("sam-address", companion.address().to_string().into()),
-                        cx,
-                    )),
-            )
+            .child(definition_row(
+                "SAM",
+                truncated_text("sam-address", companion.address().to_string().into()),
+                cx,
+            ))
             .children(credential_store_notes(companion, cx))
             .into_any_element()
     }

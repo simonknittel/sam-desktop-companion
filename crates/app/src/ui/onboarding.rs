@@ -11,7 +11,6 @@ use gpui_kit::{
 
 use super::MainWindow;
 use super::components::{ButtonKind, button, heading, secondary_text, truncated_text};
-use crate::companion::Companion;
 use crate::texts::INSTALLATION_FOLDER_HINT_TEXT;
 use crate::theme::SamColors;
 
@@ -31,7 +30,7 @@ impl MainWindow {
         let companion = self.companion.read(cx);
         let login = if companion.is_signed_in() {
             StepState::Done {
-                result: signed_in_text(companion).into(),
+                result: "Angemeldet".into(),
                 action: None,
                 note: None,
             }
@@ -77,13 +76,6 @@ impl MainWindow {
                 ),
             )
             .children(self.render_folder_selection_note(cx))
-    }
-}
-
-fn signed_in_text(companion: &Companion) -> String {
-    match companion.identity() {
-        Some(identity) => format!("Angemeldet als {}", identity.handle),
-        None => "Angemeldet".to_owned(),
     }
 }
 
