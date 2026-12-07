@@ -215,15 +215,16 @@ pub fn truncated_text(id: impl Into<ElementId>, text: SharedString) -> impl Into
         .child(text)
 }
 
-/// Like `Note` of SAM: a colored top border and a light background
-pub fn note(tone: NoteTone, text: impl Into<SharedString>, cx: &App) -> Div {
+/// Like `Note` of SAM: a colored top border and a light background. `text`
+/// is a text or a [`LinkedText`].
+pub fn note(tone: NoteTone, text: impl IntoElement, cx: &App) -> Div {
     note_with_actions(tone, text, Vec::new(), cx)
 }
 
 /// A [`note`] with a row of buttons below the text
 pub fn note_with_actions(
     tone: NoteTone,
-    text: impl Into<SharedString>,
+    text: impl IntoElement,
     actions: Vec<AnyElement>,
     cx: &App,
 ) -> Div {
@@ -255,7 +256,7 @@ pub fn note_with_actions(
                 .flex_1()
                 .min_w_0()
                 .gap_3()
-                .child(div().child(text.into()))
+                .child(div().child(text))
                 .when(!actions.is_empty(), |content| {
                     content.child(h_flex().flex_wrap().gap_2().children(actions))
                 }),

@@ -408,14 +408,18 @@ impl Companion {
                     tracing::error!(%error, "the runtime did not start");
                     Err(PreparationError::NotStarted)
                 }
-                Err(_) => Err(PreparationError::NotStarted),
+                Err(_) => {
+                    tracing::error!("the start of the runtime stopped with a panic");
+                    Err(PreparationError::NotStarted)
+                }
             }
         });
         let task = cx.spawn(async move |this, cx| {
             // A panic of the preparation is a defect like a failed start
-            let result = preparation
-                .await
-                .unwrap_or(Err(PreparationError::NotStarted));
+            let result = preparation.await.unwrap_or_else(|_| {
+                tracing::error!("the preparation of the runtime stopped with a panic");
+                Err(PreparationError::NotStarted)
+            });
             let _ = this.update(cx, |companion, cx| {
                 companion.finish_runtime_preparation(result, cx);
             });
@@ -910,7 +914,10 @@ impl Companion {
                 companion.log_out_error = match result {
                     Ok(Ok(())) => None,
                     Ok(Err(error)) => Some(error),
-                    Err(_) => Some(LogOutError::NotRevoked),
+                    Err(_) => {
+                        tracing::error!("the sign-out stopped with a panic");
+                        Some(LogOutError::NotRevoked)
+                    }
                 };
                 cx.notify();
             });

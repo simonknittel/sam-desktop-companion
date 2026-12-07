@@ -1,5 +1,5 @@
-//! The change of the Star Citizen folder, in the tab "Einstellungen", in the
-//! tab "Game Logs" and in the onboarding
+//! The change of the Star Citizen folder, in the tab "Einstellungen" and in
+//! the onboarding
 
 use gpui_kit::base::Button;
 use gpui_kit::component::IconName;

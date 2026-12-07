@@ -2,8 +2,6 @@
 //! sharing popover of SAM. A text that talks about the browser in the popover
 //! has its own text here.
 
-use std::path::Path;
-
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
 use companion_core::grpc::GrpcConnection;
 use companion_core::login::{
@@ -30,9 +28,6 @@ pub enum NoteTone {
 pub const ACCESS_DENIED_TEXT: &str = "Das Relay hat die Verbindung abgelehnt. Entweder fehlt dir die Berechtigung, oder dein Account ist gesperrt.";
 
 pub const SESSION_ENDED_TEXT: &str = "Deine Anmeldung bei SAM ist abgelaufen. Melde dich neu an.";
-
-pub const NOT_RUNNING_TEXT: &str =
-    "Die Runtime liest gerade keine Log-Dateien. Versuche es gleich erneut.";
 
 pub const SETTINGS_NOT_SAVED_TEXT: &str =
     "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.";
@@ -123,7 +118,9 @@ pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
 
 pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
     match error {
-        OlderEntriesError::NoInstallationFolder => NOT_RUNNING_TEXT,
+        OlderEntriesError::NoInstallationFolder => {
+            "Wähle zuerst in den Einstellungen den Star-Citizen-Ordner aus."
+        }
         OlderEntriesError::RelayNotAvailable => RELAY_NOT_AVAILABLE_TEXT,
         OlderEntriesError::ReadFailed => "Die Log-Dateien konnten nicht gelesen werden.",
         OlderEntriesError::TooManyEntries => {
@@ -135,14 +132,6 @@ pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
         OlderEntriesError::Expired => {
             "Die Anzahl hat sich geändert. Zähle die Einträge neu und bestätige noch einmal."
         }
-    }
-}
-
-/// The full path, also for a folder that cannot be read
-pub fn folder_text(path: Option<&Path>) -> String {
-    match path {
-        None => "Nicht ausgewählt".to_owned(),
-        Some(path) => path.display().to_string(),
     }
 }
 

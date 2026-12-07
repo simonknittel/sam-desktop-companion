@@ -6,7 +6,6 @@
 #[cfg(not(any(windows, target_os = "linux")))]
 compile_error!("The SAM Desktop Companion supports only Windows and Linux.");
 
-mod arguments;
 mod autostart;
 mod command_line;
 mod companion;
@@ -26,6 +25,9 @@ mod url_scheme;
 mod window_request;
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
+use std::time::Duration;
 
 use companion_core::login::{Login, LoginDefinitions};
 use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
@@ -39,8 +41,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
-use crate::arguments::{Arguments, UPDATED_ARGUMENT};
-use crate::command_line::ProgramCommand;
+use crate::command_line::{Arguments, ProgramCommand, UPDATED_ARGUMENT};
 use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};
@@ -52,9 +53,13 @@ use crate::window_request::WindowRequest;
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
 /// The application id of the windows on Linux, for the grouping of the
-/// desktop. Also the name of the desktop files, thus the desktop shows the
-/// name of the program for the windows.
+/// desktop. Also the name of the desktop files and of the icon, thus the
+/// desktop shows the name and the icon of the program for the windows.
 pub const APP_ID: &str = "sam-desktop-companion";
+
+/// The image of 256 pixels of `assets/windows/icon.ico`: the icon of the
+/// notifications on Windows, and of the desktop file and the window on Linux
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/windows/notification-icon.png");
 
 /// Why the program cannot start
 enum StartProblem {
@@ -192,7 +197,6 @@ fn prepare(
 struct MainWindowState {
     handle: Option<AnyWindowHandle>,
     view: Option<WeakEntity<MainWindow>>,
-    has_tray: bool,
 }
 
 impl Global for MainWindowState {}
@@ -202,9 +206,7 @@ fn open_main_window(cx: &mut App) {
 }
 
 fn show_main_window(request: WindowRequest, cx: &mut App) {
-    let state = cx.global::<MainWindowState>();
-    let has_tray = state.has_tray;
-    if let Some(handle) = state.handle {
+    if let Some(handle) = cx.global::<MainWindowState>().handle {
         let is_open = handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
@@ -228,12 +230,15 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
         // keeps it from becoming wider. On Linux, GPUI gives the compositor
         // no maximum size, thus there the window can become wider.
         window_min_size: Some(size(px(WINDOW_WIDTH), px(WINDOW_MIN_HEIGHT))),
+        // On Windows, the window has the icon resource of the program file
+        #[cfg(target_os = "linux")]
+        icon: window_icon(),
         ..Default::default()
     };
     let companion = companion::companion(cx);
     let updater = updater::updater(cx);
     match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| MainWindow::new(companion, updater, has_tray, window, cx))
+        cx.new(|cx| MainWindow::new(companion, updater, window, cx))
     }) {
         Ok((handle, view)) => {
             #[cfg(windows)]
@@ -248,19 +253,32 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
     }
 }
 
-fn apply_window_request(request: WindowRequest, cx: &mut App) {
-    match request {
-        WindowRequest::Show => {}
-        WindowRequest::ShowSettings => {
-            let view = cx
-                .global::<MainWindowState>()
-                .view
-                .as_ref()
-                .and_then(WeakEntity::upgrade);
-            if let Some(view) = view {
-                view.update(cx, |view, cx| view.show_settings(cx));
-            }
+/// Only X11 uses it. Wayland shows the icon of the desktop file of `APP_ID`
+/// (see `url_scheme`).
+#[cfg(target_os = "linux")]
+fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    match image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png) {
+        Ok(icon) => Some(Arc::new(icon.into_rgba8())),
+        Err(error) => {
+            tracing::warn!(%error, "the icon of the window is not valid");
+            None
         }
+    }
+}
+
+/// Each time the window opens or shows again. The owner can have changed
+/// `USER.cfg` while the window was not shown.
+fn apply_window_request(request: WindowRequest, cx: &mut App) {
+    let view = cx
+        .global::<MainWindowState>()
+        .view
+        .as_ref()
+        .and_then(WeakEntity::upgrade);
+    if let Some(view) = view {
+        view.update(cx, |view, cx| match request {
+            WindowRequest::Show => view.check_shown_tab(cx),
+            WindowRequest::ShowSettings => view.show_settings(cx),
+        });
     }
 }
 
@@ -274,21 +292,30 @@ fn handle_closed_window(window_id: WindowId, cx: &mut App) {
     }
     state.handle = None;
     state.view = None;
-    let has_tray = state.has_tray;
     updater::updater(cx).update(cx, |updater, cx| updater.hide_updated_note(cx));
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
-    let companion = companion::companion(cx).read(cx);
-    if !has_tray || !companion.keeps_running_in_tray() || !companion.is_set_up() {
+    if can_run_in_tray(cx) {
+        run_in_tray(Duration::ZERO, quit_program, cx);
+    } else {
         quit_program(cx);
-        return;
     }
+}
 
-    let has_tray_host = cx.background_spawn(async { tray::has_tray_host() });
+/// The option is on and the onboarding is done
+fn can_run_in_tray(cx: &App) -> bool {
+    let companion = companion::companion(cx).read(cx);
+    companion.keeps_running_in_tray() && companion.is_set_up()
+}
+
+/// Keeps the program in the tray when the desktop shows the tray icon after
+/// `wait`, else calls `without_tray`
+fn run_in_tray(wait: Duration, without_tray: fn(&mut App), cx: &mut App) {
+    let has_host = tray::check_host(wait, cx);
     cx.spawn(async move |cx| {
-        if has_tray_host.await {
+        if has_host.await {
             cx.update(notify_background_run);
         } else {
-            cx.update(quit_program);
+            cx.update(without_tray);
         }
     })
     .detach();
@@ -333,8 +360,7 @@ fn create_update_client() -> Option<UpdateClient> {
 /// While the program runs only in the tray, a notification tells the new
 /// version
 fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
-    let state = cx.global::<MainWindowState>();
-    if state.handle.is_none() && state.has_tray {
+    if cx.global::<MainWindowState>().handle.is_none() && tray::has_host(cx) {
         companion::companion(cx).update(cx, |companion, cx| {
             companion.notify_update_available(version, cx);
         });
@@ -424,11 +450,10 @@ fn run_program(
     cx.set_global(GlobalCompanion(companion.clone()));
     register_actions(cx);
 
-    let has_tray = tray::create(cx);
+    tray::create(cx);
     cx.set_global(MainWindowState {
         handle: None,
         view: None,
-        has_tray,
     });
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
@@ -463,43 +488,16 @@ fn run_program(
     })
     .detach();
 
-    let keeps_running_in_tray = companion.read(cx).keeps_running_in_tray();
+    // The start with the operating system while the run in the tray is on
+    // opens no window, only after the onboarding. Else the window shows the
+    // missing step.
     match window_request {
         Some(request) => show_main_window(request, cx),
-        None if !has_tray || !keeps_running_in_tray => open_main_window(cx),
-        None => run_in_background(cx),
-    }
-}
-
-/// The start with the operating system while the run in the tray is on
-/// opens no window, only after the onboarding. Else the window shows the
-/// missing step.
-fn run_in_background(cx: &mut App) {
-    if !companion::companion(cx).read(cx).is_set_up() {
-        open_main_window(cx);
-        return;
-    }
-    cx.spawn(async move |cx| {
-        if has_tray_host_after_start(cx).await {
-            cx.update(notify_background_run);
-        } else {
-            cx.update(open_main_window);
+        None if can_run_in_tray(cx) => {
+            run_in_tray(tray::HOST_WAIT_AFTER_START, open_main_window, cx);
         }
-    })
-    .detach();
-}
-
-/// A Linux desktop without a host of the tray shows nothing of the program.
-/// The panel of the desktop can start after the program.
-#[cfg(target_os = "linux")]
-async fn has_tray_host_after_start(cx: &mut gpui_kit::AsyncApp) -> bool {
-    cx.background_executor().timer(tray::TRAY_HOST_WAIT).await;
-    cx.background_spawn(async { tray::has_tray_host() }).await
-}
-
-#[cfg(not(target_os = "linux"))]
-async fn has_tray_host_after_start(_cx: &mut gpui_kit::AsyncApp) -> bool {
-    true
+        None => open_main_window(cx),
+    }
 }
 
 /// Asks the running copy to show its window. False when it did not confirm.

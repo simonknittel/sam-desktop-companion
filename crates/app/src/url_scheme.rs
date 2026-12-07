@@ -134,10 +134,13 @@ fn set_default_application(content: &str, mime_type: &str, desktop_file: &str) -
     result
 }
 
+/// The desktop file has the name of the application id of the window, thus
+/// a desktop on Wayland shows its name and its icon for the window
 #[cfg(any(target_os = "linux", test))]
 fn desktop_entry(scheme: &str, name: &str, command: &ProgramCommand) -> String {
     format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec={} %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/{scheme};\n",
+        "[Desktop Entry]\nType=Application\nName={name}\nIcon={}\nExec={} %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/{scheme};\n",
+        crate::APP_ID,
         command.desktop_entry_exec()
     )
 }
@@ -177,12 +180,30 @@ mod platform {
     use directories::BaseDirs;
 
     use super::{desktop_entry, set_default_application};
-    use crate::APP_ID;
     use crate::command_line::ProgramCommand;
+    use crate::{APP_ID, ICON_PNG};
+
+    /// The icon of the desktop file, in the icon theme `hicolor` of the
+    /// user. The program writes it only when it changed, not at each start.
+    fn write_icon(base_folders: &BaseDirs) -> io::Result<()> {
+        let path = base_folders
+            .data_dir()
+            .join("icons/hicolor/256x256/apps")
+            .join(format!("{APP_ID}.png"));
+        if fs::read(&path).is_ok_and(|content| content == ICON_PNG) {
+            return Ok(());
+        }
+        write_atomically(&path, ICON_PNG)
+    }
 
     pub fn register(scheme: &str, name: &str, command: &ProgramCommand) -> io::Result<()> {
         let base_folders = BaseDirs::new()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no home folder"))?;
+        // The scheme also works without the icon: then the desktop shows a
+        // generic icon
+        if let Err(error) = write_icon(&base_folders) {
+            tracing::warn!(%error, "the icon of the program was not written");
+        }
         let desktop_file_name = format!("{APP_ID}.desktop");
         write_atomically(
             &base_folders
@@ -270,7 +291,7 @@ mod tests {
                 &display_name(&address),
                 &linux_command
             ),
-            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nExec=/opt/sam/sam --sam-base-url http://localhost:3000 %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/sam-desktop-companion;\n"
+            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nIcon=sam-desktop-companion\nExec=/opt/sam/sam --sam-base-url http://localhost:3000 %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/sam-desktop-companion;\n"
         );
     }
 

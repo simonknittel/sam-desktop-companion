@@ -88,14 +88,13 @@ mod platform {
     use windows_registry::CURRENT_USER;
 
     use super::Notification;
+    use crate::ICON_PNG;
     use crate::command_line::{address_name, display_name};
 
     /// A SAM address that is not the address of the build adds its folder
     /// name, like the entry of the autostart
     const APP_USER_MODEL_ID: &str = "SAM.DesktopCompanion";
 
-    /// The 256 pixel image of `assets/windows/icon.ico`
-    const ICON_PNG: &[u8] = include_bytes!("../assets/windows/notification-icon.png");
     const ICON_FILE_NAME: &str = "notification-icon.png";
 
     pub fn show(

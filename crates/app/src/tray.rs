@@ -1,7 +1,9 @@
 //! The tray icon with its menu. A click on the icon opens the main window.
 
+use std::time::Duration;
+
 use companion_core::update::ReleaseVersion;
-use gpui_kit::{App, Global, Image, ImageFormat, MenuItem, actions};
+use gpui_kit::{App, Global, Image, ImageFormat, MenuItem, Task, actions};
 use gpui_tray::{Icon, Tray};
 
 use crate::companion;
@@ -26,9 +28,9 @@ actions!(
 /// The icon of SAM
 const ICON_SVG: &[u8] = include_bytes!("../assets/icon.svg");
 
-/// The panel of a Linux desktop can start after the program
-#[cfg(target_os = "linux")]
-pub const TRAY_HOST_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The wait of [`check_host`] after a start with the operating system: the
+/// panel of a Linux desktop can start after the program
+pub const HOST_WAIT_AFTER_START: Duration = Duration::from_secs(5);
 
 fn current_tooltip(cx: &App) -> String {
     tray_tooltip(companion::companion(cx).read(cx).connection_state())
@@ -51,13 +53,17 @@ struct GlobalTray {
     /// game.
     tooltip: String,
     offered_version: Option<ReleaseVersion>,
+    /// The result of the last [`check_host`]. True until a check finds no
+    /// host.
+    has_host: bool,
 }
 
 impl Global for GlobalTray {}
 
-/// False when the operating system has no tray, for example a Linux session
-/// without a session bus
-pub fn create(cx: &mut App) -> bool {
+/// Without a tray of the operating system, for example in a Linux session
+/// without a session bus, the program has no tray icon. The first
+/// [`check_host`] starts at once.
+pub fn create(cx: &mut App) {
     let tooltip = current_tooltip(cx);
     let offered_version = offered_version(cx);
     let image = Image::from_bytes(ImageFormat::Svg, ICON_SVG.to_vec());
@@ -76,13 +82,11 @@ pub fn create(cx: &mut App) -> bool {
                 tray,
                 tooltip,
                 offered_version,
+                has_host: true,
             });
-            true
+            check_host(Duration::ZERO, cx).detach();
         }
-        Err(error) => {
-            tracing::warn!(%error, "the tray icon is not available");
-            false
-        }
+        Err(error) => tracing::warn!(%error, "the tray icon is not available"),
     }
 }
 
@@ -123,10 +127,51 @@ pub fn update(cx: &mut App) {
     }
 }
 
-/// A Linux desktop shows the tray only with a host of the StatusNotifierItem
-/// protocol, for example GNOME without an extension does not show it
+/// True while the desktop shows the tray icon: the icon exists, and the last
+/// [`check_host`] found a host
+pub fn has_host(cx: &App) -> bool {
+    cx.try_global::<GlobalTray>()
+        .is_some_and(|tray| tray.has_host)
+}
+
+/// Checks after `wait` if the desktop shows the tray icon, and keeps the
+/// result for [`has_host`]. A Linux desktop shows it only with a host of the
+/// StatusNotifierItem protocol, for example GNOME without an extension does
+/// not show it.
 #[cfg(target_os = "linux")]
-pub fn has_tray_host() -> bool {
+pub fn check_host(wait: Duration, cx: &mut App) -> Task<bool> {
+    use gpui_kit::AppContext as _;
+
+    if !cx.has_global::<GlobalTray>() {
+        return Task::ready(false);
+    }
+    cx.spawn(async move |cx| {
+        if !wait.is_zero() {
+            cx.background_executor().timer(wait).await;
+        }
+        let has_host = cx.background_spawn(async { has_watcher() }).await;
+        cx.update(|cx| {
+            let tray = cx.global_mut::<GlobalTray>();
+            if tray.has_host != has_host {
+                tray.has_host = has_host;
+                // The tab "Einstellungen" shows the option of the tray only
+                // with a host
+                cx.refresh_windows();
+            }
+        });
+        has_host
+    })
+}
+
+/// Windows always shows the tray icon
+#[cfg(windows)]
+pub fn check_host(_wait: Duration, cx: &mut App) -> Task<bool> {
+    Task::ready(cx.has_global::<GlobalTray>())
+}
+
+/// It blocks the thread
+#[cfg(target_os = "linux")]
+fn has_watcher() -> bool {
     const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 
     zbus::block_on(async {
@@ -136,9 +181,4 @@ pub fn has_tray_host() -> bool {
         proxy.name_has_owner(name).await.ok()
     })
     .unwrap_or(false)
-}
-
-#[cfg(not(target_os = "linux"))]
-pub fn has_tray_host() -> bool {
-    true
 }

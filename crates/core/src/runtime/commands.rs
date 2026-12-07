@@ -40,8 +40,9 @@ pub enum RuntimeCommand {
     /// Turns the switch of the gRPC connector on or off. While it is off,
     /// no frame of the game leaves the computer.
     SetGrpcUpload { is_on: bool },
-    /// Checks `USER.cfg` of each environment folder again, for example when
-    /// the owner opens the part of the gRPC connector
+    /// Checks `USER.cfg` of each environment folder again. The program
+    /// sends it when the sub-tab "Telemetry (gRPC)" shows, also when the
+    /// window opens or shows again with this sub-tab.
     CheckUserConfigurations,
     /// Turns the gRPC server and the telemetry on or off in `USER.cfg` of
     /// the environment folder (`GrpcEnvironment::folder`, see
