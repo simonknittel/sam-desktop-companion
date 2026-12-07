@@ -6,7 +6,6 @@
 #[cfg(not(any(windows, target_os = "linux")))]
 compile_error!("The SAM Desktop Companion supports only Windows and Linux.");
 
-mod arguments;
 mod autostart;
 mod command_line;
 mod companion;
@@ -42,8 +41,7 @@ use gpui_kit::{
     WindowOptions, px, size,
 };
 
-use crate::arguments::{Arguments, UPDATED_ARGUMENT};
-use crate::command_line::ProgramCommand;
+use crate::command_line::{Arguments, ProgramCommand, UPDATED_ARGUMENT};
 use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};

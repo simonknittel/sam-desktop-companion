@@ -6,8 +6,7 @@ use std::io;
 
 use companion_core::settings::SamAddress;
 
-use crate::arguments::AUTOSTART_ARGUMENT;
-use crate::command_line::ProgramCommand;
+use crate::command_line::{AUTOSTART_ARGUMENT, ProgramCommand};
 
 pub fn write(address: &SamAddress) -> io::Result<()> {
     let command = ProgramCommand::for_address(address)?.with_argument(AUTOSTART_ARGUMENT);
