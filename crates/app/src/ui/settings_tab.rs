@@ -53,8 +53,8 @@ impl MainWindow {
         let starts_with_system = companion.starts_with_system();
         let keeps_running_in_tray = companion.keeps_running_in_tray();
         // Without a tray, closing the window quits the program
-        let has_tray = tray::has_host(cx);
-        let tray_hint = has_tray.then_some(if keeps_running_in_tray {
+        let has_host = tray::has_host(cx);
+        let tray_hint = has_host.then_some(if keeps_running_in_tray {
             "Wenn du dieses Fenster schließt, läuft der SAM Desktop Companion im Infobereich der Taskleiste weiter. Über sein Symbol dort öffnest du das Fenster wieder oder beendest den SAM Desktop Companion."
         } else {
             "Wenn du dieses Fenster schließt, beendet sich der SAM Desktop Companion."
@@ -75,7 +75,7 @@ impl MainWindow {
                     });
                 }),
             )
-            .when(has_tray, |section| {
+            .when(has_host, |section| {
                 section.child(
                     switch_row(
                         "keeps-running-in-tray",

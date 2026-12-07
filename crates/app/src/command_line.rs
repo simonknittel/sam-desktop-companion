@@ -21,7 +21,7 @@ pub const AUTOSTART_ARGUMENT: &str = "--autostart";
 /// of the autostart and of the URL scheme have it for an address that is not
 /// the address of the build, because the registry of Windows cannot set an
 /// environment variable.
-pub const BASE_URL_ARGUMENT: &str = "--sam-base-url";
+const BASE_URL_ARGUMENT: &str = "--sam-base-url";
 
 /// The start of the new version after an update: the window tells the new
 /// version
