@@ -17,8 +17,8 @@
 # - /work/output: the results
 #
 # Environment of the step build (from scripts/build-release-linux.sh):
-# SAM_DEFAULT_BASE_URL, SOURCE_DATE_EPOCH, BUILD_COMMIT, BUILD_PROFILE,
-# BUILD_JOBS (optional), and the values of linux-toolchain.json: PIN_IMAGE,
+# SAM_DEFAULT_BASE_URL, SOURCE_DATE_EPOCH, BUILD_COMMIT, BUILD_JOBS
+# (optional), and the values of linux-toolchain.json: PIN_IMAGE,
 # PIN_DEBIAN_SNAPSHOT, PIN_APPIMAGETOOL_VERSION, PIN_APPIMAGETOOL_SHA256,
 # PIN_APPIMAGE_RUNTIME_VERSION, PIN_APPIMAGE_RUNTIME_SHA256.
 
@@ -26,6 +26,7 @@ set -euo pipefail
 
 readonly target=x86_64-unknown-linux-gnu
 readonly package=sam-desktop-companion
+readonly profile=release
 readonly source_folder=/work/source
 readonly cargo_home=/work/cargo-home
 readonly target_folder=/work/target
@@ -100,10 +101,6 @@ default_base_url="${SAM_DEFAULT_BASE_URL-}"
 [[ -n $default_base_url ]] || fail "SAM_DEFAULT_BASE_URL is not set."
 [[ ${SOURCE_DATE_EPOCH-} =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number."
 [[ ${BUILD_COMMIT-} =~ ^[0-9a-f]{40,64}$ ]] || fail "BUILD_COMMIT is not a commit."
-profile="${BUILD_PROFILE-}"
-case "$profile" in
-    "" | dev | test | bench) fail "'$profile' is not a release profile." ;;
-esac
 jobs="${BUILD_JOBS-}"
 [[ -z $jobs || $jobs =~ ^[1-9][0-9]*$ ]] || fail "BUILD_JOBS is not a number."
 export SOURCE_DATE_EPOCH

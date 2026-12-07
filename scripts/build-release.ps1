@@ -5,15 +5,11 @@ Builds the Windows program reproducibly. See docs/reproducible-builds.md.
 
 .DESCRIPTION
 Uses only the versions of windows-toolchain.json and rust-toolchain.toml, and
-stops when one of them is not installed. Writes into
-target\x86_64-pc-windows-msvc\<Cargo profile>:
+stops when one of them is not installed. Builds with the Cargo profile
+release. Writes into target\x86_64-pc-windows-msvc\release:
 - sam-desktop-companion.exe
 - sam-desktop-companion.exe.sha256: the SHA-256 of the program file
 - sam-desktop-companion-windows-build.json: the build manifest
-
-.PARAMETER CargoProfile
-The Cargo profile: release (the default, for the continuous integration) or
-dist (the published programs).
 
 Environment:
 - SAM_DEFAULT_BASE_URL (necessary): the default SAM address of the program.
@@ -22,16 +18,14 @@ Environment:
 #>
 
 [CmdletBinding()]
-param(
-    [ValidateSet('release', 'dist')]
-    [string] $CargoProfile = 'release'
-)
+param()
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $target = 'x86_64-pc-windows-msvc'
 $package = 'sam-desktop-companion'
+$cargoProfile = 'release'
 $documentation = 'See docs/reproducible-builds.md.'
 
 # The environment variables that change the program file or the tools. The
@@ -215,11 +209,11 @@ try {
     $env:CARGO_ENCODED_RUSTFLAGS = $rustFlags -join [char]0x1F
 
     $targetFolder = Join-Path $repositoryRoot 'target'
-    Invoke-NativeCommand cargo @('build', '--profile', $CargoProfile, '--locked', '--package', $package, '--target', $target, '--target-dir', $targetFolder)
+    Invoke-NativeCommand cargo @('build', '--profile', $cargoProfile, '--locked', '--package', $package, '--target', $target, '--target-dir', $targetFolder)
 
     # The results
 
-    $releaseFolder = Join-Path $targetFolder "$target\$CargoProfile"
+    $releaseFolder = Join-Path $targetFolder "$target\$cargoProfile"
     $programName = "$package.exe"
     $program = Join-Path $releaseFolder $programName
     $programHash = (Get-FileHash -LiteralPath $program -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -232,7 +226,7 @@ try {
         sha256 = $programHash
         commit = $commit
         target = $target
-        profile = $CargoProfile
+        profile = $cargoProfile
         rustc = $rustcVersion
         cargo = $cargoVersion
         visual_studio = $instance.installationVersion

@@ -16,10 +16,8 @@ unsafe_code = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 
-# The profile of the published programs: the workflows Release and
-# Reproducibility use it. It removes the symbols from the program file, which
-# costs no build time. The continuous integration keeps the profile release.
-# See docs/reproducible-builds.md.
-[profile.dist]
-inherits = "release"
+# The program file needs no symbols. Their removal costs no build time. The
+# continuous integration, the releases and the reproducible builds use this
+# profile (see docs/reproducible-builds.md).
+[profile.release]
 strip = "symbols"

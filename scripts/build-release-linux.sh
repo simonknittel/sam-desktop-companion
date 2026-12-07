@@ -2,9 +2,8 @@
 # Builds the Linux program and its AppImage reproducibly. See
 # docs/reproducible-builds.md.
 #
-# Usage: scripts/build-release-linux.sh [--profile <name>] [--jobs <number>]
+# Usage: scripts/build-release-linux.sh [--jobs <number>]
 #
-# - --profile: the Cargo profile. The default is release.
 # - --jobs: the number of parallel jobs of Cargo. It does not change the
 #   results. The default is the number of processors.
 #
@@ -35,18 +34,12 @@ fail() {
 }
 
 usage() {
-    echo "Usage: scripts/build-release-linux.sh [--profile <name>] [--jobs <number>]"
+    echo "Usage: scripts/build-release-linux.sh [--jobs <number>]"
 }
 
-profile=release
 jobs=""
 while (($# > 0)); do
     case "$1" in
-        --profile)
-            (($# >= 2)) || fail "--profile needs a name."
-            profile="$2"
-            shift 2
-            ;;
         --jobs)
             (($# >= 2)) || fail "--jobs needs a number."
             jobs="$2"
@@ -62,7 +55,6 @@ while (($# > 0)); do
             ;;
     esac
 done
-[[ $profile =~ ^[a-z][a-z0-9_-]*$ ]] || fail "'$profile' is not the name of a Cargo profile."
 [[ -z $jobs || $jobs =~ ^[1-9][0-9]*$ ]] || fail "--jobs needs a number."
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -154,7 +146,6 @@ run_in_container --network none \
     --env SAM_DEFAULT_BASE_URL \
     --env "SOURCE_DATE_EPOCH=$source_date_epoch" \
     --env "BUILD_COMMIT=$commit" \
-    --env "BUILD_PROFILE=$profile" \
     --env "BUILD_JOBS=$jobs" \
     --env "PIN_IMAGE=$image" \
     --env "PIN_DEBIAN_SNAPSHOT=${pin_values[1]}" \

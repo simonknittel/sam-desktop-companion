@@ -1,9 +1,9 @@
 # The checks of the desktop companion.
 #
 # Both jobs run on each pull request, on main and on a manual start. The
-# Windows job builds the Windows program with scripts/build-release.ps1 and
-# keeps it with its SHA-256 and its build manifest as an artifact for the
-# manual tests.
+# Windows job builds the Windows program with scripts/build-release.ps1, like
+# a release, and keeps it with its SHA-256 and its build manifest as an
+# artifact for the manual tests.
 
 name: Continuous integration
 

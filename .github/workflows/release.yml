@@ -3,11 +3,10 @@
 # draft. See docs/releasing.md.
 #
 # Start it manually on main. It releases the version of Cargo.toml. Each
-# program is built twice in different environments with the Cargo profile
-# dist (build-twice.yml, like the workflow Reproducibility), and the release
-# stops when the two files are different. Only the job "Sign" gets the secret key of the
-# releases: it runs in the environment release, which needs the approval of
-# the owner.
+# program is built twice in different environments (build-twice.yml, like
+# the workflow Reproducibility), and the release stops when the two files are
+# different. Only the job "Sign" gets the secret key of the releases: it runs
+# in the environment release, which needs the approval of the owner.
 
 name: Release
 
