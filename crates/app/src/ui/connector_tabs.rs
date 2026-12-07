@@ -9,11 +9,11 @@ use companion_core::runtime::{
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, Context, ElementId, FontWeight, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _,
 };
 
-use super::components::{LinkedText, collapsible, note, secondary_text, summary_text, switch_row};
+use super::components::{LinkedText, note, secondary_text, summary_text, switch_row};
 use super::{ConnectorTab, MainWindow, Part};
 use crate::companion::Companion;
 use crate::texts::{NoteTone, grpc_connection_problem_text, log_entry_type_count_text};
@@ -98,9 +98,12 @@ impl MainWindow {
     }
 
     pub(super) fn render_connectors_tab(&self, cx: &Context<Self>) -> AnyElement {
-        let content = match self.connector_tab {
-            ConnectorTab::Grpc => self.render_grpc_tab(cx),
-            ConnectorTab::GameLogs => self.render_game_logs_tab(cx),
+        let content = match self.companion.read(cx).snapshot() {
+            None => secondary_text("Wird vorbereitet …").into_any_element(),
+            Some(snapshot) => match self.connector_tab {
+                ConnectorTab::Grpc => self.render_grpc_tab(&snapshot.grpc, cx),
+                ConnectorTab::GameLogs => self.render_game_logs_tab(snapshot, cx),
+            },
         };
         v_flex()
             .gap_4()
@@ -119,56 +122,26 @@ impl MainWindow {
             .into_any_element()
     }
 
-    fn render_game_logs_tab(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(snapshot) = self.companion.read(cx).snapshot() else {
-            return secondary_text("Wird vorbereitet …").into_any_element();
-        };
-
-        let mut content = self.render_game_logs_content(snapshot, cx);
-        if snapshot.status == RuntimeStatus::Starting {
-            content.insert(
-                0,
-                secondary_text("Logs werden gelesen …").into_any_element(),
-            );
-        }
-        v_flex().gap_3().children(content).into_any_element()
-    }
-
-    fn render_grpc_tab(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(snapshot) = self.companion.read(cx).snapshot() else {
-            return secondary_text("Wird vorbereitet …").into_any_element();
-        };
-        let grpc = &snapshot.grpc;
-
-        let toggle_guide = self.toggle_listener(Part::GrpcGuide, cx);
-        let is_guide_open = self.is_open(Part::GrpcGuide);
-        let guide_topics = if is_guide_open {
-            self.grpc_guide_topics(cx)
-        } else {
-            Vec::new()
-        };
-        let mut content = vec![
-            secondary_text(
+    fn render_grpc_tab(&self, grpc: &GrpcConnectorSnapshot, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .gap_3()
+            .child(secondary_text(
                 "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt sie hoch, wenn du das erlaubst.",
-            )
-            .into_any_element(),
-            collapsible(
-                "grpc-guide",
+            ))
+            .child(self.render_part(
+                Part::GrpcGuide,
                 "Anleitung",
                 None,
-                is_guide_open,
-                toggle_guide,
-                || guide_topics,
+                || self.grpc_guide_topics(cx),
                 cx,
+            ))
+            .children(
+                grpc_connection_problem_text(grpc.connection)
+                    .map(|text| note(NoteTone::Error, text, cx)),
             )
-            .into_any_element(),
-        ];
-        if let Some(text) = grpc_connection_problem_text(grpc.connection) {
-            content.push(note(NoteTone::Error, text, cx).into_any_element());
-        }
-        content.push(self.render_grpc_settings_part(grpc, cx));
-        content.push(self.render_grpc_upload_part(grpc, cx));
-        v_flex().gap_3().children(content).into_any_element()
+            .child(self.render_grpc_settings_part(grpc, cx))
+            .child(self.render_grpc_upload_part(grpc, cx))
+            .into_any_element()
     }
 
     fn render_grpc_upload_part(
@@ -177,82 +150,59 @@ impl MainWindow {
         cx: &Context<Self>,
     ) -> AnyElement {
         let summary = if grpc.is_upload_on { "An" } else { "Aus" };
-        let toggle = self.toggle_listener(Part::GrpcUpload, cx);
-        let is_open = self.is_open(Part::GrpcUpload);
-        let content = if is_open {
-            let entity = self.companion.clone();
-            vec![
-                secondary_text(
-                    "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
-                )
-                .into_any_element(),
-                switch_row(
-                    "grpc-upload-switch",
-                    "Live-Daten hochladen".into(),
-                    grpc.is_upload_on,
-                    false,
-                    cx,
-                )
-                .on_change(move |is_on, _, _, cx| {
-                    entity.update(cx, |companion, _| companion.set_grpc_upload(is_on));
-                })
-                .into_any_element(),
-            ]
-        } else {
-            Vec::new()
-        };
-        collapsible(
-            "grpc-upload",
+        self.render_part(
+            Part::GrpcUpload,
             "Daten hochladen",
             Some(summary_text("grpc-upload-summary", summary.to_owned())),
-            is_open,
-            toggle,
-            || content,
+            || {
+                let entity = self.companion.clone();
+                vec![
+                    secondary_text(
+                        "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
+                    )
+                    .into_any_element(),
+                    switch_row(
+                        "grpc-upload-switch",
+                        "Live-Daten hochladen".into(),
+                        grpc.is_upload_on,
+                        false,
+                        cx,
+                    )
+                    .on_change(move |is_on, _, _, cx| {
+                        entity.update(cx, |companion, _| companion.set_grpc_upload(is_on));
+                    })
+                    .into_any_element(),
+                ]
+            },
             cx,
         )
-        .id("grpc-upload-part")
-        .anchor_scroll(self.part_anchor(Part::GrpcUpload))
-        .into_any_element()
     }
 
-    fn render_game_logs_content(
-        &self,
-        snapshot: &RuntimeSnapshot,
-        cx: &Context<Self>,
-    ) -> Vec<AnyElement> {
-        let toggle_guide = self.toggle_listener(Part::Guide, cx);
-        let is_guide_open = self.is_open(Part::Guide);
+    fn render_game_logs_tab(&self, snapshot: &RuntimeSnapshot, cx: &Context<Self>) -> AnyElement {
         // Only the log files of the selected folder have entries to upload
         let has_older_entries = snapshot.installation_folder.path().is_some();
-        let guide_topics = if is_guide_open {
-            self.game_logs_guide_topics(has_older_entries, cx)
-        } else {
-            Vec::new()
-        };
-        let mut content = vec![
-            secondary_text(
+        v_flex()
+            .gap_3()
+            .when(snapshot.status == RuntimeStatus::Starting, |tab| {
+                tab.child(secondary_text("Logs werden gelesen …"))
+            })
+            .child(secondary_text(
                 "Dieser Connector liest die Log-Dateien von Star Citizen und lädt daraus neue Einträge der ausgewählten Typen hoch.",
-            )
-            .into_any_element(),
-            collapsible(
-                "guide",
+            ))
+            .child(self.render_part(
+                Part::GameLogsGuide,
                 "Anleitung",
                 None,
-                is_guide_open,
-                toggle_guide,
-                || guide_topics,
+                || self.game_logs_guide_topics(has_older_entries, cx),
                 cx,
-            )
-            .into_any_element(),
-        ];
-        content.extend(folder_note(snapshot, cx));
-        content.extend(self.render_folder_selection_note(cx));
-        content.push(self.render_types_part(snapshot, cx).into_any_element());
-
-        if has_older_entries {
-            content.push(self.render_older_entries_part(snapshot, cx));
-        }
-        content
+            ))
+            .children(folder_note(snapshot, cx))
+            .children(self.render_folder_selection_note(cx))
+            .child(self.render_types_part(snapshot, cx))
+            .when(has_older_entries, |tab| {
+                tab.child(self.render_older_entries_part(snapshot, cx))
+            })
+            .into_any_element()
     }
 
     fn render_types_part(&self, snapshot: &RuntimeSnapshot, cx: &Context<Self>) -> AnyElement {
@@ -260,28 +210,19 @@ impl MainWindow {
             "{} ausgewählt",
             log_entry_type_count_text(&snapshot.log_entry_types)
         );
-        let toggle = self.toggle_listener(Part::Types, cx);
-        let is_open = self.is_open(Part::Types);
-        let content = if is_open {
-            vec![
-                secondary_text("Wähle, welche Einträge du hochladen möchtest.").into_any_element(),
-                type_columns(&snapshot.log_entry_types, &self.companion, cx),
-            ]
-        } else {
-            Vec::new()
-        };
-        collapsible(
-            "types",
+        self.render_part(
+            Part::Types,
             "Typen hochladen",
             Some(summary_text("types-summary", summary)),
-            is_open,
-            toggle,
-            || content,
+            || {
+                vec![
+                    secondary_text("Wähle, welche Einträge du hochladen möchtest.")
+                        .into_any_element(),
+                    type_columns(&snapshot.log_entry_types, &self.companion, cx),
+                ]
+            },
             cx,
         )
-        .id("types-part")
-        .anchor_scroll(self.part_anchor(Part::Types))
-        .into_any_element()
     }
 }
 

@@ -25,7 +25,7 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, WindowBounds, div, point,
     px, size,
@@ -145,12 +145,25 @@ const LINKED_PARTS: [Part; 4] = [
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Part {
-    Guide,
+    GameLogsGuide,
     Types,
     OlderEntries,
     GrpcGuide,
     GrpcSettings,
     GrpcUpload,
+}
+
+impl Part {
+    fn id(self) -> &'static str {
+        match self {
+            Self::GameLogsGuide => "guide",
+            Self::Types => "types",
+            Self::OlderEntries => "older-entries",
+            Self::GrpcGuide => "grpc-guide",
+            Self::GrpcSettings => "grpc-settings",
+            Self::GrpcUpload => "grpc-upload",
+        }
+    }
 }
 
 pub struct MainWindow {
@@ -258,16 +271,6 @@ impl MainWindow {
         }
     }
 
-    fn is_open(&self, part: Part) -> bool {
-        self.open_parts.contains(&part)
-    }
-
-    /// Give it to `anchor_scroll` of the part, thus [`Self::show_part`] can
-    /// scroll to it
-    fn part_anchor(&self, part: Part) -> Option<ScrollAnchor> {
-        self.part_anchors.get(&part).cloned()
-    }
-
     /// Opens the part, and scrolls its top to the top of the content. Only
     /// for a part of `LINKED_PARTS` in the shown tab.
     fn show_part(&mut self, part: Part, window: &mut Window, cx: &mut Context<Self>) {
@@ -278,17 +281,36 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn toggle_listener(
+    /// A part that the owner can open and close (see
+    /// [`components::collapsible`]). `content` runs only for an open part. A
+    /// part of `LINKED_PARTS` gets its anchor, thus [`Self::show_part`] can
+    /// scroll to it.
+    fn render_part(
         &self,
         part: Part,
+        title: &str,
+        summary: Option<AnyElement>,
+        content: impl FnOnce() -> Vec<AnyElement>,
         cx: &Context<Self>,
-    ) -> impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static {
-        cx.listener(move |view, _, _, cx| {
-            if !view.open_parts.remove(&part) {
-                view.open_parts.insert(part);
-            }
-            cx.notify();
-        })
+    ) -> AnyElement {
+        let id = part.id();
+        components::collapsible(
+            id,
+            title,
+            summary,
+            self.open_parts.contains(&part),
+            cx.listener(move |view, _, _, cx| {
+                if !view.open_parts.remove(&part) {
+                    view.open_parts.insert(part);
+                }
+                cx.notify();
+            }),
+            content,
+            cx,
+        )
+        .id((ElementId::from(id), "part"))
+        .anchor_scroll(self.part_anchors.get(&part).cloned())
+        .into_any_element()
     }
 
     /// A row of tabs. `select` stores the tab that the owner clicked.

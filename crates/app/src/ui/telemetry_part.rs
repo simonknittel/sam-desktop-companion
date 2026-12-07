@@ -12,11 +12,11 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, div,
+    AnyElement, App, Context, ElementId, IntoElement, ParentElement as _, SharedString,
+    Styled as _, WeakEntity, Window, div,
 };
 
-use super::components::{ButtonKind, button, collapsible, note, secondary_text, status_indicator};
+use super::components::{ButtonKind, button, note, secondary_text, status_indicator};
 use super::{MainWindow, Part};
 use crate::companion::UserConfigurationRequestState;
 use crate::texts::NoteTone;
@@ -123,40 +123,31 @@ impl MainWindow {
     ) -> AnyElement {
         let summary = (grpc.connection == GrpcConnection::Connected)
             .then(|| status_indicator(cx.theme().success, "Verbunden").into_any_element());
-        let toggle = self.toggle_listener(Part::GrpcSettings, cx);
-        let is_open = self.is_open(Part::GrpcSettings);
-        let content = if !is_open {
-            Vec::new()
-        } else if grpc.environments.is_empty() {
-            vec![
-                note(
-                    NoteTone::Info,
-                    "Im Star-Citizen-Ordner wurde kein Spiel gefunden.",
-                    cx,
-                )
-                .into_any_element(),
-            ]
-        } else {
-            vec![
-                secondary_text(
-                    "Zeigt für jedes Environment, ob die Telemetrie an ist und ob sich der SAM Desktop Companion mit dem Spiel verbinden konnte.",
-                )
-                .into_any_element(),
-                self.render_environment_rows(&grpc.environments, cx),
-            ]
-        };
-        collapsible(
-            "grpc-settings",
+        self.render_part(
+            Part::GrpcSettings,
             "Einstellungen",
             summary,
-            is_open,
-            toggle,
-            || content,
+            || {
+                if grpc.environments.is_empty() {
+                    return vec![
+                        note(
+                            NoteTone::Info,
+                            "Im Star-Citizen-Ordner wurde kein Spiel gefunden.",
+                            cx,
+                        )
+                        .into_any_element(),
+                    ];
+                }
+                vec![
+                    secondary_text(
+                        "Zeigt für jedes Environment, ob die Telemetrie an ist und ob sich der SAM Desktop Companion mit dem Spiel verbinden konnte.",
+                    )
+                    .into_any_element(),
+                    self.render_environment_rows(&grpc.environments, cx),
+                ]
+            },
             cx,
         )
-        .id("grpc-settings-part")
-        .anchor_scroll(self.part_anchor(Part::GrpcSettings))
-        .into_any_element()
     }
 
     /// Two columns: the names, as wide as the longest name (for example
