@@ -29,6 +29,6 @@ The program contains Roboto Mono (`crates/app/assets/fonts/`) from [googlefonts/
 
 The program contains the notices of the third-party licenses (`THIRD-PARTY-LICENSES.html`): the licenses of the dependencies, of Roboto Mono, and of the icons of GPUI Kit (Lucide and Feather). The link "Lizenzen" in the tab "Einstellungen" writes the file into the settings folder and opens it in the default browser (`crates/app/src/third_party_licenses.rs`). To make the file again, see [Third-party licenses](../CONTRIBUTING.md#third-party-licenses).
 
-The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`, for the notifications.
+The Windows program contains the icon of SAM as the icon resource 1 (`crates/app/assets/windows/`), and a version resource with the name of the program for the Task Manager. The build script embeds them, with the version of the package. `notification-icon.png` is the image of 256 pixels of `icon.ico`. It is the icon of the notifications on Windows, and on Linux the icon of the window (X11) and of the desktop file of the URL scheme (see [URL scheme](./desktop-integration.md#url-scheme-and-second-start)).
 
 The AppImage contains the desktop file `crates/app/assets/linux/sam-desktop-companion.desktop` and `notification-icon.png` as its icon.
