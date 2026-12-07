@@ -35,13 +35,15 @@ url = "=2.5.9"
 # The subclass of the main window (src/fixed_width.rs), with the versions of
 # GPUI
 raw-window-handle = "=0.6.2"
-# Also the toast of src/notification.rs
+# Also the toast of src/notification.rs and the error ERROR_PIPE_BUSY of the
+# hand-over (src/handover.rs)
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "=0.6.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 directories = "=6.0.0"
-# The check for a tray on the session bus, with the version of gpui-tray
+# The check for a host of the tray (src/tray.rs) and the notifications
+# (src/notification.rs) on the session bus, with the version of gpui-tray
 zbus = { version = "=6.3.0", default-features = false, features = ["default-rt", "proxy"] }
 
 [dev-dependencies]

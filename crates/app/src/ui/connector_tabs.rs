@@ -1,6 +1,7 @@
-//! The tab "Connectors": one part for each connector, like the sub-tab
-//! "Browser" of the sharing popover (`LogFileConnectorControl`,
-//! `LogFileConnectorGuide`, `LogEntryTypeSettings`)
+//! The tab "Connectors": one sub-tab for each connector. The sub-tab "Game
+//! Logs" has the parts of the sub-tab "Browser" of the sharing popover
+//! (`LogFileConnectorControl`, `LogFileConnectorGuide`,
+//! `LogEntryTypeSettings`).
 
 use companion_core::runtime::{
     GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, RuntimeSnapshot,
