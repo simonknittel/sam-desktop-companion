@@ -175,9 +175,16 @@ impl Updater {
         self.is_checking = true;
         let checking = tokio_bridge::spawn(cx, async move { client.check().await });
         self._check_task = Some(cx.spawn(async move |this, cx| {
-            // A panic of the check is a defect like a failed check
-            let result = checking.await.unwrap_or(Err(CheckError::NotReachable));
-            let _ = this.update(cx, |updater, cx| updater.finish_check(result, cx));
+            let result = checking.await;
+            let _ = this.update(cx, |updater, cx| match result {
+                Ok(result) => updater.finish_check(result, cx),
+                // A defect of the program: the window shows it like a failed
+                // check
+                Err(_) => {
+                    tracing::error!("the check for updates stopped with a panic");
+                    updater.finish_failed_check(cx);
+                }
+            });
         }));
     }
 
@@ -186,10 +193,25 @@ impl Updater {
         result: Result<Option<AvailableUpdate>, CheckError>,
         cx: &mut Context<Self>,
     ) {
+        let update = match result {
+            Ok(update) => update,
+            Err(error) => {
+                match error {
+                    CheckError::NotReachable => {
+                        tracing::info!(%error, "the check for updates failed");
+                    }
+                    CheckError::Client | CheckError::Manifest(_) => {
+                        tracing::warn!(%error, "the check for updates failed");
+                    }
+                }
+                self.finish_failed_check(cx);
+                return;
+            }
+        };
         self.is_checking = false;
-        let is_owner_check = std::mem::take(&mut self.is_owner_check);
-        match result {
-            Ok(Some(update)) => {
+        self.is_owner_check = false;
+        match update {
+            Some(update) => {
                 let version = update.version;
                 let is_new = self.offer.as_ref().map(|offer| offer.version) != Some(version);
                 self.offer = Some(update);
@@ -200,23 +222,19 @@ impl Updater {
                     cx.emit(UpdateFound(version));
                 }
             }
-            Ok(None) => {
+            None => {
                 self.offer = None;
                 self.check_result = Some(CheckResult::UpToDate);
             }
-            Err(error) => {
-                match error {
-                    CheckError::NotReachable => {
-                        tracing::info!(%error, "the check for updates failed");
-                    }
-                    CheckError::Client | CheckError::Manifest(_) => {
-                        tracing::warn!(%error, "the check for updates failed");
-                    }
-                }
-                if is_owner_check {
-                    self.check_result = Some(CheckResult::Failed);
-                }
-            }
+        }
+        cx.notify();
+    }
+
+    /// A failed check shows only after a click of the owner
+    fn finish_failed_check(&mut self, cx: &mut Context<Self>) {
+        self.is_checking = false;
+        if std::mem::take(&mut self.is_owner_check) {
+            self.check_result = Some(CheckResult::Failed);
         }
         cx.notify();
     }
