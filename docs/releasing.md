@@ -29,7 +29,7 @@ Do these steps one time, before the first release:
 
 1. Change `version` in `[workspace.package]` of `Cargo.toml`, and run `cargo update --workspace` to change the versions of the crates of the workspace in `Cargo.lock`. Merge this change into `main` with a pull request. Each version must be higher than the version of the newest release.
 2. Start the workflow Release on `main`: in the tab "Actions" of GitHub, or with `gh workflow run release.yml --ref main`.
-3. The job "Check the version" stops when the tag of the version exists, or when the version is not higher than the newest release. A draft of the version has no tag: the job "Make the draft release" stops at the end when such a draft exists.
+3. The job "Check the version" stops when the tag, a release or a draft of the version exists, or when the version is not higher than the newest release.
 4. The workflow builds the Windows program and the AppImage twice, with the Cargo profile `dist`, and compares the files. It stops when the two files are different (see [Reproducible builds](./reproducible-builds.md)).
 5. GitHub asks the owner to approve the job "Sign". Approve it only for a run that you started. The job writes the release manifest, signs it with the key of the environment, and verifies the signature with the keys of `release-keys/`.
 6. The job "Make the draft release" makes the draft `v<version>` with all files of the release. The summary of the run has the link.

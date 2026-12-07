@@ -26,6 +26,8 @@ jobs:
     name: Check the version
     runs-on: ubuntu-26.04
     timeout-minutes: 5
+    permissions:
+      contents: write # Required to find the drafts. The job runs no Cargo.
     outputs:
       version: ${{ steps.version.outputs.version }}
 
@@ -51,6 +53,14 @@ jobs:
           fi
           if git ls-remote --exit-code --tags origin "refs/tags/v$version" >/dev/null; then
             echo "::error::The tag v$version exists. Change the version in Cargo.toml first."
+            exit 1
+          fi
+
+          # Also a draft of the same version: a draft has no tag yet. The job
+          # "Sign" must not sign a version again (see docs/releasing.md).
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$version\") | .html_url")"
+          if [[ -n "$existing" ]]; then
+            echo "::error::A release of v$version exists: $existing. Delete the draft, or change the version."
             exit 1
           fi
 
@@ -194,13 +204,6 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
-
-          # Also a draft of the same version: a draft has no tag yet
-          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$tag\") | .html_url")"
-          if [[ -n "$existing" ]]; then
-            echo "::error::A release of $tag exists: $existing. Delete the draft, or change the version."
-            exit 1
-          fi
 
           # The SHA-256 of the files must agree with the signed manifest
           (cd release-windows-a && sha256sum --check --ignore-missing ../release-signed/SHA256SUMS)
