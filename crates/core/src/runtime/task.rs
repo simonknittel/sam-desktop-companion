@@ -480,7 +480,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         is_read_requested: false,
         read_at: None,
         channel_state: ChannelState::default(),
-        is_relay_welcomed: false,
         outbox: Outbox::default(),
         ledger: ChannelLedger::default(),
         older: OlderEntriesStage::Idle,
@@ -535,8 +534,6 @@ struct RuntimeTask {
 
     /// The last state that the runtime handled
     channel_state: ChannelState,
-    /// The relay service sent the `welcome` in this run
-    is_relay_welcomed: bool,
     /// The entries that wait for the connection, only in memory
     outbox: Outbox,
     ledger: ChannelLedger,
@@ -740,6 +737,13 @@ impl RuntimeTask {
         *self.channel_state_receiver.borrow()
     }
 
+    /// The relay service sent the `welcome` of the current connection, in
+    /// the last state that the runtime handled. Until then, also during a
+    /// reconnect, the new entries wait in the outbox.
+    fn is_welcomed(&self) -> bool {
+        self.channel_state.status == ChannelStatus::Connected
+    }
+
     /// False when the channel ended: no relay service, a refused token, or an
     /// ended login
     fn can_upload(&self) -> bool {
@@ -750,7 +754,6 @@ impl RuntimeTask {
     /// installation folder. The reads of the log files need the folder.
     async fn start(&mut self) {
         self.has_completed_read = false;
-        self.is_relay_welcomed = false;
 
         // Each start waits for a new `welcome`, and reads live from now on
         let now = Utc::now();
@@ -1129,7 +1132,7 @@ impl RuntimeTask {
     /// `channel_entry_limit` entries. Each event of the channel calls it
     /// again.
     async fn flush_outbox(&mut self) {
-        if self.is_relay_welcomed {
+        if self.is_welcomed() {
             while !self.outbox.is_empty() {
                 let space = self
                     .channel_entry_limit
@@ -1161,9 +1164,6 @@ impl RuntimeTask {
     }
 
     async fn handle_channel_state(&mut self, state: ChannelState) {
-        if state.status == ChannelStatus::Connected {
-            self.is_relay_welcomed = true;
-        }
         if let Some(relay_state) = relay_upload_state(&state) {
             lock(&self.layer).set_relay_state(relay_state, Utc::now());
         }

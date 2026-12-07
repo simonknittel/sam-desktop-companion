@@ -17,8 +17,7 @@ use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayUploadState {
-    /// The program did not get the `welcome` of this connection yet, or the
-    /// channel connects again: the entries wait in the queue of the runtime
+    /// The program did not get a `welcome` since the start of the reading
     Unknown,
     /// The relay accepts the uploads
     Accepting,
@@ -219,8 +218,8 @@ impl LocalAccessLayer {
 
     /// The entry goes up automatically. Ask for the entries of each read, and
     /// again for the waiting entries right before each send: a switch or a
-    /// type that turned off stops them. While the program waits for the
-    /// `welcome`, the entries can go up, and wait in the queue of the
+    /// type that turned off stops them. Until a `welcome`, also during a
+    /// reconnect, the entries can go up: they wait in the outbox of the
     /// runtime.
     pub fn goes_up_automatically(&self, entry: &RawMatch) -> bool {
         self.relay_state != RelayUploadState::Stopped && self.is_read_live(entry)

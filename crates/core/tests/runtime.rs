@@ -925,25 +925,39 @@ async fn only_the_entries_from_the_start_of_the_reading_go_up() {
     second_run.handle.quit().await;
 }
 
+/// The entries of a short disconnect wait for the reconnect. A type that the
+/// owner turns off during the reconnect stops its waiting entries.
 #[tokio::test]
-async fn an_entry_during_a_short_disconnect_goes_up_after_the_reconnect() {
+async fn the_entries_of_a_short_disconnect_go_up_after_the_reconnect_while_their_type_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.wait_for_live_read(&["joinPu"]).await;
+    runtime
+        .wait_for_live_read(&["joinPu", "fineNotification"])
+        .await;
 
     relay.change(|record| record.is_down = true);
     runtime
         .wait_for(|snapshot| snapshot.channel.status != ChannelStatus::Connected)
         .await;
     computer.write_line(&join_line(Utc::now(), 2101));
+    computer.write_line(&fine_line(Utc::now(), 2102));
     tokio::time::sleep(SETTLE_TIME).await;
-    assert_eq!(relay.record().received_count("port[2101]"), 0);
+    runtime.send(RuntimeCommand::SetLogEntryTypes {
+        entry_types: vec!["joinPu".to_owned()],
+        is_on: false,
+    });
+    runtime
+        .wait_for(|snapshot| !is_type_on(snapshot, "joinPu"))
+        .await;
+    assert!(relay.record().received.is_empty());
 
     relay.change(|record| record.is_down = false);
-    relay.wait_for(|record| record.has("port[2101]")).await;
+    relay.wait_for(|record| record.has("Fined 2102 UEC")).await;
     tokio::time::sleep(SETTLE_TIME).await;
-    assert_eq!(relay.record().received_count("port[2101]"), 1);
+    let record = relay.record();
+    assert_eq!(record.received_count("Fined 2102 UEC"), 1);
+    assert_eq!(record.received_count("port[2101]"), 0);
     runtime.handle.quit().await;
 }
 
