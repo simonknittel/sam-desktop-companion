@@ -15,7 +15,7 @@ mod browser_runtime {
 
     /// From the renewal (60 seconds after the token) to the end of the grace
     /// time (150 seconds after the token), this gives 9 attempts, and the
-    /// client stays below `maximum_errors_per_minute` of the relay service
+    /// client stays below the error limit of the relay service
     pub const RETRY_DELAY: Duration = Duration::from_secs(10);
 
     pub const FIRST_RECONNECT_DELAY: Duration = Duration::from_secs(1);

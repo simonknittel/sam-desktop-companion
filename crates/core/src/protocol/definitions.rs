@@ -133,24 +133,21 @@ pub struct ConnectorDefinition {
     pub capability_ids: Vec<CapabilityId>,
 }
 
-/// `RELAY_LIMITS` of `catalog.ts`: the limits of the relay service, which the
-/// runtimes also obey
+/// The limits of the relay service that this program obeys, from
+/// `RELAY_LIMITS` of `catalog.ts`
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct RelayLimits {
     pub maximum_message_bytes: usize,
-    pub maximum_runtimes_per_owner: u32,
     pub connection_token_lifetime_milliseconds: u64,
     pub token_renewal_interval_milliseconds: u64,
     pub token_renewal_grace_milliseconds: u64,
     pub handshake_timeout_milliseconds: u64,
     pub heartbeat_interval_milliseconds: u64,
-    pub presence_lease_milliseconds: u64,
     pub upload_burst_batches: u32,
     pub maximum_feed_entry_keys_per_page: usize,
     pub maximum_feed_entry_key_pages_per_check: u32,
     pub feed_entry_key_request_interval_milliseconds: u64,
     pub feed_entry_key_request_burst_size: u32,
-    pub maximum_errors_per_minute: u32,
 }
 
 /// The shared definitions. `load()` makes sure that each value of the enums
