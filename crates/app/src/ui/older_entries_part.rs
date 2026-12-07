@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use chrono::{NaiveDate, Utc};
 use companion_core::channel::ChannelStatus;
 use companion_core::runtime::{
-    OlderEntriesState, RuntimeSnapshot, RuntimeStatus, organization_day, window_of_days,
+    OlderEntriesState, RuntimeSnapshot, organization_day, window_of_days,
 };
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IconName;
@@ -20,8 +20,7 @@ use super::components::{ButtonKind, button, note, secondary_text};
 use super::{MainWindow, Part};
 use crate::older_entries::{DateRangeError, date_presets, format_day, parse_date_range};
 use crate::texts::{
-    NOT_RUNNING_TEXT, NoteTone, RELAY_NOT_AVAILABLE_TEXT, entry_count_text, format_count,
-    older_entries_error_text,
+    NoteTone, RELAY_NOT_AVAILABLE_TEXT, entry_count_text, format_count, older_entries_error_text,
 };
 use crate::theme::SamColors;
 
@@ -64,9 +63,6 @@ impl MainWindow {
         snapshot: &RuntimeSnapshot,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
-        if snapshot.status == RuntimeStatus::Stopped {
-            return vec![note(NoteTone::Info, NOT_RUNNING_TEXT, cx).into_any_element()];
-        }
         // The runtime refuses the request after the end of the channel: no
         // relay, or a refused token
         if snapshot.channel.status == ChannelStatus::Ended {

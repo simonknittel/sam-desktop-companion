@@ -29,9 +29,6 @@ pub const ACCESS_DENIED_TEXT: &str = "Das Relay hat die Verbindung abgelehnt. En
 
 pub const SESSION_ENDED_TEXT: &str = "Deine Anmeldung bei SAM ist abgelaufen. Melde dich neu an.";
 
-pub const NOT_RUNNING_TEXT: &str =
-    "Die Runtime liest gerade keine Log-Dateien. Versuche es gleich erneut.";
-
 pub const SETTINGS_NOT_SAVED_TEXT: &str =
     "Die Einstellungen des SAM Desktop Companions konnten nicht gespeichert werden.";
 
@@ -121,7 +118,9 @@ pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
 
 pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
     match error {
-        OlderEntriesError::NoInstallationFolder => NOT_RUNNING_TEXT,
+        OlderEntriesError::NoInstallationFolder => {
+            "Wähle zuerst in den Einstellungen den Star-Citizen-Ordner."
+        }
         OlderEntriesError::RelayNotAvailable => RELAY_NOT_AVAILABLE_TEXT,
         OlderEntriesError::ReadFailed => "Die Log-Dateien konnten nicht gelesen werden.",
         OlderEntriesError::TooManyEntries => {
