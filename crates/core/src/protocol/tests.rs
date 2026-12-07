@@ -201,11 +201,7 @@ fn the_enums_agree_with_the_shared_definitions() {
         .collect();
     let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
     let mut schema_types = BTreeSet::new();
-    collect_schema_values(
-        &schema["oneOf"][4]["properties"]["content"]["oneOf"][0]["properties"]["entries"]["items"],
-        "type",
-        &mut schema_types,
-    );
+    collect_schema_values(log_entry_schema(&schema), "type", &mut schema_types);
     assert!(!pattern_types.is_empty());
     assert!(pattern_types.is_subset(&schema_types));
 }
@@ -227,8 +223,7 @@ fn assert_value_check(property: &Value, check: &Value, name: &str) {
 fn the_check_of_the_header_values_agrees_with_the_schema() {
     let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
     let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
-    let entry =
-        &schema["oneOf"][4]["properties"]["content"]["oneOf"][0]["properties"]["entries"]["items"];
+    let entry = log_entry_schema(&schema);
     let frame_batch = content_properties(&schema, "grpc_frames");
     let fields = header["fields"].as_array().expect("a list");
     assert_eq!(fields.len(), 2);
@@ -263,15 +258,32 @@ fn the_relay_service_accepts_the_protocol_version_of_the_channel() {
     assert!(accepted_versions.contains(&u64::from(CHANNEL_PROTOCOL_VERSION)));
 }
 
-/// The properties of the content of the message type
-fn content_properties<'schema>(schema: &'schema Value, message_type: &str) -> &'schema Value {
+/// The schema of the content of the message type
+fn content_schema<'schema>(schema: &'schema Value, message_type: &str) -> &'schema Value {
     let message = schema["oneOf"]
         .as_array()
         .expect("a list of the messages")
         .iter()
         .find(|message| message["properties"]["type"]["const"] == message_type)
         .expect("the message type");
-    &message["properties"]["content"]["properties"]
+    &message["properties"]["content"]
+}
+
+/// The properties of the content of the message type
+fn content_properties<'schema>(schema: &'schema Value, message_type: &str) -> &'schema Value {
+    &content_schema(schema, message_type)["properties"]
+}
+
+/// The schema of one entry of a `feed_entries` batch of `log_entries`. The
+/// content of `feed_entries` has one schema for each feed capability.
+fn log_entry_schema(schema: &Value) -> &Value {
+    let log_entries = content_schema(schema, "feed_entries")["oneOf"]
+        .as_array()
+        .expect("a list of the feed capabilities")
+        .iter()
+        .find(|content| content["properties"]["capability_id"]["const"] == "log_entries")
+        .expect("the content of log_entries");
+    &log_entries["properties"]["entries"]["items"]
 }
 
 /// The limits are copies of the Zod schemas of `protocol.ts`, because the

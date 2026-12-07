@@ -159,18 +159,13 @@ impl IpAddressRule {
 mod tests {
     use crate::log_file::test_support::rules;
 
-    /// The results of `replaceIpAddresses` of SAM in Node.js
+    /// The result of `replaceIpAddresses` of SAM in Node.js. The shared
+    /// test data has the same case with IPv6 addresses.
     #[test]
     fn counts_a_character_outside_of_the_basic_multilingual_plane_like_javascript() {
         let rules = rules();
         let rule = &rules.ip_address_rule;
 
-        assert_eq!(
-            rule.replace_ip_addresses(
-                "[2001:db8::1]:443\u{1F680}[2001:db8::2]:443\u{1F680}[2001:db8::3]:1"
-            ),
-            "IP_REDACTED\u{1F680}IP_REDACTED\u{1F680}IP_REDACTED"
-        );
         assert_eq!(
             rule.replace_ip_addresses("1.2.3.4\u{1F680}5.6.7.8\u{1F680}9.9.9.9\u{1F680}10.0.0.1"),
             "IP_REDACTED\u{1F680}IP_REDACTED\u{1F680}IP_REDACTED\u{1F680}IP_REDACTED"

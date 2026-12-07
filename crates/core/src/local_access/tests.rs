@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -10,27 +9,20 @@ use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::RawMatch;
 use crate::log_file::test_support::rules;
+use crate::test_support::TemporaryFolder;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
 
-static FOLDER_NUMBER: AtomicUsize = AtomicUsize::new(0);
-
 /// One settings folder and one clock for all runs of the program
 struct Computer {
-    settings_folder: PathBuf,
+    settings_folder: TemporaryFolder,
     now: DateTime<Utc>,
 }
 
 impl Computer {
     fn new() -> Self {
-        let settings_folder = std::env::temp_dir().join(format!(
-            "companion-core-local-access-{}-{}",
-            std::process::id(),
-            FOLDER_NUMBER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&settings_folder).unwrap();
         Self {
-            settings_folder,
+            settings_folder: TemporaryFolder::new("local-access"),
             now: DateTime::parse_from_rfc3339("2026-11-23T18:00:00.000Z")
                 .unwrap()
                 .with_timezone(&Utc),
@@ -43,11 +35,11 @@ impl Computer {
 
     fn file_path(&self) -> PathBuf {
         self.settings_folder
-            .join(format!("local_access_layer_{CITIZEN_ID}.json"))
+            .path(&format!("local_access_layer_{CITIZEN_ID}.json"))
     }
 
     fn load(&self) -> (LocalAccessLayer, Option<LoadProblem>) {
-        LocalAccessLayer::load(&self.settings_folder, CITIZEN_ID, &rules()).unwrap()
+        LocalAccessLayer::load(self.settings_folder.root(), CITIZEN_ID, &rules()).unwrap()
     }
 
     /// A run of the program after the `welcome` of the relay
@@ -70,12 +62,6 @@ impl Computer {
             game_environment: None,
             game_build: None,
         }
-    }
-}
-
-impl Drop for Computer {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.settings_folder);
     }
 }
 
@@ -112,7 +98,7 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
 #[test]
 fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     let computer = Computer::new();
-    assert!(LocalAccessLayer::load(&computer.settings_folder, "../other", &rules()).is_err());
+    assert!(LocalAccessLayer::load(computer.settings_folder.root(), "../other", &rules()).is_err());
 
     fs::write(
         computer.file_path(),

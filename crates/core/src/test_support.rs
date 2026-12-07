@@ -1,7 +1,7 @@
 //! The helpers of the unit tests of more than one module
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 static FOLDER_NUMBER: AtomicU32 = AtomicU32::new(0);
@@ -19,6 +19,10 @@ impl TemporaryFolder {
         ));
         fs::create_dir_all(&path).unwrap();
         Self(path)
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.0
     }
 
     pub(crate) fn path(&self, relative_path: &str) -> PathBuf {

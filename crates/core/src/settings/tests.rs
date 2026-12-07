@@ -1,26 +1,17 @@
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, Utc};
 
 use super::*;
+use crate::test_support::TemporaryFolder;
 
-static FOLDER_NUMBER: AtomicU32 = AtomicU32::new(0);
-
-fn create_parent_folder() -> PathBuf {
-    let parent = std::env::temp_dir().join(format!(
-        "companion-core-settings-{}-{}",
-        std::process::id(),
-        FOLDER_NUMBER.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir_all(&parent).unwrap();
-    parent
-}
-
-fn open_folder() -> SettingsFolder {
+/// The settings folder in a temporary parent folder, which the drop removes
+fn open_folder() -> (TemporaryFolder, SettingsFolder) {
+    let parent = TemporaryFolder::new("settings");
     let address = SamAddress::parse("http://localhost:3000").unwrap();
-    SettingsFolder::open_in(&create_parent_folder(), &address).unwrap()
+    let folder = SettingsFolder::open_in(parent.root(), &address).unwrap();
+    (parent, folder)
 }
 
 #[test]
@@ -84,7 +75,7 @@ fn accepts_http_only_for_a_loopback_host() {
 
 #[test]
 fn keeps_the_runtime_id_of_the_first_start() {
-    let folder = open_folder();
+    let (_parent, folder) = open_folder();
     let file = SettingsFile::new(&folder);
 
     let first_start = file.load();
@@ -124,7 +115,7 @@ fn keeps_the_runtime_id_of_the_first_start() {
 
 #[test]
 fn replaces_a_broken_file_with_the_defaults() {
-    let folder = open_folder();
+    let (_parent, folder) = open_folder();
     let path = folder.path().join("settings.json");
     fs::write(&path, "{\"version\": 1, \"runtime_id\": \"not an id\"}").unwrap();
     let file = SettingsFile::new(&folder);
@@ -143,7 +134,7 @@ fn replaces_a_broken_file_with_the_defaults() {
 
 #[test]
 fn refuses_a_second_copy_for_the_same_folder() {
-    let folder = open_folder();
+    let (_parent, folder) = open_folder();
 
     let lock = folder.lock_single_copy().unwrap();
     assert!(matches!(
