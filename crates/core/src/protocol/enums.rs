@@ -34,8 +34,6 @@ macro_rules! protocol_enum {
             /// All values in the order of the declaration
             pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
-            pub const COUNT: usize = Self::ALL.len();
-
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $value,)+

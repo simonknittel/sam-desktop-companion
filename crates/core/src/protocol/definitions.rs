@@ -154,13 +154,13 @@ pub struct RelayLimits {
 /// of this module has its definition, thus the getters cannot fail.
 #[derive(Clone, Debug)]
 pub struct SharedDefinitions {
-    close_codes: [u16; RelayCloseReason::COUNT],
-    reconnect_after_close: [bool; RelayCloseReason::COUNT],
+    close_codes: [u16; RelayCloseReason::ALL.len()],
+    reconnect_after_close: [bool; RelayCloseReason::ALL.len()],
     reconnect_after_close_without_reason: bool,
-    capabilities: [CapabilityDefinition; CapabilityId::COUNT],
+    capabilities: [CapabilityDefinition; CapabilityId::ALL.len()],
     log_entries_limits: FeedLimits,
     grpc_frame_limits: GrpcFrameLimits,
-    connectors: [ConnectorDefinition; ConnectorId::COUNT],
+    connectors: [ConnectorDefinition; ConnectorId::ALL.len()],
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
@@ -248,7 +248,7 @@ impl SharedDefinitions {
         let protocol: ProtocolFile = parse_file(PROTOCOL_FILE, PROTOCOL_JSON)?;
         let catalog: CatalogFile = parse_file(CATALOG_FILE, CATALOG_JSON)?;
 
-        let close_codes = collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::COUNT }>(
+        let close_codes = collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::ALL.len() }>(
             protocol
                 .close_reasons
                 .iter()
@@ -256,14 +256,14 @@ impl SharedDefinitions {
             "close code",
         )?;
         let reconnect_after_close =
-            collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::COUNT }>(
+            collect_by_variant::<RelayCloseReason, _, { RelayCloseReason::ALL.len() }>(
                 protocol
                     .close_reasons
                     .iter()
                     .map(|entry| (entry.reason.clone(), entry.reconnect)),
                 "reconnect rule",
             )?;
-        let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::COUNT }>(
+        let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::ALL.len() }>(
             catalog.capabilities.iter().filter_map(|entry| {
                 let id = CapabilityId::from_protocol_value(&entry.id)?;
                 Some((
@@ -291,7 +291,7 @@ impl SharedDefinitions {
                 name: "feed capability",
                 value: CapabilityId::LogEntries.as_str(),
             })?;
-        let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::COUNT }>(
+        let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::ALL.len() }>(
             catalog.connectors.iter().filter_map(|entry| {
                 let id = ConnectorId::from_protocol_value(&entry.id)?;
                 Some((

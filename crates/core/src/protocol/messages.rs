@@ -15,7 +15,11 @@ use super::enums::{
 use super::values::{
     ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
-use crate::channel::CHANNEL_PROTOCOL_VERSION;
+
+/// The protocol version of the messages of this program. It is a part of
+/// this program, not of the shared definitions: a newer relay service does
+/// not change the messages that this program can read.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {

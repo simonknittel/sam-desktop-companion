@@ -22,16 +22,17 @@ pub use definitions::{
     RelayLimits, SharedDefinitions,
 };
 pub use enums::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, UpMessageType,
+    AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
+};
+pub(crate) use messages::{
+    AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, GrpcFramesContent,
+    HeartbeatContent, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 pub use messages::{
-    AcknowledgementContent, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
-    CapabilityRule, CloseReasonContent, ConnectorRule, DownMessage, DownMessageBody,
-    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysContent, FeedEntryKeysRequestContent,
-    GameContext, GrpcFrame, GrpcFramesContent, HeartbeatContent, HelloContent,
-    LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
-    WelcomeContent,
+    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CHANNEL_PROTOCOL_VERSION,
+    CapabilityRule, ConnectorRule, FeedEntriesContent, FeedEntriesSource,
+    FeedEntryKeysRequestContent, GameContext, GrpcFrame, HelloContent, LocalAccessLayerSummary,
+    LogEntry,
 };
 pub(crate) use parse::parse_down_message;
 pub use values::{

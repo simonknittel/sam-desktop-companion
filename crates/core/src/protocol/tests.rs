@@ -5,15 +5,15 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::enums::{DownMessageType, UpMessageType};
 use super::up_parse::{
     MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, parse_up_message,
 };
 use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, DownMessageType, RelayCloseReason,
-    RuntimeKind, SharedDefinitions, UpMessageType, parse_down_message,
+    AcknowledgementErrorCode, CHANNEL_PROTOCOL_VERSION, CapabilityId, ConnectorId,
+    RelayCloseReason, RuntimeKind, SharedDefinitions, parse_down_message,
 };
-use crate::channel::CHANNEL_PROTOCOL_VERSION;
 use crate::log_file::test_support::rules;
 
 const PROTOCOL_MESSAGE_CASES: &str =

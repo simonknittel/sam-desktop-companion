@@ -36,12 +36,6 @@ use crate::protocol::{
 pub use socket::RelayUrl;
 pub use timings::ChannelTimings;
 
-/// The protocol version of the desktop companion. Version 5 announces the
-/// switch of the gRPC connector in `connector_rules`. It is a part of this
-/// program, not of the shared definitions: a newer relay service does not
-/// change the messages that this program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
-
 /// The commands that wait for the channel task
 const COMMAND_CAPACITY: usize = 64;
 

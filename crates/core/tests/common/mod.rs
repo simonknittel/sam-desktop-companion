@@ -8,12 +8,11 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use companion_core::channel::{
-    CHANNEL_PROTOCOL_VERSION, ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource,
-    RelayUrl,
+    ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl,
 };
 use companion_core::protocol::{
-    AcknowledgementErrorCode, ConnectionToken, FeedEntryKey, MessageId, RelayCloseReason,
-    SharedDefinitions,
+    AcknowledgementErrorCode, CHANNEL_PROTOCOL_VERSION, ConnectionToken, FeedEntryKey, MessageId,
+    RelayCloseReason, SharedDefinitions,
 };
 use futures_util::SinkExt;
 use serde_json::{Value, json};
