@@ -151,9 +151,10 @@ run_in_container --network none \
     "$image_tag" bash /work/source/scripts/linux-release/build-in-container.sh build
 
 # The build manifest: the values of the build in the container, the commit
-# and the pins
-python3 -I scripts/linux-release/write-build-manifest.py \
-    "$output_folder/build-values.txt" linux-toolchain.json "$commit" \
+# and the pins. The files of the commit, because the working tree can change
+# during the build.
+python3 -I "$work_folder/source/scripts/linux-release/write-build-manifest.py" \
+    "$output_folder/build-values.txt" "$work_folder/source/linux-toolchain.json" "$commit" \
     "$output_folder/sam-desktop-companion-linux-build.json"
 rm -- "$output_folder/build-values.txt"
 
