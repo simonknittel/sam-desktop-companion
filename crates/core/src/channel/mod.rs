@@ -72,8 +72,8 @@ pub enum ConnectionTokenError {
 }
 
 /// Gives a new connection token and the URL of the relay service, for the
-/// `hello` and for each renewal. The channel stops a request after
-/// [`ChannelTimings::token_request_timeout`].
+/// `hello` and for each renewal. The channel stops a request after a time
+/// limit.
 pub trait ConnectionTokenSource: Send + Sync + 'static {
     fn request_connection_token(
         &self,

@@ -28,6 +28,10 @@ use super::socket::{
     OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
     open_socket, split_socket,
 };
+use super::timings::{
+    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, TOKEN_REQUEST_TIMEOUT, handshake_timeout,
+    heartbeat_interval, write_timeout,
+};
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
     ChannelCloseReason, ChannelCommand, ChannelConfiguration, ChannelEvent, ChannelState,
@@ -93,13 +97,13 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest, timings: &ChannelTimings) -> Self {
+    fn new(token_request: TokenRequest) -> Self {
         Self {
             // One less of burst than the relay service accepts, like the
             // uploads
             announce_rate_limiter: RateLimiter::new(
-                timings.announce_interval,
-                timings.announce_burst_size.saturating_sub(1),
+                ANNOUNCE_INTERVAL,
+                ANNOUNCE_BURST_SIZE.saturating_sub(1),
             ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
@@ -720,19 +724,21 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn request_token(&self) -> TokenRequest {
         let token_source = Arc::clone(&self.token_source);
-        let timeout = self.timings.token_request_timeout;
         TokenRequest {
             requested_at: Instant::now(),
             future: Box::pin(async move {
-                tokio::time::timeout(timeout, token_source.request_connection_token())
-                    .await
-                    .unwrap_or(Err(ConnectionTokenError::Temporary))
+                tokio::time::timeout(
+                    TOKEN_REQUEST_TIMEOUT,
+                    token_source.request_connection_token(),
+                )
+                .await
+                .unwrap_or(Err(ConnectionTokenError::Temporary))
             }),
         }
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token(), &self.timings));
+        self.connection = Some(Connection::new(self.request_token()));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }
@@ -751,7 +757,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             Arc::clone(&self.tls_configuration),
             self.definitions.relay_limits().maximum_message_bytes,
         );
-        let handshake_deadline = Instant::now() + self.timings.handshake_timeout;
+        let handshake_deadline =
+            Instant::now() + handshake_timeout(self.definitions.relay_limits());
         if let Some(connection) = self.connection.as_mut() {
             connection.stage = ConnectionStage::Opening {
                 socket,
@@ -770,7 +777,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 return;
             }
         };
-        let (reader, writer) = split_socket(socket, self.timings.write_timeout);
+        let (reader, writer) = split_socket(socket, write_timeout(self.definitions.relay_limits()));
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -840,7 +847,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         connection.is_welcomed = true;
         connection.handshake_deadline = None;
-        connection.heartbeat_at = Some(now + self.timings.heartbeat_interval);
+        connection.heartbeat_at = Some(now + heartbeat_interval(self.definitions.relay_limits()));
         connection.schedule_token_timers(&self.timings, now);
         self.send_announcement();
 
@@ -868,7 +875,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let heartbeat = UpMessage::new(UpMessageBody::Heartbeat(HeartbeatContent {}));
         connection.outstanding_heartbeat_id = Some(heartbeat.id.clone());
         connection.send(&heartbeat);
-        connection.heartbeat_at = Some(now + self.timings.heartbeat_interval);
+        connection.heartbeat_at = Some(now + heartbeat_interval(self.definitions.relay_limits()));
     }
 
     fn renew_token(&mut self) {
