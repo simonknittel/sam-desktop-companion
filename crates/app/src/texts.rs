@@ -2,8 +2,6 @@
 //! sharing popover of SAM. A text that talks about the browser in the popover
 //! has its own text here.
 
-use std::path::Path;
-
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
 use companion_core::grpc::GrpcConnection;
 use companion_core::login::{
@@ -135,14 +133,6 @@ pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
         OlderEntriesError::Expired => {
             "Die Anzahl hat sich geändert. Zähle die Einträge neu und bestätige noch einmal."
         }
-    }
-}
-
-/// The full path, also for a folder that cannot be read
-pub fn folder_text(path: Option<&Path>) -> String {
-    match path {
-        None => "Nicht ausgewählt".to_owned(),
-        Some(path) => path.display().to_string(),
     }
 }
 

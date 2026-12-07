@@ -10,7 +10,7 @@ use gpui_kit::{
 use super::MainWindow;
 use super::components::{note, secondary_text, section, switch_row, truncated_text};
 use crate::companion::Companion;
-use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone, folder_text};
+use crate::texts::{INSTALLATION_FOLDER_HINT_TEXT, NoteTone};
 use crate::theme::SamColors;
 use crate::tray;
 
@@ -28,20 +28,21 @@ impl MainWindow {
             .into_any_element()
     }
 
+    /// The tab shows only after the onboarding, thus with a folder
     fn render_folder_section(&self, companion: &Companion, cx: &App) -> impl IntoElement {
         let change = self.render_change_folder_button(cx).into_any_element();
 
         section("Star-Citizen-Ordner", Some(change), true, cx)
-            .child(
+            .children(companion.installation_folder().map(|folder| {
                 div()
                     .flex()
                     .text_sm()
                     .text_color(SamColors::secondary_text())
                     .child(truncated_text(
                         "installation-folder",
-                        folder_text(companion.installation_folder()).into(),
-                    )),
-            )
+                        folder.display().to_string().into(),
+                    ))
+            }))
             .child(secondary_text(INSTALLATION_FOLDER_HINT_TEXT))
             .children(self.render_folder_selection_note(cx))
     }
