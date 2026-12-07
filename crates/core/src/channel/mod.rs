@@ -5,8 +5,8 @@
 //! handshake and the announcement, the heartbeats, the token renewal, the
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
-//! request for the keys of the own feed entries of protocol version 2, and
-//! the upload of the frames of the gRPC connector of protocol version 4.
+//! request for the keys of the own feed entries, and the upload of the frames
+//! of the gRPC connector.
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the

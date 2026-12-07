@@ -152,7 +152,7 @@ pub struct LogEntry {
 }
 
 /// The keys of the own entries that the relay service has, for a time window
-/// on the time of the observation. Protocol version 2.
+/// on the time of the observation
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FeedEntryKeysRequestContent {
     pub capability_id: CapabilityId,
@@ -207,8 +207,8 @@ impl std::fmt::Debug for GrpcFrame {
     }
 }
 
-/// The content of `grpc_frames` (protocol version 4): the frames in the
-/// order of their arrival, all of one game
+/// The content of `grpc_frames`: the frames in the order of their arrival,
+/// all of one game
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct GrpcFramesContent {
     pub connector_id: ConnectorId,
@@ -228,7 +228,6 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
-    /// Protocol version 4
     GrpcFrames(GrpcFramesContent),
 }
 
@@ -321,7 +320,7 @@ impl AcknowledgementContent {
     }
 }
 
-/// The answer to an accepted `feed_entry_keys_request`. Protocol version 2.
+/// The answer to an accepted `feed_entry_keys_request`
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize))]
 pub struct FeedEntryKeysContent {

@@ -84,7 +84,6 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
-        /// Since protocol version 4
         GrpcFrames = "grpc_frames",
     }
 }
