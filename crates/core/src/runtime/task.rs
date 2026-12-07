@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::future::pending;
 use std::io;
 use std::net::SocketAddr;
-use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -365,6 +364,15 @@ enum Event {
     GrpcFrame(Option<ObservedGrpcFrame>),
 }
 
+/// What the loop does after an event
+enum NextStep {
+    PublishSnapshot,
+    /// The event changed no value of the snapshot. Thus the loop does not
+    /// make a snapshot to compare it.
+    SkipSnapshot,
+    Quit,
+}
+
 /// Starts the channel task and the runtime task on the current tokio runtime
 pub(super) fn spawn<Source: ConnectionTokenSource>(
     configuration: RuntimeConfiguration,
@@ -550,10 +558,11 @@ impl RuntimeTask {
                 frame = wait_for_grpc_frame(&mut self.grpc_frames) => Event::GrpcFrame(frame),
             };
 
-            if self.handle_event(event).await.is_break() {
-                break;
+            match self.handle_event(event).await {
+                NextStep::PublishSnapshot => self.publish_snapshot(&snapshot),
+                NextStep::SkipSnapshot => {}
+                NextStep::Quit => break,
             }
-            self.publish_snapshot(&snapshot);
         }
 
         // The drop of the handle ends the channel task, and the channel task
@@ -563,11 +572,11 @@ impl RuntimeTask {
         while channel_state.changed().await.is_ok() {}
     }
 
-    async fn handle_event(&mut self, event: Event) -> ControlFlow<()> {
+    async fn handle_event(&mut self, event: Event) -> NextStep {
         match event {
             Event::Command(Some(command)) => return self.handle_command(command).await,
             // All handles of the runtime are dropped
-            Event::Command(None) => return ControlFlow::Break(()),
+            Event::Command(None) => return NextStep::Quit,
             Event::ChannelState(true) => {
                 let state = *self.channel_state_receiver.borrow_and_update();
                 self.handle_channel_state(state).await;
@@ -579,13 +588,19 @@ impl RuntimeTask {
             Event::ReadTimer => self.start_read(),
             Event::GrpcState(true) => self.handle_grpc_state().await,
             Event::GrpcState(false) => self.handle_grpc_end().await,
-            Event::GrpcFrame(Some(frame)) => self.handle_grpc_frame(frame).await,
+            // The game sends approximately 16 to 19 frames each second. Only
+            // a new state of the connector changes the snapshot.
+            Event::GrpcFrame(Some(frame)) => {
+                if !self.handle_grpc_frame(frame).await {
+                    return NextStep::SkipSnapshot;
+                }
+            }
             Event::GrpcFrame(None) => self.grpc_frames = None,
         }
-        ControlFlow::Continue(())
+        NextStep::PublishSnapshot
     }
 
-    async fn handle_command(&mut self, command: RuntimeCommand) -> ControlFlow<()> {
+    async fn handle_command(&mut self, command: RuntimeCommand) -> NextStep {
         match command {
             RuntimeCommand::SelectInstallationFolder(path) => {
                 self.select_installation_folder(path).await;
@@ -608,9 +623,9 @@ impl RuntimeTask {
                 self.confirm_older_entries(request_id).await
             }
             RuntimeCommand::CancelOlderEntries => self.cancel_older_entries(),
-            RuntimeCommand::Quit => return ControlFlow::Break(()),
+            RuntimeCommand::Quit => return NextStep::Quit,
         }
-        ControlFlow::Continue(())
+        NextStep::PublishSnapshot
     }
 
     fn create_snapshot(&self) -> RuntimeSnapshot {
@@ -851,8 +866,9 @@ impl RuntimeTask {
     /// The connector publishes the state of a connection before its first
     /// frame. Thus the announcement with the connector goes to the channel
     /// before the frame, also when the loop takes the frame first. The
-    /// channel asks the local access layer.
-    async fn handle_grpc_frame(&mut self, frame: ObservedGrpcFrame) {
+    /// channel asks the local access layer. True when it handled a new state
+    /// of the connector.
+    async fn handle_grpc_frame(&mut self, frame: ObservedGrpcFrame) -> bool {
         let has_new_state = self
             .grpc_state
             .as_ref()
@@ -862,6 +878,7 @@ impl RuntimeTask {
         }
         // The channel task stops only when the runtime drops its handle
         let _ = self.channel.observe_grpc_frame(frame).await;
+        has_new_state
     }
 
     /// The connector task ended. The runtime handled its last state before.
