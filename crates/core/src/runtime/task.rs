@@ -114,10 +114,10 @@ struct FolderRead {
 
 /// The request for older entries, with the values that the snapshot does not
 /// show
-#[derive(Default)]
 enum OlderEntriesStage {
-    #[default]
-    Idle,
+    /// `Idle`, `Uploading`, `Done` or `Failed`: the snapshot shows all their
+    /// values
+    Shown(OlderEntriesState),
     /// Waits for a complete read that includes the window
     Reading {
         id: OlderEntriesRequestId,
@@ -135,23 +135,19 @@ enum OlderEntriesStage {
         entries: Vec<Arc<RawMatch>>,
         counts_by_type: BTreeMap<String, usize>,
     },
-    Uploading {
-        id: OlderEntriesRequestId,
-        entry_count: usize,
-        uploaded_count: usize,
-    },
-    Done {
-        id: OlderEntriesRequestId,
-        entry_count: usize,
-        uploaded_count: usize,
-    },
-    Failed {
-        id: OlderEntriesRequestId,
-        error: OlderEntriesError,
-    },
+}
+
+impl Default for OlderEntriesStage {
+    fn default() -> Self {
+        Self::Shown(OlderEntriesState::Idle)
+    }
 }
 
 impl OlderEntriesStage {
+    fn failed(request_id: OlderEntriesRequestId, error: OlderEntriesError) -> Self {
+        Self::Shown(OlderEntriesState::Failed { request_id, error })
+    }
+
     fn relay_check(&mut self) -> Option<&mut KeyCheck> {
         match self {
             Self::CheckingRelay { relay_check, .. } => Some(relay_check),
@@ -165,13 +161,13 @@ impl OlderEntriesStage {
             Self::Reading { id, .. }
             | Self::CheckingRelay { id, .. }
             | Self::WaitingForConfirmation { id, .. } => Some(*id),
-            Self::Idle | Self::Uploading { .. } | Self::Done { .. } | Self::Failed { .. } => None,
+            Self::Shown(_) => None,
         }
     }
 
     fn to_state(&self, layer: &LocalAccessLayer) -> OlderEntriesState {
         match self {
-            Self::Idle => OlderEntriesState::Idle,
+            Self::Shown(state) => state.clone(),
             Self::Reading { id, window } | Self::CheckingRelay { id, window, .. } => {
                 OlderEntriesState::Counting {
                     request_id: *id,
@@ -192,28 +188,6 @@ impl OlderEntriesStage {
                     .map(|(_, count)| count)
                     .sum(),
                 counts_by_type: counts_by_type.clone(),
-            },
-            Self::Uploading {
-                id,
-                entry_count,
-                uploaded_count,
-            } => OlderEntriesState::Uploading {
-                request_id: *id,
-                entry_count: *entry_count,
-                uploaded_count: *uploaded_count,
-            },
-            Self::Done {
-                id,
-                entry_count,
-                uploaded_count,
-            } => OlderEntriesState::Done {
-                request_id: *id,
-                entry_count: *entry_count,
-                uploaded_count: *uploaded_count,
-            },
-            Self::Failed { id, error } => OlderEntriesState::Failed {
-                request_id: *id,
-                error: *error,
             },
         }
     }
@@ -482,7 +456,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         channel_state: ChannelState::default(),
         outbox: Outbox::default(),
         ledger: ChannelLedger::default(),
-        older: OlderEntriesStage::Idle,
+        older: OlderEntriesStage::default(),
         last_older_request_number: 0,
         default_grpc_address: configuration.default_grpc_address,
         grpc_connector: None,
@@ -1048,10 +1022,7 @@ impl RuntimeTask {
                         .await;
                 }
                 if let OlderEntriesStage::Reading { id, .. } = self.older {
-                    self.older = OlderEntriesStage::Failed {
-                        id,
-                        error: OlderEntriesError::ReadFailed,
-                    };
+                    self.older = OlderEntriesStage::failed(id, OlderEntriesError::ReadFailed);
                 }
             }
         }
@@ -1181,11 +1152,13 @@ impl RuntimeTask {
         match event {
             ChannelEvent::EntriesAccepted { entry_count } => {
                 let settled = self.ledger.settle(entry_count);
-                if let OlderEntriesStage::Uploading {
-                    id, uploaded_count, ..
-                } = &mut self.older
+                if let OlderEntriesStage::Shown(OlderEntriesState::Uploading {
+                    request_id,
+                    uploaded_count,
+                    ..
+                }) = &mut self.older
                 {
-                    let kind = UploadKind::Confirmed(*id);
+                    let kind = UploadKind::Confirmed(*request_id);
                     *uploaded_count += settled
                         .iter()
                         .filter(|(settled_kind, _)| *settled_kind == kind)
@@ -1224,17 +1197,11 @@ impl RuntimeTask {
         self.last_older_request_number += 1;
         let id = OlderEntriesRequestId(self.last_older_request_number);
         if self.folder_state.path().is_none() {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::NoInstallationFolder,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::NoInstallationFolder);
             return;
         }
         if !self.can_upload() {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::RelayNotAvailable,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::RelayNotAvailable);
             return;
         }
 
@@ -1259,7 +1226,7 @@ impl RuntimeTask {
         if let OlderEntriesStage::Reading { id, .. } = self.older
             && id == read_request_id
         {
-            self.older = OlderEntriesStage::Failed { id, error };
+            self.older = OlderEntriesStage::failed(id, error);
         }
     }
 
@@ -1295,10 +1262,7 @@ impl RuntimeTask {
             .pruned_until()
             .is_some_and(|pruned_until| window.start.is_none_or(|start| start <= pruned_until));
         if is_above_memory_limit {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::TooManyEntries,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::TooManyEntries);
             return;
         }
 
@@ -1337,10 +1301,7 @@ impl RuntimeTask {
             return;
         };
         let Some(relay_keys) = keys.ok().flatten() else {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::RelayCheckFailed,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::RelayCheckFailed);
             return;
         };
 
@@ -1368,52 +1329,49 @@ impl RuntimeTask {
             return;
         };
         if !self.can_upload() {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::RelayNotAvailable,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::RelayNotAvailable);
             return;
         }
 
         let mut entries = entries;
         entries.retain(|entry| lock(&self.layer).permits_upload(&entry.entry_type));
-        self.older = OlderEntriesStage::Uploading {
-            id,
+        self.older = OlderEntriesStage::Shown(OlderEntriesState::Uploading {
+            request_id: id,
             entry_count: entries.len(),
             uploaded_count: 0,
-        };
+        });
         self.enqueue(entries, UploadKind::Confirmed(id)).await;
         self.complete_older_entries_upload();
     }
 
     fn cancel_older_entries(&mut self) {
         match self.older {
-            OlderEntriesStage::Uploading { id, .. } => {
-                self.outbox.remove(UploadKind::Confirmed(id));
+            OlderEntriesStage::Shown(OlderEntriesState::Uploading { request_id, .. }) => {
+                self.outbox.remove(UploadKind::Confirmed(request_id));
                 self.complete_older_entries_upload();
             }
-            _ => self.older = OlderEntriesStage::Idle,
+            _ => self.older = OlderEntriesStage::default(),
         }
     }
 
     /// The upload is done when no entry of the request waits in the outbox or
     /// in the channel
     fn complete_older_entries_upload(&mut self) {
-        let OlderEntriesStage::Uploading {
-            id,
+        let OlderEntriesStage::Shown(OlderEntriesState::Uploading {
+            request_id,
             entry_count,
             uploaded_count,
-        } = self.older
+        }) = self.older
         else {
             return;
         };
-        let kind = UploadKind::Confirmed(id);
+        let kind = UploadKind::Confirmed(request_id);
         if self.outbox.count_of(kind) == 0 && self.ledger.count_of(kind) == 0 {
-            self.older = OlderEntriesStage::Done {
-                id,
+            self.older = OlderEntriesStage::Shown(OlderEntriesState::Done {
+                request_id,
                 entry_count,
                 uploaded_count,
-            };
+            });
         }
     }
 
@@ -1421,10 +1379,7 @@ impl RuntimeTask {
     /// confirmation
     fn expire_older_entries_request(&mut self) {
         if let Some(id) = self.older.pending_id() {
-            self.older = OlderEntriesStage::Failed {
-                id,
-                error: OlderEntriesError::Expired,
-            };
+            self.older = OlderEntriesStage::failed(id, OlderEntriesError::Expired);
         }
     }
 }
