@@ -20,7 +20,7 @@ use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
 use crate::channel::ObservedGrpcFrame;
-use crate::protocol::{GameContext, GrpcFrame, IsoDateTime};
+use crate::protocol::{GrpcFrame, IsoDateTime};
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
 
@@ -81,7 +81,7 @@ enum StreamEnd {
 fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) {
     let new_state = GrpcConnectorState {
         connection,
-        game: None,
+        connected_folder: None,
     };
     state.send_if_modified(|current| {
         let is_changed = *current != new_state;
@@ -229,11 +229,7 @@ async fn read_stream(
             }
             Err(_) => return StreamEnd::NotReached,
         };
-    let context = Arc::new(GameContext {
-        game_environment: game.game_environment.clone(),
-        game_build: game.game_build.clone(),
-        game_version: game.game_version.clone(),
-    });
+    let context = Arc::new(game.context.clone());
     // The connector is connected to the game only with the first valid
     // message
     let mut has_frames = false;
@@ -281,7 +277,7 @@ async fn read_stream(
                 tracing::info!("the gRPC connector is connected to the game");
                 output.state.send_modify(|current| {
                     current.connection = GrpcConnection::Connected;
-                    current.game = Some(game.clone());
+                    current.connected_folder = game.environment_folder.clone();
                 });
             }
             let Some(observed_at) = observed_at.clone() else {

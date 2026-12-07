@@ -123,7 +123,7 @@ pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
 
 pub fn older_entries_error_text(error: OlderEntriesError) -> &'static str {
     match error {
-        OlderEntriesError::NotRunning => NOT_RUNNING_TEXT,
+        OlderEntriesError::NoInstallationFolder => NOT_RUNNING_TEXT,
         OlderEntriesError::RelayNotAvailable => RELAY_NOT_AVAILABLE_TEXT,
         OlderEntriesError::ReadFailed => "Die Log-Dateien konnten nicht gelesen werden.",
         OlderEntriesError::TooManyEntries => {

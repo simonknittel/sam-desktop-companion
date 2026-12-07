@@ -83,9 +83,9 @@ pub enum UserConfigurationWrite {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeStatus {
-    /// The runtime does not read the log files: it has no installation
-    /// folder, or it quit. Without an installation folder, the runtime still
-    /// connects to SAM and runs the gRPC connector.
+    /// The runtime does not read the log files, because it has no
+    /// installation folder. It still connects to SAM and runs the gRPC
+    /// connector.
     Stopped,
     /// The runtime runs, but its first read of the log files is not complete
     /// yet. The first read takes the files that can hold lines since the
@@ -188,17 +188,17 @@ pub enum OlderEntriesState {
         counts_by_type: BTreeMap<String, usize>,
     },
     /// The channel uploads the entries in batches at the rate of the relay
-    /// service. A stop drops the entries that did not go up yet: then the
-    /// upload is `Done`.
+    /// service. A different installation folder drops the entries that did
+    /// not go up yet: then the upload is `Done`.
     Uploading {
         request_id: OlderEntriesRequestId,
         entry_count: usize,
         uploaded_count: usize,
     },
     /// `uploaded_count` is less than `entry_count` when entries did not go
-    /// up, for example after a cancel, after a stop, after the owner turned
-    /// their type off, after the switch of the organization, or after the
-    /// end of the connection
+    /// up, for example after a cancel, after a different installation
+    /// folder, after the owner turned their type off, after the switch of the
+    /// organization, or after the end of the connection
     Done {
         request_id: OlderEntriesRequestId,
         entry_count: usize,
@@ -212,9 +212,8 @@ pub enum OlderEntriesState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OlderEntriesError {
-    /// The runtime does not read the log files: it has no installation
-    /// folder, or it quit
-    NotRunning,
+    /// The runtime has no installation folder
+    NoInstallationFolder,
     /// The connection to SAM ended: no relay service, a refused token or an
     /// ended login (see `RuntimeSnapshot::channel`)
     RelayNotAvailable,

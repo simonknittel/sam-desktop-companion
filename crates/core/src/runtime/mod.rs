@@ -14,8 +14,8 @@
 //!   [`RuntimeSnapshot`], the state that the UI shows.
 //! - `RuntimeHandle::send` sends a [`RuntimeCommand`]. It does not block and
 //!   does not need tokio, thus the UI thread can call it.
-//! - `RuntimeHandle::quit` ends the reading and waits until the runtime
-//!   task ended.
+//! - `RuntimeHandle::quit` ends the runtime and waits until the runtime
+//!   task and its connection to SAM ended.
 //!
 //! The program keeps the installation folder in its own settings
 //! (`Settings::installation_folder`): it gives the folder in
@@ -145,8 +145,8 @@ impl RuntimeHandle {
         self.commands.send(command).map_err(|_| RuntimeStoppedError)
     }
 
-    /// Ends the reading, and waits until the runtime task ended. Call it
-    /// before the program exits.
+    /// Ends the runtime, and waits until the runtime task and its connection
+    /// to SAM ended. Call it before the program exits.
     pub async fn quit(&self) {
         let mut snapshot = self.snapshot.clone();
         if self.send(RuntimeCommand::Quit).is_err() {

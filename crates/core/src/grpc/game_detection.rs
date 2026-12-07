@@ -13,11 +13,12 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
-use super::user_configuration::{UserConfigurationState, read_user_configuration};
+use super::user_configuration::read_port;
 use crate::log_file::{
     BUILD_MANIFEST_FILE_NAME, HeaderField, LIVE_LOG_FILE_NAME, LogFileHeaderRule,
     list_environment_folders,
 };
+use crate::protocol::GameContext;
 use crate::text_file::{read_small_file, split_byte_order_mark};
 
 /// Far above the size of a `build_manifest.id` (approximately 400 bytes)
@@ -29,18 +30,11 @@ pub struct DetectedGame {
     /// The port of `USER.cfg` of the environment folder, else the default
     /// port
     pub address: SocketAddr,
-    /// The name of the environment folder, for example `LIVE`. None without
-    /// an environment folder with `Game.log`, or for a name that the header
-    /// rule of the log files refuses.
-    pub game_environment: Option<String>,
-    /// `RequestedP4ChangeNum` of `build_manifest.id` of the environment
-    /// folder, for example `13220821`. None without the value, or for a
-    /// number that the header rule of the log files refuses.
-    pub game_build: Option<String>,
-    /// `Version` of `build_manifest.id` of the environment folder, for
-    /// example `4.10.201.48085`. None without the value, or for a version
-    /// that the check of the shared definitions refuses.
-    pub game_version: Option<String>,
+    /// The game of the environment folder. Each value is None without an
+    /// environment folder with `Game.log`, without the value, or for a value
+    /// that its check refuses: the header rule of the log files for the
+    /// environment and the build, the shared definitions for the version.
+    pub context: GameContext,
     /// The environment folder whose `Game.log` changed last. None without an
     /// environment folder with `Game.log`. It contains the name of the user:
     /// do not write it into a log.
@@ -66,9 +60,7 @@ impl GameFinder {
     pub(crate) fn default_game(&self) -> DetectedGame {
         DetectedGame {
             address: self.default_address,
-            game_environment: None,
-            game_build: None,
-            game_version: None,
+            context: GameContext::default(),
             environment_folder: None,
         }
     }
@@ -83,10 +75,7 @@ impl GameFinder {
             return self.default_game();
         };
 
-        let port = match read_user_configuration(&environment_folder) {
-            UserConfigurationState::Read(lines) => lines.port(),
-            UserConfigurationState::Missing | UserConfigurationState::NotReadable => None,
-        };
+        let port = read_port(&environment_folder);
         let accepts =
             |field: HeaderField, value: &str| self.header_rule.value_check(field).accepts(value);
         let manifest = read_build_manifest(&environment_folder);
@@ -95,17 +84,19 @@ impl GameFinder {
                 self.default_address.ip(),
                 port.unwrap_or(self.default_address.port()),
             ),
-            game_environment: environment_folder
-                .file_name()
-                .and_then(|name| name.to_str())
-                .filter(|name| accepts(HeaderField::GameEnvironment, name))
-                .map(str::to_owned),
-            game_build: manifest
-                .build
-                .filter(|build| accepts(HeaderField::GameBuild, build)),
-            game_version: manifest
-                .version
-                .filter(|version| self.header_rule.game_version_check().accepts(version)),
+            context: GameContext {
+                game_environment: environment_folder
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|name| accepts(HeaderField::GameEnvironment, name))
+                    .map(str::to_owned),
+                game_build: manifest
+                    .build
+                    .filter(|build| accepts(HeaderField::GameBuild, build)),
+                game_version: manifest
+                    .version
+                    .filter(|version| self.header_rule.game_version_check().accepts(version)),
+            },
             environment_folder: Some(environment_folder),
         }
     }
@@ -170,6 +161,7 @@ mod tests {
 
     use super::{DetectedGame, GameFinder};
     use crate::log_file::LogFileHeaderRule;
+    use crate::protocol::GameContext;
     use crate::test_support::TemporaryFolder;
 
     const DEFAULT_ADDRESS: SocketAddr =
@@ -223,9 +215,11 @@ mod tests {
     ) -> DetectedGame {
         DetectedGame {
             address: SocketAddr::new(DEFAULT_ADDRESS.ip(), port),
-            game_environment: environment.map(str::to_owned),
-            game_build: build.map(str::to_owned),
-            game_version: version.map(str::to_owned),
+            context: GameContext {
+                game_environment: environment.map(str::to_owned),
+                game_build: build.map(str::to_owned),
+                game_version: version.map(str::to_owned),
+            },
             environment_folder,
         }
     }

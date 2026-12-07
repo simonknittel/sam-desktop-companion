@@ -23,9 +23,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{ChannelStatus, RelayUrl};
-use companion_core::grpc::{
-    GrpcConnection, GrpcServerLines, GrpcTimings, PortLine, SwitchLine, UserConfigurationState,
-};
+use companion_core::grpc::{GrpcConnection, GrpcTimings, UserConfigurationState};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
     ConnectorId, FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
@@ -925,25 +923,39 @@ async fn only_the_entries_from_the_start_of_the_reading_go_up() {
     second_run.handle.quit().await;
 }
 
+/// The entries of a short disconnect wait for the reconnect. A type that the
+/// owner turns off during the reconnect stops its waiting entries.
 #[tokio::test]
-async fn an_entry_during_a_short_disconnect_goes_up_after_the_reconnect() {
+async fn the_entries_of_a_short_disconnect_go_up_after_the_reconnect_while_their_type_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let mut runtime = computer.spawn_runtime(&relay);
-    runtime.wait_for_live_read(&["joinPu"]).await;
+    runtime
+        .wait_for_live_read(&["joinPu", "fineNotification"])
+        .await;
 
     relay.change(|record| record.is_down = true);
     runtime
         .wait_for(|snapshot| snapshot.channel.status != ChannelStatus::Connected)
         .await;
     computer.write_line(&join_line(Utc::now(), 2101));
+    computer.write_line(&fine_line(Utc::now(), 2102));
     tokio::time::sleep(SETTLE_TIME).await;
-    assert_eq!(relay.record().received_count("port[2101]"), 0);
+    runtime.send(RuntimeCommand::SetLogEntryTypes {
+        entry_types: vec!["joinPu".to_owned()],
+        is_on: false,
+    });
+    runtime
+        .wait_for(|snapshot| !is_type_on(snapshot, "joinPu"))
+        .await;
+    assert!(relay.record().received.is_empty());
 
     relay.change(|record| record.is_down = false);
-    relay.wait_for(|record| record.has("port[2101]")).await;
+    relay.wait_for(|record| record.has("Fined 2102 UEC")).await;
     tokio::time::sleep(SETTLE_TIME).await;
-    assert_eq!(relay.record().received_count("port[2101]"), 1);
+    let record = relay.record();
+    assert_eq!(record.received_count("Fined 2102 UEC"), 1);
+    assert_eq!(record.received_count("port[2101]"), 0);
     runtime.handle.quit().await;
 }
 
@@ -1512,12 +1524,6 @@ fn environment<'snapshot>(
         .expect("the environment")
 }
 
-const COMPLETE_SERVER_LINES: GrpcServerLines = GrpcServerLines {
-    server_enabled: SwitchLine::On,
-    port: PortLine::Valid(2942),
-    telemetry_enabled: SwitchLine::On,
-};
-
 /// The connector takes the environment folder whose `Game.log` changed last
 /// (LIVE), the port of its `USER.cfg`, its build and its version. The
 /// batches of the connection have its environment, its build and its
@@ -1570,10 +1576,7 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     assert!(!environment(&snapshot, "PTU").is_connected);
     assert_eq!(
         environment(&snapshot, "LIVE").user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            port: PortLine::Valid(game.address.port()),
-            ..COMPLETE_SERVER_LINES
-        })
+        UserConfigurationState::On
     );
 
     relay
@@ -1702,10 +1705,7 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
         .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "TECH-PREVIEW"])
         .await;
     let tech_preview = environment(&snapshot, "TECH-PREVIEW");
-    assert_eq!(
-        tech_preview.user_configuration,
-        UserConfigurationState::Missing
-    );
+    assert_eq!(tech_preview.user_configuration, UserConfigurationState::Off);
     assert!(!tech_preview.is_connected);
     assert_eq!(snapshot.grpc.user_configuration_write, None);
 
@@ -1713,7 +1713,7 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     assert_eq!(write, UserConfigurationWrite::Done);
     assert_eq!(
         environment(&snapshot, "TECH-PREVIEW").user_configuration,
-        UserConfigurationState::Read(COMPLETE_SERVER_LINES)
+        UserConfigurationState::On
     );
     assert!(backup_copies(&tech_preview.folder).is_empty());
 
@@ -1729,22 +1729,14 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     let ptu_folder = environment(&snapshot, "PTU").folder.clone();
     assert_eq!(
         environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            server_enabled: SwitchLine::Missing,
-            port: PortLine::Valid(2943),
-            telemetry_enabled: SwitchLine::Missing,
-        })
+        UserConfigurationState::Off
     );
 
     let (write, snapshot) = set_grpc_server(&mut runtime, 2, &ptu_folder, true).await;
     assert_eq!(write, UserConfigurationWrite::Done);
-    let turned_on = GrpcServerLines {
-        port: PortLine::Valid(2943),
-        ..COMPLETE_SERVER_LINES
-    };
     assert_eq!(
         environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::Read(turned_on)
+        UserConfigurationState::On
     );
     let backups = backup_copies(&ptu_folder);
     assert_eq!(backups.len(), 1);
@@ -1758,11 +1750,7 @@ async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
     assert_eq!(write, UserConfigurationWrite::Done);
     assert_eq!(
         environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            server_enabled: SwitchLine::Off,
-            telemetry_enabled: SwitchLine::Off,
-            ..turned_on
-        })
+        UserConfigurationState::Off
     );
     assert_eq!(
         fs::read_to_string(ptu_folder.join("USER.cfg")).expect("the file"),
@@ -1807,11 +1795,7 @@ async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
     assert_eq!(write, UserConfigurationWrite::Failed);
     assert_eq!(
         environment(&snapshot, "HOTFIX").user_configuration,
-        UserConfigurationState::Read(GrpcServerLines {
-            server_enabled: SwitchLine::Missing,
-            port: PortLine::Missing,
-            telemetry_enabled: SwitchLine::Missing,
-        })
+        UserConfigurationState::Off
     );
     assert_eq!(
         fs::read_to_string(hotfix_folder.join("USER.cfg")).expect("the file"),

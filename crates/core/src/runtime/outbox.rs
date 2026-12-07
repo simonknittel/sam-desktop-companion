@@ -41,11 +41,11 @@ fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
 
 /// The entries of the runtime that wait for the channel, only in memory:
 /// also while there is no connection, until the `welcome` of the next
-/// connection. A quit or a crash loses them. The runtime gives the channel
-/// only a few batches at a time. Thus the rules of the local access layer
-/// apply again right before each send (a type that the owner turned off
-/// stops its entries), and a large request for older entries does not fill
-/// the queue of the channel.
+/// connection. A quit, a crash or a different installation folder loses
+/// them. The runtime gives the channel only a few batches at a time. Thus
+/// the rules of the local access layer apply again right before each send (a
+/// type that the owner turned off stops its entries), and a large request
+/// for older entries does not fill the queue of the channel.
 #[derive(Default)]
 pub(crate) struct Outbox {
     entries: VecDeque<(Arc<RawMatch>, UploadKind)>,

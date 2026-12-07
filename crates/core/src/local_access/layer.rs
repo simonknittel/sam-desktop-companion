@@ -17,8 +17,7 @@ use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayUploadState {
-    /// The program did not get the `welcome` of this connection yet, or the
-    /// channel connects again: the entries wait in the queue of the runtime
+    /// The program did not get a `welcome` since the start of the reading
     Unknown,
     /// The relay accepts the uploads
     Accepting,
@@ -75,7 +74,7 @@ pub struct LocalAccessLayer {
     rule_types: HashSet<String>,
     turned_on_at_by_type: TurnedOnAtByType,
     grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
-    /// None while the program does not read live
+    /// None before the start of the reading
     reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
 }
@@ -178,8 +177,8 @@ impl LocalAccessLayer {
         self.relay_state != RelayUploadState::Stopped && self.is_grpc_upload_on()
     }
 
-    /// The time since which the program reads live. None while it does not
-    /// read.
+    /// The time since which the program reads live. None before the start
+    /// of the reading.
     pub fn reads_live_since(&self) -> Option<DateTime<Utc>> {
         self.reads_live_since
     }
@@ -203,11 +202,6 @@ impl LocalAccessLayer {
         self.reads_live_since = Some(to_milliseconds(now));
     }
 
-    /// The program stops to read, for example at a sign-out or at a quit
-    pub fn stop_reading(&mut self) {
-        self.reads_live_since = None;
-    }
-
     /// What the relay told: the `welcome` of each connection and the switch.
     /// When the uploads start again after a switch, the program reads live
     /// from this time: the entries of the time before never go up
@@ -224,8 +218,8 @@ impl LocalAccessLayer {
 
     /// The entry goes up automatically. Ask for the entries of each read, and
     /// again for the waiting entries right before each send: a switch or a
-    /// type that turned off stops them. While the program waits for the
-    /// `welcome`, the entries can go up, and wait in the queue of the
+    /// type that turned off stops them. Until a `welcome`, also during a
+    /// reconnect, the entries can go up: they wait in the outbox of the
     /// runtime.
     pub fn goes_up_automatically(&self, entry: &RawMatch) -> bool {
         self.relay_state != RelayUploadState::Stopped && self.is_read_live(entry)

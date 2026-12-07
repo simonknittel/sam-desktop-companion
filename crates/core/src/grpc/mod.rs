@@ -12,16 +12,16 @@ mod game_detection;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
-pub(crate) use game_detection::DetectedGame;
 pub(crate) use game_detection::GameFinder;
+pub use user_configuration::UserConfigurationState;
 pub(crate) use user_configuration::{
     DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
     check_environment_folders, set_grpc_server,
 };
-pub use user_configuration::{GrpcServerLines, PortLine, SwitchLine, UserConfigurationState};
 
 /// The address of the gRPC interface of the game when `USER.cfg` of the
 /// environment folder has no valid port
@@ -81,7 +81,7 @@ impl Default for GrpcTimings {
 /// The connection of the connector to the game
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GrpcConnection {
-    /// The connector does not run, because the runtime does not run
+    /// The runtime did not start the connector yet
     #[default]
     Stopped,
     /// The first try after the start of the connector
@@ -105,9 +105,11 @@ pub enum GrpcConnection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GrpcConnectorState {
     pub(crate) connection: GrpcConnection,
-    /// The game of the connection. None while the connector is not
-    /// connected.
-    pub(crate) game: Option<DetectedGame>,
+    /// The environment folder of the game of the connection. None while the
+    /// connector is not connected, or without an environment folder with
+    /// `Game.log`. It contains the name of the user: do not write it into a
+    /// log.
+    pub(crate) connected_folder: Option<PathBuf>,
 }
 
 #[cfg(test)]

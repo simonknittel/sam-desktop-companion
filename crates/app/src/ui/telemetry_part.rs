@@ -40,7 +40,7 @@ impl TelemetryState {
     /// telemetry on, also with a file that the program cannot read.
     fn of(environment: &GrpcEnvironment) -> Self {
         let user_configuration = &environment.user_configuration;
-        if user_configuration.is_telemetry_on() {
+        if *user_configuration == UserConfigurationState::On {
             if environment.is_connected {
                 Self::Connected
             } else {
@@ -366,8 +366,6 @@ fn end_telemetry_change(view: &WeakEntity<MainWindow>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use companion_core::grpc::{GrpcServerLines, PortLine, SwitchLine};
-
     use super::*;
 
     fn environment(
@@ -384,34 +382,15 @@ mod tests {
 
     #[test]
     fn the_row_shows_the_telemetry_of_the_file_and_the_connection() {
-        let on_lines = GrpcServerLines {
-            server_enabled: SwitchLine::On,
-            port: PortLine::Valid(2942),
-            telemetry_enabled: SwitchLine::On,
-        };
-        let on = UserConfigurationState::Read(on_lines);
-        let off = UserConfigurationState::Read(GrpcServerLines {
-            server_enabled: SwitchLine::Off,
-            port: PortLine::Valid(2942),
-            telemetry_enabled: SwitchLine::Off,
-        });
+        let on = UserConfigurationState::On;
+        let off = UserConfigurationState::Off;
         let state = |user_configuration, is_connected| {
             TelemetryState::of(&environment(user_configuration, is_connected))
         };
 
         assert_eq!(state(on, true), TelemetryState::Connected);
         assert_eq!(state(on, false), TelemetryState::NotConnected);
-        // The game takes the default port, like the connector
-        for port in [PortLine::Missing, PortLine::NotValid] {
-            let without_port = UserConfigurationState::Read(GrpcServerLines { port, ..on_lines });
-            assert_eq!(state(without_port, true), TelemetryState::Connected);
-            assert_eq!(state(without_port, false), TelemetryState::NotConnected);
-        }
         assert_eq!(state(off, false), TelemetryState::Off);
-        assert_eq!(
-            state(UserConfigurationState::Missing, false),
-            TelemetryState::Off
-        );
         assert_eq!(
             state(UserConfigurationState::NotReadable, false),
             TelemetryState::Off

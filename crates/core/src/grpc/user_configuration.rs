@@ -57,44 +57,22 @@ const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
 /// A backup copy gets a number when a copy of the same second exists
 const MAXIMUM_BACKUP_NAME_ATTEMPTS: u32 = 100;
 
-/// A line that turns on a part of the game
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SwitchLine {
-    Missing,
-    /// A value that is not `true` or `1`
-    Off,
-    On,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PortLine {
-    Missing,
-    /// Not a number from 1 to 65535
-    NotValid,
-    Valid(u16),
-}
-
-/// The lines of the gRPC server in `USER.cfg`
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GrpcServerLines {
-    pub server_enabled: SwitchLine,
-    pub port: PortLine,
-    pub telemetry_enabled: SwitchLine,
+/// The lines of the gRPC server in `USER.cfg`. A missing switch is off, like
+/// in the game.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GrpcServerLines {
+    is_server_enabled: bool,
+    /// None when the line is missing, or when its value is not a number from
+    /// 1 to 65535
+    port: Option<u16>,
+    is_telemetry_enabled: bool,
 }
 
 impl GrpcServerLines {
-    /// The valid port of the file
-    pub fn port(&self) -> Option<u16> {
-        match self.port {
-            PortLine::Valid(port) => Some(port),
-            PortLine::Missing | PortLine::NotValid => None,
-        }
-    }
-
     /// The gRPC server and the telemetry are on. Without a valid port, the
     /// game takes the default port.
-    pub fn are_switches_on(&self) -> bool {
-        self.server_enabled == SwitchLine::On && self.telemetry_enabled == SwitchLine::On
+    fn are_switches_on(&self) -> bool {
+        self.is_server_enabled && self.is_telemetry_enabled
     }
 }
 
@@ -120,13 +98,13 @@ impl ServerLine {
 /// Each line that is missing or not correct, with its new value
 fn changes_to_turn_on(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
     let mut changes = Vec::new();
-    if lines.server_enabled != SwitchLine::On {
+    if !lines.is_server_enabled {
         changes.push((ServerLine::ServerEnabled, ON_VALUE.to_owned()));
     }
-    if lines.port().is_none() {
+    if lines.port.is_none() {
         changes.push((ServerLine::Port, DEFAULT_GAME_GRPC_PORT.to_string()));
     }
-    if lines.telemetry_enabled != SwitchLine::On {
+    if !lines.is_telemetry_enabled {
         changes.push((ServerLine::TelemetryEnabled, ON_VALUE.to_owned()));
     }
     changes
@@ -136,36 +114,28 @@ fn changes_to_turn_on(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
 /// in the game, thus the program does not add it. The port stays.
 fn changes_to_turn_off(lines: &GrpcServerLines) -> Vec<(ServerLine, String)> {
     [
-        (ServerLine::ServerEnabled, lines.server_enabled),
-        (ServerLine::TelemetryEnabled, lines.telemetry_enabled),
+        (ServerLine::ServerEnabled, lines.is_server_enabled),
+        (ServerLine::TelemetryEnabled, lines.is_telemetry_enabled),
     ]
     .into_iter()
-    .filter(|(_, switch)| *switch == SwitchLine::On)
+    .filter(|(_, is_on)| *is_on)
     .map(|(line, _)| (line, OFF_VALUE.to_owned()))
     .collect()
 }
 
+/// The telemetry of the game in `USER.cfg` of an environment folder
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserConfigurationState {
-    /// The environment folder has no `USER.cfg`: the gRPC server of the game
-    /// is off
-    Missing,
+    /// The file turns on the gRPC server and the telemetry. Without a valid
+    /// port, the game takes the default port.
+    On,
+    /// The file is missing, or does not turn on the gRPC server and the
+    /// telemetry
+    Off,
     /// The file cannot be read, it is larger than 1 MiB, or the program
     /// cannot change it safely (see the rules of the module
     /// `user_configuration`)
     NotReadable,
-    Read(GrpcServerLines),
-}
-
-impl UserConfigurationState {
-    /// See [`GrpcServerLines::are_switches_on`]. False for a file that
-    /// cannot be read.
-    pub fn is_telemetry_on(&self) -> bool {
-        match self {
-            Self::Read(lines) => lines.are_switches_on(),
-            Self::Missing | Self::NotReadable => false,
-        }
-    }
 }
 
 /// `USER.cfg` of one environment folder
@@ -257,25 +227,18 @@ fn unquoted(value: &[u8]) -> &[u8] {
         .unwrap_or(value)
 }
 
-fn to_switch_line(value: Option<&[u8]>) -> SwitchLine {
-    match value.map(unquoted) {
-        None => SwitchLine::Missing,
-        Some(value) if value.eq_ignore_ascii_case(ON_VALUE.as_bytes()) || value == b"1" => {
-            SwitchLine::On
-        }
-        Some(_) => SwitchLine::Off,
-    }
+fn is_switch_on(value: &[u8]) -> bool {
+    let value = unquoted(value);
+    value.eq_ignore_ascii_case(ON_VALUE.as_bytes()) || value == b"1"
 }
 
-fn to_port_line(value: Option<&[u8]>) -> PortLine {
-    let Some(value) = value else {
-        return PortLine::Missing;
-    };
+/// None for a value that is not a number from 1 to 65535
+fn to_port(value: &[u8]) -> Option<u16> {
     std::str::from_utf8(unquoted(value))
+        .ok()?
+        .parse::<u16>()
         .ok()
-        .and_then(|text| text.parse::<u16>().ok())
         .filter(|&port| port != 0)
-        .map_or(PortLine::NotValid, PortLine::Valid)
 }
 
 /// The line end of the file. A file without a line end gets the line end of
@@ -339,9 +302,9 @@ impl<'file> UserConfigurationFile<'file> {
     fn server_lines(&self) -> GrpcServerLines {
         let value = |line: ServerLine| self.value_range(line).map(|range| &self.text[range]);
         GrpcServerLines {
-            server_enabled: to_switch_line(value(ServerLine::ServerEnabled)),
-            port: to_port_line(value(ServerLine::Port)),
-            telemetry_enabled: to_switch_line(value(ServerLine::TelemetryEnabled)),
+            is_server_enabled: value(ServerLine::ServerEnabled).is_some_and(is_switch_on),
+            port: value(ServerLine::Port).and_then(to_port),
+            is_telemetry_enabled: value(ServerLine::TelemetryEnabled).is_some_and(is_switch_on),
         }
     }
 
@@ -396,18 +359,32 @@ impl<'file> UserConfigurationFile<'file> {
     }
 }
 
-/// It reads the file system: run it outside of the async tasks
-pub(super) fn read_user_configuration(environment_folder: &Path) -> UserConfigurationState {
+/// A missing file has no lines. None for a file that cannot be read, that is
+/// larger than 1 MiB, or that the program cannot change safely. It reads the
+/// file system: run it outside of the async tasks.
+fn read_server_lines(environment_folder: &Path) -> Option<GrpcServerLines> {
     match read_small_file(
         &environment_folder.join(USER_CONFIGURATION_FILE_NAME),
         MAXIMUM_FILE_BYTES,
     ) {
-        Ok(file) => UserConfigurationFile::parse(&file)
-            .map_or(UserConfigurationState::NotReadable, |file| {
-                UserConfigurationState::Read(file.server_lines())
-            }),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => UserConfigurationState::Missing,
-        Err(_) => UserConfigurationState::NotReadable,
+        Ok(file) => UserConfigurationFile::parse(&file).map(|file| file.server_lines()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some(GrpcServerLines::default()),
+        Err(_) => None,
+    }
+}
+
+/// The valid port of the file. It reads the file system: run it outside of
+/// the async tasks.
+pub(super) fn read_port(environment_folder: &Path) -> Option<u16> {
+    read_server_lines(environment_folder)?.port
+}
+
+/// It reads the file system: run it outside of the async tasks
+fn read_user_configuration(environment_folder: &Path) -> UserConfigurationState {
+    match read_server_lines(environment_folder) {
+        Some(lines) if lines.are_switches_on() => UserConfigurationState::On,
+        Some(_) => UserConfigurationState::Off,
+        None => UserConfigurationState::NotReadable,
     }
 }
 
@@ -511,16 +488,16 @@ mod tests {
     use chrono::{Local, TimeZone as _};
 
     use super::{
-        GrpcServerLines, PortLine, SwitchLine, UserConfigurationChange, UserConfigurationFile,
-        UserConfigurationState, changes_to_turn_on, check_environment_folders,
-        read_user_configuration, set_grpc_server,
+        GrpcServerLines, UserConfigurationChange, UserConfigurationFile, UserConfigurationState,
+        changes_to_turn_on, check_environment_folders, read_port, read_user_configuration,
+        set_grpc_server,
     };
     use crate::test_support::TemporaryFolder;
 
     const COMPLETE: GrpcServerLines = GrpcServerLines {
-        server_enabled: SwitchLine::On,
-        port: PortLine::Valid(2942),
-        telemetry_enabled: SwitchLine::On,
+        is_server_enabled: true,
+        port: Some(2942),
+        is_telemetry_enabled: true,
     };
 
     /// Like the file of the owner, with the byte order mark of an editor
@@ -576,9 +553,8 @@ mod tests {
         assert_eq!(
             read(file),
             GrpcServerLines {
-                server_enabled: SwitchLine::On,
-                port: PortLine::Valid(2943),
-                telemetry_enabled: SwitchLine::On,
+                port: Some(2943),
+                ..COMPLETE
             }
         );
     }
@@ -588,14 +564,7 @@ mod tests {
         let lines = read(
             b"grpc.client.server.enabled = true\r\ngrpc.client.server.enabled = false\r\ngrpc.client.server.port = 0\r\n",
         );
-        assert_eq!(
-            lines,
-            GrpcServerLines {
-                server_enabled: SwitchLine::Off,
-                port: PortLine::NotValid,
-                telemetry_enabled: SwitchLine::Missing,
-            }
-        );
+        assert_eq!(lines, GrpcServerLines::default());
         let changes: Vec<String> = changes_to_turn_on(&lines)
             .into_iter()
             .map(|(line, value)| format!("{}={value}", line.key()))
@@ -609,21 +578,16 @@ mod tests {
             ]
         );
         assert!(!lines.are_switches_on());
-        assert!(!UserConfigurationState::Missing.is_telemetry_on());
-        assert!(UserConfigurationState::Read(COMPLETE).is_telemetry_on());
         // The switches without a valid port: the telemetry is on, but
         // "Telemetrie aktivieren" adds the port
         let without_port = GrpcServerLines {
-            port: PortLine::Missing,
+            port: None,
             ..COMPLETE
         };
-        assert!(UserConfigurationState::Read(without_port).is_telemetry_on());
+        assert!(without_port.are_switches_on());
         assert_eq!(changes_to_turn_on(&without_port).len(), 1);
-        assert_eq!(read(b"").port, PortLine::Missing);
-        assert_eq!(
-            read(b"grpc.client.server.port = 65536").port,
-            PortLine::NotValid
-        );
+        assert_eq!(read(b""), GrpcServerLines::default());
+        assert_eq!(read(b"grpc.client.server.port = 65536").port, None);
     }
 
     #[test]
@@ -640,7 +604,7 @@ mod tests {
         assert_eq!(
             read(&written),
             GrpcServerLines {
-                port: PortLine::Valid(2943),
+                port: Some(2943),
                 ..COMPLETE
             }
         );
@@ -690,9 +654,8 @@ mod tests {
         assert_eq!(
             read(&written),
             GrpcServerLines {
-                server_enabled: SwitchLine::Off,
-                port: PortLine::Valid(2943),
-                telemetry_enabled: SwitchLine::Off,
+                port: Some(2943),
+                ..GrpcServerLines::default()
             }
         );
         assert_eq!(turn_off(&written), None);
@@ -737,7 +700,7 @@ mod tests {
             );
         }
         // A different key in the style of the console
-        assert_eq!(read(b"r_DisplayInfo 3\r\n").port, PortLine::Missing);
+        assert_eq!(read(b"r_DisplayInfo 3\r\n"), GrpcServerLines::default());
 
         let folder = TemporaryFolder::new("user-configuration");
         let environment = folder.create_folder("StarCitizen/LIVE");
@@ -747,7 +710,6 @@ mod tests {
             read_user_configuration(&environment),
             UserConfigurationState::NotReadable
         );
-        assert!(!UserConfigurationState::NotReadable.is_telemetry_on());
         for is_on in [true, false] {
             assert_eq!(
                 set_grpc_server(&environment, is_on, Local::now())
@@ -786,14 +748,11 @@ mod tests {
             fs::read(environment.join("USER.cfg.2026-12-01_18-30-05.bak")).unwrap(),
             b"older"
         );
-        let turned_on = GrpcServerLines {
-            port: PortLine::Valid(2943),
-            ..COMPLETE
-        };
         assert_eq!(
             read_user_configuration(&environment),
-            UserConfigurationState::Read(turned_on)
+            UserConfigurationState::On
         );
+        assert_eq!(read_port(&environment), Some(2943));
         // No temporary file stays
         assert_eq!(fs::read_dir(&environment).unwrap().count(), 3);
         assert_eq!(
@@ -812,12 +771,9 @@ mod tests {
         );
         assert_eq!(
             read_user_configuration(&environment),
-            UserConfigurationState::Read(GrpcServerLines {
-                server_enabled: SwitchLine::Off,
-                telemetry_enabled: SwitchLine::Off,
-                ..turned_on
-            })
+            UserConfigurationState::Off
         );
+        assert_eq!(read_port(&environment), Some(2943));
         assert_eq!(backup_copies(&environment).len(), 3);
         assert_eq!(
             set_grpc_server(&environment, false, now).unwrap(),
@@ -855,13 +811,8 @@ mod tests {
             .find(|environment| environment.name == "TECH-PREVIEW")
             .unwrap();
         assert_eq!(environment.folder, tech_preview);
-        assert_eq!(
-            environment.state,
-            UserConfigurationState::Read(GrpcServerLines {
-                port: PortLine::Valid(2945),
-                ..COMPLETE
-            })
-        );
+        assert_eq!(environment.state, UserConfigurationState::On);
+        assert_eq!(read_port(&tech_preview), Some(2945));
         assert_eq!(backup_copies(&tech_preview).len(), 1);
     }
 
@@ -871,17 +822,14 @@ mod tests {
         let environment = folder.create_folder("StarCitizen/PTU");
         assert_eq!(
             read_user_configuration(&environment),
-            UserConfigurationState::Missing
+            UserConfigurationState::Off
         );
 
         assert_eq!(
             set_grpc_server(&environment, false, Local::now()).unwrap(),
             UserConfigurationChange::NotNecessary
         );
-        assert_eq!(
-            read_user_configuration(&environment),
-            UserConfigurationState::Missing
-        );
+        assert!(!environment.join("USER.cfg").exists());
 
         assert_eq!(
             set_grpc_server(&environment, true, Local::now()).unwrap(),
@@ -889,8 +837,9 @@ mod tests {
         );
         assert_eq!(
             read_user_configuration(&environment),
-            UserConfigurationState::Read(COMPLETE)
+            UserConfigurationState::On
         );
+        assert_eq!(read_port(&environment), Some(2942));
         assert!(backup_copies(&environment).is_empty());
 
         let missing_environment = folder.path("StarCitizen/EPTU");
