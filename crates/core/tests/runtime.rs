@@ -1349,23 +1349,47 @@ async fn a_frame_above_the_limit_does_not_go_up() {
     runtime.handle.quit().await;
 }
 
-/// The game stops, its port stays closed for some attempts of the connector,
-/// and the game starts again on the same port. Then the connector is
-/// connected again and uploads the new frames.
+/// The game stops, its port stays closed, and the game starts again on the
+/// same port. The end of the connection starts the cycle of the attempts
+/// again, also when a later attempt made the connection: the connector finds
+/// the game again after the first delay of the cycle, not after the later
+/// delay. Then the connector uploads the new frames.
 #[tokio::test]
 async fn the_connector_connects_again_after_a_restart_of_the_game() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
+    let game_address = address_without_game();
+    let cycle_delay = Duration::from_millis(200);
+    let later_attempt_delay = Duration::from_secs(3);
+    let grpc_timings = GrpcTimings {
+        idle_timeout: Duration::from_millis(300),
+        start_delay: cycle_delay,
+        attempt_delays: vec![cycle_delay, cycle_delay],
+        later_attempt_delay,
+        ..GrpcTimings::new()
+    };
+    let mut runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game_address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
+    // After the start attempt and the attempts of the cycle
+    tokio::time::sleep(cycle_delay * 5).await;
+    assert_eq!(
+        runtime.snapshot.borrow().grpc.connection,
+        GrpcConnection::GameNotFound
+    );
+
+    let game = FakeGame::start_on(
+        game_address,
         vec![recorded_frame(
             "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
         )],
         AfterFrames::Repeat,
     )
     .await;
-    let game_address = game.address;
-    let mut runtime = computer.spawn_runtime_with_game(&relay, game_address);
-    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     relay
         .wait_for(|record| !record.frame_batches.is_empty())
         .await;
@@ -1375,18 +1399,14 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     relay.wait_for(|record| !record.is_grpc_announced()).await;
-    // Longer than some reconnect delays of the test
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(
-        runtime.snapshot.borrow().grpc.connection,
-        GrpcConnection::GameNotFound
-    );
 
+    let restart = tokio::time::Instant::now();
     let on_foot = recorded_frame("On foot in the hangar, without a vehicle");
     let game = FakeGame::start_on(game_address, vec![on_foot.clone()], AfterFrames::Repeat).await;
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
+    assert!(restart.elapsed() < later_attempt_delay / 2);
     relay.wait_for(RelayRecord::is_grpc_announced).await;
     relay
         .wait_for(|record| record.uploaded_frames().last() == Some(&on_foot))
@@ -1586,60 +1606,6 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
         &relay.record(),
         [Some("LIVE"), Some(GAME_BUILD), Some(GAME_VERSION)],
     );
-    runtime.handle.quit().await;
-}
-
-/// The end of a connection starts the cycle again, also when a later try
-/// made the connection: after the end, the connector finds the game again
-/// after the first delay of the cycle, not after the later delay
-#[tokio::test]
-async fn the_end_of_a_connection_starts_the_cycle_again() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    let game_address = address_without_game();
-    let cycle_delay = Duration::from_millis(200);
-    let later_attempt_delay = Duration::from_secs(3);
-    let grpc_timings = GrpcTimings {
-        idle_timeout: Duration::from_millis(300),
-        start_delay: cycle_delay,
-        attempt_delays: vec![cycle_delay, cycle_delay],
-        later_attempt_delay,
-        ..GrpcTimings::new()
-    };
-    let mut runtime = computer.spawn_runtime_with_grpc_timings(
-        &relay,
-        game_address,
-        Some(computer.installation_folder()),
-        grpc_timings,
-    );
-    // After the start try and the tries of the cycle
-    tokio::time::sleep(cycle_delay * 5).await;
-
-    let game = FakeGame::start_on(
-        game_address,
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
-    runtime
-        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
-        .await;
-
-    drop(game);
-    runtime
-        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
-        .await;
-    let restart = tokio::time::Instant::now();
-    let _game = FakeGame::start_on(
-        game_address,
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
-    runtime
-        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
-        .await;
-    assert!(restart.elapsed() < later_attempt_delay / 2);
     runtime.handle.quit().await;
 }
 
