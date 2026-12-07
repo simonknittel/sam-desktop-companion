@@ -26,6 +26,8 @@ mod url_scheme;
 mod window_request;
 
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 use std::time::Duration;
 
 use companion_core::login::{Login, LoginDefinitions};
@@ -53,9 +55,13 @@ use crate::window_request::WindowRequest;
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
 /// The application id of the windows on Linux, for the grouping of the
-/// desktop. Also the name of the desktop files, thus the desktop shows the
-/// name of the program for the windows.
+/// desktop. Also the name of the desktop files and of the icon, thus the
+/// desktop shows the name and the icon of the program for the windows.
 pub const APP_ID: &str = "sam-desktop-companion";
+
+/// The image of 256 pixels of `assets/windows/icon.ico`: the icon of the
+/// notifications on Windows, and of the desktop file and the window on Linux
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/windows/notification-icon.png");
 
 /// Why the program cannot start
 enum StartProblem {
@@ -226,6 +232,9 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
         // keeps it from becoming wider. On Linux, GPUI gives the compositor
         // no maximum size, thus there the window can become wider.
         window_min_size: Some(size(px(WINDOW_WIDTH), px(WINDOW_MIN_HEIGHT))),
+        // On Windows, the window has the icon resource of the program file
+        #[cfg(target_os = "linux")]
+        icon: window_icon(),
         ..Default::default()
     };
     let companion = companion::companion(cx);
@@ -243,6 +252,19 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
             apply_window_request(request, cx);
         }
         Err(error) => tracing::error!(%error, "the main window did not open"),
+    }
+}
+
+/// Only X11 uses it. Wayland shows the icon of the desktop file of `APP_ID`
+/// (see `url_scheme`).
+#[cfg(target_os = "linux")]
+fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    match image::load_from_memory_with_format(ICON_PNG, image::ImageFormat::Png) {
+        Ok(icon) => Some(Arc::new(icon.into_rgba8())),
+        Err(error) => {
+            tracing::warn!(%error, "the icon of the window is not valid");
+            None
+        }
     }
 }
 
