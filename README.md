@@ -61,17 +61,7 @@ The SHA-256 shows that your file is the same as the file of the release. You can
 
 ## Updates
 
-The program looks for a new release at each start, every 6 hours while it runs, and when SAM tells that the version of the program is too old. The button "Nach Updates suchen" in the tab "Einstellungen" looks immediately.
-
-When a new release is available, the program shows a note. It installs the update only after you click "Jetzt aktualisieren". Then it starts again with the new version.
-
-Before the installation, the program does these checks:
-
-- The release manifest (`release-manifest.json`) must have a valid minisign signature (`release-manifest.json.minisig`). The program contains the public keys of the releases.
-- The downloaded file must have the size and the SHA-256 of the release manifest.
-- The version must be higher than the version of the program.
-
-When the program cannot replace its own file, it shows a link to the download page.
+The program looks for new releases by itself and shows a note (see [Updates](./docs/updates.md#checks)). It installs an update only after you click "Jetzt aktualisieren", and only after a check of the signature of the release and of the SHA-256 of the download. Then it starts again with the new version.
 
 ## Linux
 

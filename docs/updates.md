@@ -99,12 +99,14 @@ After an error, the old program file stays, the download is deleted, and the win
 
 At each start, the program deletes `<program file>.update-download`. On Windows, it also deletes `<program file>.update-old`. The old program can run for some seconds after the start of the new program. Thus the program tries again for 10 seconds.
 
+A copy of the same program file for a different SAM address (`SAM_BASE_URL`, see [Configuration](./configuration.md#sam-address-and-settings)) thus deletes the download of a running copy at its start. Then the installation of the running copy fails safely with a read error or a different SHA-256, and its program file does not change. This case is accepted. A second start for the same SAM address does not delete the download, because it gives its start to the running copy.
+
 ## Test an update
 
 Do the test with a local web server and a test key. Never use the release key for a test.
 
 1. In a temporary folder, make a test key pair: `minisign -G -W -p test.pub -s test.key`.
-2. Set the version in `Cargo.toml` to a higher version, for example `0.1.1`. Build the program, and copy it into the folder `release` with the file name of the platform (see [Release files](#release-files)). Set the version back.
+2. Set the version in `Cargo.toml` to the next patch version. Build the program, and copy it into the folder `release` with the file name of the platform (see [Release files](#release-files)). Set the version back.
 3. In the folder `release`, write `release-manifest.json` with the size (`stat -c %s <file>`) and the SHA-256 (`sha256sum <file>`) of the program file. Sign it: `minisign -S -s ../test.key -m release-manifest.json`.
 4. In the folder `release`, start a web server: `python3 -m http.server 8765 --bind 127.0.0.1`.
 5. Build the program with the old version. On Linux, copy the program file to `<folder>/usr/bin/sam-desktop-companion`, and to a different folder as `sam-desktop-companion-x86_64.AppImage`. Start `<folder>/usr/bin/sam-desktop-companion` with `APPDIR=<absolute path of the folder>` and `APPIMAGE=<absolute path of the copy of the AppImage>`. Set these variables for the start:
@@ -116,6 +118,6 @@ Do the test with a local web server and a test key. Never use the release key fo
    ```
 
    On Windows, `scripts/run-on-windows.sh` gives these variables to the program. The mirrored network mode of WSL2 is necessary for the address `127.0.0.1`.
-6. After 10 seconds, the window shows the offer. Click "Jetzt aktualisieren". The new version starts and shows "Aktualisiert auf Version 0.1.1."
+6. After 10 seconds, the window shows the offer. Click "Jetzt aktualisieren". The new version starts and shows "Aktualisiert auf Version X." with the version of step 2.
 
 To test an error, change the SHA-256 in the manifest and sign it again, or make the folder of the program file read-only.

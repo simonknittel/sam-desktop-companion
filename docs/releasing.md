@@ -14,7 +14,7 @@ The workflow [Release](../.github/workflows/release.yml) builds, compares and si
 | `SHA256SUMS` | The SHA-256 of the programs, in the format of `sha256sum` |
 | `THIRD-PARTY-LICENSES.html` | The notices of the third-party licenses |
 
-The names do not change from release to release. Thus `https://github.com/simonknittel/sam-desktop-companion/releases/latest/download/<file name>` always gives the file of the newest release.
+The names do not change from release to release, because the programs get the files of the newest release by their names (see [Release files](./updates.md#release-files)).
 
 ## Settings of the repository
 
@@ -39,14 +39,15 @@ Do these steps one time, before the first release:
 8. Check the files of the draft before you publish it. Each token with write access to the repository can change the files of a draft, and the published files cannot change. In the root of the repository, on the commit of the build:
 
    ```bash
-   gh release download v<version> --repo simonknittel/sam-desktop-companion --dir release
-   cd release
-   minisign -V -p ../release-keys/<key id>.pub -m release-manifest.json
+   repository="$PWD"
+   cd "$(mktemp -d)"
+   gh release download v<version> --repo simonknittel/sam-desktop-companion
+   minisign -V -p "$repository/release-keys/<key id>.pub" -m release-manifest.json
    sha256sum --check SHA256SUMS
    python3 -I -c 'import json; print(json.load(open("release-manifest.json"))["commit"])'
    ```
 
-   The last command must give the commit of the build (`git rev-parse HEAD`).
+   The last command must give the commit of the build (`git -C "$repository" rev-parse HEAD`). The files are in a temporary folder, because the build scripts stop when the repository has files that are not in Git.
 9. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files.
 
 ## A failed or a wrong release
