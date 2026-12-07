@@ -300,8 +300,16 @@ impl Updater {
 fn remove_leftovers(program_file: PathBuf, cx: &App) {
     tokio_bridge::spawn_detached(cx, async move {
         let removal = tokio::task::spawn_blocking(move || remove_leftover_files(&program_file));
-        if let Ok(Err(error)) = removal.await {
-            tracing::warn!(%error, "the files of an earlier update were not removed");
+        match removal.await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "the files of an earlier update were not removed");
+            }
+            Err(_) => {
+                tracing::error!(
+                    "the removal of the files of an earlier update stopped with a panic"
+                );
+            }
         }
     });
 }
