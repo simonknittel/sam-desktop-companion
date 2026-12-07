@@ -352,6 +352,7 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     connection.send(common::welcome()).await;
     let announcement = connection.receive().await;
     announcement.assert_content("announce", create_announcement(&channel.definitions));
+    common::assert_valid_announcement(&announcement.content);
     connection.acknowledge(&announcement, None).await;
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
