@@ -313,10 +313,8 @@ fn answer_route(state: &mut FakeSamState, authorization: Option<&str>) -> Respon
         StatusCode::OK,
         json!({
             "token": "connection-token",
-            "expires_at": "2026-11-26T12:00:00.000Z",
             "relay_url": state.relay_url,
             "citizen_id": state.citizen_id,
-            "handle": "Test-Handle",
         })
         .to_string(),
     )
@@ -481,7 +479,6 @@ async fn refreshes_with_the_new_refresh_token_each_time() {
 
     let identity = login.state().borrow().identity.clone().unwrap();
     assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
-    assert_eq!(identity.handle, "Test-Handle");
 }
 
 #[tokio::test]
