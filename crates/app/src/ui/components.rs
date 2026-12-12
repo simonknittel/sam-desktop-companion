@@ -493,11 +493,14 @@ pub fn collapsible(
         .px_3()
         .py_2()
         .rounded(theme.radius)
+        // The content continues below the header
+        .when(is_expanded, |header| header.rounded_b_none())
         .text_sm()
         .cursor_pointer()
-        .hover(|style| style.bg(SamColors::hover_background()))
-        .active(|style| style.bg(SamColors::active_background()))
-        .focus_visible(|style| style.bg(SamColors::hover_background()))
+        .bg(SamColors::collapsible_background())
+        .hover(|style| style.bg(SamColors::collapsible_hover_background()))
+        .active(|style| style.bg(SamColors::collapsible_active_background()))
+        .focus_visible(|style| style.bg(SamColors::collapsible_hover_background()))
         .on_click(on_toggle)
         .child(div().flex_none().child(title.to_owned()))
         .child(
@@ -517,7 +520,7 @@ pub fn collapsible(
     div()
         .rounded(theme.radius)
         .border_1()
-        .border_color(SamColors::subtle_border())
+        .border_color(SamColors::collapsible_border())
         .child(header)
         .when(is_expanded, |container| {
             container.child(
@@ -525,7 +528,7 @@ pub fn collapsible(
                     .gap_3()
                     .p_3()
                     .border_t_1()
-                    .border_color(SamColors::subtle_border())
+                    .border_color(SamColors::collapsible_border())
                     .children(content()),
             )
         })

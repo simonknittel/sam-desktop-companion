@@ -65,14 +65,35 @@ impl SamColors {
         rgba(0xffffff1a).into()
     }
 
-    /// `white/5`, the hover state of a collapsible part
+    /// `white/5`, the hover state of the minimize button of the title bar
     pub fn hover_background() -> Hsla {
         rgba(0xffffff0d).into()
     }
 
-    /// `white/10`, the active state of a collapsible part
+    /// `white/10`, the active state of the minimize button of the title bar
     pub fn active_background() -> Hsla {
         rgba(0xffffff1a).into()
+    }
+
+    /// `white/5`, the header of a collapsible part
+    pub fn collapsible_background() -> Hsla {
+        rgba(0xffffff0d).into()
+    }
+
+    /// `white/10`, the hover and the focus state of the header of a
+    /// collapsible part
+    pub fn collapsible_hover_background() -> Hsla {
+        rgba(0xffffff1a).into()
+    }
+
+    /// `white/15`, the active state of the header of a collapsible part
+    pub fn collapsible_active_background() -> Hsla {
+        rgba(0xffffff26).into()
+    }
+
+    /// `white/5`, the borders of a collapsible part
+    pub fn collapsible_border() -> Hsla {
+        rgba(0xffffff0d).into()
     }
 
     /// The center of the radial gradient of `background-primary`:
