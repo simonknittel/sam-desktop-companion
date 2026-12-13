@@ -1,7 +1,8 @@
 //! `USER.cfg` of an environment folder: the lines of the gRPC server of the
-//! game ("Enable the server" of `docs/remote-control-program/grpc-interface.md`
-//! of SAM). The program reads the lines of each environment folder, and
-//! changes the file only after the confirmation of the owner.
+//! game ("Enable the server" of
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM). The
+//! program reads the lines of each environment folder, and changes the file
+//! only after the confirmation of the owner.
 //!
 //! The rules of the file:
 //!

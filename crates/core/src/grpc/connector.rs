@@ -1,8 +1,9 @@
 //! The task of the connector: the client of `TelemetryStream` with HTTP/2
-//! without TLS (prior knowledge), as `docs/remote-control-program/grpc-interface.md`
-//! of SAM describes. The game has no reflection, thus the client sends the
-//! fixed path with an empty request message. The connector does not decode
-//! the messages: it gives each message as a frame to the runtime.
+//! without TLS (prior knowledge), as
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM
+//! describes. The game has no reflection, thus the client sends the fixed path
+//! with an empty request message. The connector does not decode the messages:
+//! it gives each message as a frame to the runtime.
 
 use std::net::SocketAddr;
 use std::sync::Arc;

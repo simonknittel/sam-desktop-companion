@@ -87,7 +87,7 @@ The AppImage `sam-desktop-companion-x86_64.AppImage` needs glibc 2.35 or newer (
 
 ## Documentation
 
-- [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#desktop-companion) (SAM repository): the architecture, the decisions and the protocol.
+- [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#desktop-companion) (SAM repository): the architecture, the decisions and the protocol.
 - [Architecture](./docs/architecture.md): the structure of the repository, the look and the assets.
 - [Configuration](./docs/configuration.md): the SAM address, the settings folder and the command line.
 - [Connectors](./docs/connectors.md): the runtime, the log file connector and the gRPC connector.

@@ -1,7 +1,7 @@
 //! The protocol between a runtime and the relay service of the Remote Control
 //! Program: one JSON object in each text frame of one WebSocket connection.
 //! The source is `protocol.ts` of SAM, and the documentation is
-//! [Protocol](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#protocol).
+//! [Protocol](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#protocol).
 //!
 //! The types are written by hand, because a generator cannot read the JSON
 //! Schema that Zod exports. The tests of `tests.rs` compare them with
