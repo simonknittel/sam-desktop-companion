@@ -1,6 +1,6 @@
 # AGENTS.md
 
-This repository contains the desktop companion of SAM: a Rust program for Windows and Linux. The architecture is in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md). Do not copy it into this repository. Link to it.
+This repository contains the desktop companion of SAM: a Rust program for Windows and Linux. The architecture is in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md). Do not copy it into this repository. Link to it.
 
 The issues of the program (for example a bug report) go into this repository. The architecture and the plans of the Remote Control Program stay in SAM: open their issues in the [SAM repository](https://github.com/simonknittel/sam/issues).
 

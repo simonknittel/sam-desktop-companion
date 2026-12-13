@@ -1,6 +1,6 @@
 # Architecture
 
-The architecture of the Remote Control Program, its decisions and its protocol are in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/README.md#desktop-companion). This document describes only the code of this repository.
+The architecture of the Remote Control Program, its decisions and its protocol are in the SAM repository: [Remote Control Program](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#desktop-companion). This document describes only the code of this repository.
 
 ## Structure
 
@@ -10,7 +10,7 @@ The architecture of the Remote Control Program, its decisions and its protocol a
 | `crates/app` | The program: the windows with GPUI and GPUI Kit, the tray icon and the start with the operating system. |
 | `release-keys/` | The public minisign keys of the releases (see [Updates](./updates.md#release-keys)). |
 | `shared/` | The copy of the shared definitions and of the shared test data of SAM ([definitions](../shared/definitions/README.md), [test data](../shared/fixtures/README.md)). `scripts/sync-shared-definitions.sh` and the workflow "Sync the shared definitions" copy them. |
-| `scripts/` | The Windows build from WSL2, the reproducible release builds of Windows and Linux (with the container image and the build manifest of the Linux build in `scripts/linux-release/`), the release manifest (`write-release-manifest.py`), the copy of the shared definitions, the check of the dependency age, and the notices of the third-party licenses. `record-grpc-telemetry.py` is a research tool, and the program does not use it: it records the raw messages of the gRPC interface of the game for the field map of SAM (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/remote-control-program/grpc-interface.md)). |
+| `scripts/` | The Windows build from WSL2, the reproducible release builds of Windows and Linux (with the container image and the build manifest of the Linux build in `scripts/linux-release/`), the release manifest (`write-release-manifest.py`), the copy of the shared definitions, the check of the dependency age, and the notices of the third-party licenses. `record-grpc-telemetry.py` is a research tool, and the program does not use it: it records the raw messages of the gRPC interface of the game for the field map of SAM (see [The gRPC interface of the game client](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/grpc-interface.md)). |
 | `windows-toolchain.json` | The versions of the MSVC toolset and of the Windows SDK for the release build. |
 | `THIRD-PARTY-LICENSES.html` | The notices of the third-party licenses (see [Assets](#assets)). |
 | `linux-toolchain.json` | The image of Rust, the date of the Debian packages, and the versions of appimagetool and of the AppImage runtime for the release build of Linux. |

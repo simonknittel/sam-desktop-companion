@@ -1,10 +1,11 @@
 //! The game that the gRPC connector tries to reach. The gRPC interface tells
 //! no game environment, no build and no version ("Game build" of
-//! `docs/remote-control-program/grpc-interface.md` of SAM). Thus, before each
-//! try, the connector takes the environment folder whose `Game.log` changed
-//! last, because the game writes it while it runs, and reads the build and
-//! the version from its `build_manifest.id`. The connector reads only the
-//! time of `Game.log`, never its content (principle 14 of the concept).
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM).
+//! Thus, before each try, the connector takes the environment folder whose
+//! `Game.log` changed last, because the game writes it while it runs, and
+//! reads the build and the version from its `build_manifest.id`. The
+//! connector reads only the time of `Game.log`, never its content
+//! (principle 14 of the concept).
 
 use std::fs;
 use std::net::SocketAddr;

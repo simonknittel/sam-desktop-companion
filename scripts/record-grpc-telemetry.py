@@ -1,13 +1,13 @@
 """Records the raw messages of TelemetryStream of the gRPC interface of the
 game client, without a decode. It is a research tool for the field map in
-docs/remote-control-program/grpc-interface.md of SAM, for example for a new
-build of the game. The program does not use it.
+docs/architecture/remote-control-program/grpc-interface.md of SAM, for example
+for a new build of the game. The program does not use it.
 
 Usage: record-grpc-telemetry.py <output.jsonl> <seconds> <environment> <scenario text> [address]
 
 - <environment>: the environment folder of the game, for example LIVE or PTU
 - It needs grpcio 1.71.0 and the gRPC interface of the game (USER.cfg, see
-  docs/remote-control-program/grpc-interface.md of SAM).
+  docs/architecture/remote-control-program/grpc-interface.md of SAM).
 - The first line is a header. Each line after the header:
   {"offset_ms": <int>, "message": <base64>}. The last line tells how the
   stream ended. A file <output.jsonl>.stop stops the recording.

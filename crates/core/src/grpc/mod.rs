@@ -1,10 +1,11 @@
 //! The gRPC connector: reads `TelemetryStream` of the local gRPC interface of
-//! the game client (see `docs/remote-control-program/grpc-interface.md` of
-//! SAM), and gives each message without a change as a frame, with the game
-//! of the connection. The runtime gives the frames to the channel, and SAM
-//! decodes them. Before each try, the connector finds the game in the
-//! installation folder (`game_detection`). `USER.cfg` of each environment
-//! folder turns on the gRPC server of the game (`user_configuration`).
+//! the game client (see
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM), and
+//! gives each message without a change as a frame, with the game of the
+//! connection. The runtime gives the frames to the channel, and SAM decodes
+//! them. Before each try, the connector finds the game in the installation
+//! folder (`game_detection`). `USER.cfg` of each environment folder turns on
+//! the gRPC server of the game (`user_configuration`).
 
 mod connector;
 mod framing;

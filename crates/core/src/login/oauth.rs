@@ -1,5 +1,5 @@
 //! The requests to the authorization server of SAM (see "OAuth design" of
-//! `docs/mcp-server.md` of SAM)
+//! `docs/architecture/mcp-server.md` of SAM)
 
 use std::fmt;
 use std::time::Duration;

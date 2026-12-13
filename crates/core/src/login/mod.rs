@@ -1,6 +1,6 @@
 //! The OAuth login of the desktop companion (see "Desktop companion" of the
-//! concept, and "OAuth design" of `docs/mcp-server.md` of SAM): the
-//! authorization code grant with PKCE in the system browser and a loopback
+//! concept, and "OAuth design" of `docs/architecture/mcp-server.md` of SAM):
+//! the authorization code grant with PKCE in the system browser and a loopback
 //! redirect, the refresh token in the credential store of the operating
 //! system, the access token only in memory, and the connection tokens of the
 //! runtime.
