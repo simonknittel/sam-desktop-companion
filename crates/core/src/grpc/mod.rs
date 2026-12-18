@@ -123,6 +123,9 @@ pub enum GrpcConnection {
     /// the game. The connector tries again in its cycle (see
     /// `GrpcTimings`).
     GameNotFound,
+    /// The game has no passphrase yet (`UNAVAILABLE`). The connector tries
+    /// again in its cycle.
+    GameWithoutPassphrase,
     /// The owner did not give the passphrase. The connector does not try
     /// until the passphrase arrives.
     PassphraseMissing,

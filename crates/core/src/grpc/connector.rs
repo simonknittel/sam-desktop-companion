@@ -13,8 +13,8 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
 use super::call::{
-    AbortOnDrop, CallError, OpenCall, RESOURCE_EXHAUSTED_STATUS, UNAUTHENTICATED_STATUS, call,
-    connect,
+    AbortOnDrop, CallError, OpenCall, RESOURCE_EXHAUSTED_STATUS, UNAUTHENTICATED_STATUS,
+    UNAVAILABLE_STATUS, call, connect,
 };
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
@@ -72,6 +72,8 @@ enum StreamEnd {
     /// The game refused the call after a burst of wrong passphrases
     /// (`RESOURCE_EXHAUSTED`)
     Throttled,
+    /// The game has no passphrase yet (`UNAVAILABLE`)
+    GameWithoutPassphrase,
     /// The runtime sent a passphrase: the connector tries again at once
     PassphraseChanged,
 }
@@ -81,6 +83,7 @@ fn refused_end(grpc_status: Option<&str>) -> StreamEnd {
     match grpc_status {
         Some(UNAUTHENTICATED_STATUS) => StreamEnd::PassphraseWrong,
         Some(RESOURCE_EXHAUSTED_STATUS) => StreamEnd::Throttled,
+        Some(UNAVAILABLE_STATUS) => StreamEnd::GameWithoutPassphrase,
         _ => StreamEnd::NotReached,
     }
 }
@@ -206,6 +209,11 @@ async fn run(
             StreamEnd::NotReached => {
                 if publish(state, GrpcConnection::GameNotFound) {
                     tracing::info!("the gRPC connector does not reach the game");
+                }
+            }
+            StreamEnd::GameWithoutPassphrase => {
+                if publish(state, GrpcConnection::GameWithoutPassphrase) {
+                    tracing::info!("the game has no passphrase of Game Telemetry yet");
                 }
             }
             StreamEnd::Ended => {

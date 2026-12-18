@@ -23,6 +23,10 @@ pub(super) const UNAUTHENTICATED_STATUS: &str = "16";
 /// passphrase (see "Passphrase" of the official documentation)
 pub(super) const RESOURCE_EXHAUSTED_STATUS: &str = "8";
 
+/// The gRPC status `UNAVAILABLE` of a refused call: the game has no
+/// passphrase yet (see "Passphrase" of the official documentation)
+pub(super) const UNAVAILABLE_STATUS: &str = "14";
+
 /// The gRPC status `OK`
 pub(super) const OK_STATUS: &str = "0";
 

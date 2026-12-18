@@ -22,6 +22,7 @@ The sub-tab "Game Telemetry" of the tab "Connectors" shows the connector. It is 
   - "Verbunden": the connector is connected to the game.
   - "Passphrase fehlt": the program has no passphrase. While the program reads the passphrase from the credential store at the start, the header shows "Nicht verbunden".
   - "Passphrase falsch": the game refused the passphrase, for the stream or for an action. The part also shows a note.
+  - "Passphrase fehlt im Spiel": the game has no passphrase yet (`UNAVAILABLE`). The part also shows a note. The connector tries again in its cycle.
   - "Nicht verbunden": else, for example while the game does not run or Game Telemetry is off.
 - The part "Verbindung" has a short instruction for the settings of the game, a masked field for the passphrase and the button "Speichern" (also the key Enter). A valid passphrase empties the field. The part then shows "Passphrase gespeichert", or a note when the passphrase lasts only until the program ends. The part never shows the saved passphrase.
 - The part "Daten hochladen" of the sub-tab has the switch "Live-Daten hochladen". It is off by default. Its value is in the file of the local access layer (`grpc_upload_turned_on_at`, the time when the owner turned it on). While the switch is off, or a switch of the organization stops the uploads, no frame leaves the computer. While it is on, all data of the interface goes up, also the fields whose meaning is not known.

@@ -514,6 +514,10 @@ struct GameState {
     /// The next calls that the game refuses with `RESOURCE_EXHAUSTED`, like
     /// after a burst of wrong passphrases
     throttled_call_count: usize,
+    /// The gRPC status of the refusal of each call before the check of the
+    /// passphrase, for example `UNAVAILABLE` while the game has no
+    /// passphrase
+    refusal_status: Option<&'static str>,
 }
 
 /// The gRPC interface of the game. `TelemetryStream` sends the frames, and
@@ -555,6 +559,7 @@ impl FakeGame {
             triggers: Vec::new(),
             refused_call_count: 0,
             throttled_call_count: 0,
+            refusal_status: None,
         }));
 
         let game_stream_count = Arc::clone(&stream_count);
@@ -719,15 +724,19 @@ async fn serve_game_connection(
     let Some(Ok((request, respond))) = connection.accept().await else {
         return;
     };
-    let (is_throttled, expected_authorization) = {
+    let (refusal_status, expected_authorization) = {
         let mut state = state.lock().expect("the state of the game");
-        let is_throttled = state.throttled_call_count > 0;
-        state.throttled_call_count = state.throttled_call_count.saturating_sub(1);
-        (is_throttled, format!("Bearer {}", state.passphrase))
+        let refusal_status = if state.throttled_call_count > 0 {
+            state.throttled_call_count -= 1;
+            Some("8")
+        } else {
+            state.refusal_status
+        };
+        (refusal_status, format!("Bearer {}", state.passphrase))
     };
     // Also with the correct passphrase
-    if is_throttled {
-        refuse(connection, respond, "8").await;
+    if let Some(refusal_status) = refusal_status {
+        refuse(connection, respond, refusal_status).await;
         return;
     }
     let authorization = request
@@ -1761,6 +1770,35 @@ async fn the_connector_tries_again_after_a_short_gap_when_the_game_refuses_a_bur
     assert!(start.elapsed() >= passphrase_retry_gap * 2);
     assert!(start.elapsed() < first_attempt_delay / 2);
     assert_eq!(game.stream_count(), 3);
+    runtime.handle.quit().await;
+}
+
+/// The game refuses the stream while it has no passphrase (`UNAVAILABLE`):
+/// the snapshot shows it. `UNIMPLEMENTED` is the same as a game that the
+/// connector does not reach, as in the tests of the official SDK (for
+/// example a game that is still loading). The connector tries again in its
+/// cycle.
+#[tokio::test]
+async fn the_connector_shows_when_the_game_has_no_passphrase() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
+    game.change_state(|state| state.refusal_status = Some("14"));
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameWithoutPassphrase)
+        .await;
+
+    game.change_state(|state| state.refusal_status = Some("12"));
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
+
+    game.change_state(|state| state.refusal_status = None);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert_eq!(game.refused_call_count(), 0);
     runtime.handle.quit().await;
 }
 

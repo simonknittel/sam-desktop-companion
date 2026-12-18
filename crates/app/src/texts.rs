@@ -170,6 +170,7 @@ pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'stat
         | GrpcConnection::Connecting
         | GrpcConnection::Connected
         | GrpcConnection::GameNotFound
+        | GrpcConnection::GameWithoutPassphrase
         | GrpcConnection::PassphraseMissing
         | GrpcConnection::PassphraseWrong => None,
     }
