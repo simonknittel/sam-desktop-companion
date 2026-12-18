@@ -15,16 +15,22 @@
 use serde_json::{Map, Number, Value};
 
 use super::definitions::SharedDefinitions;
-use super::enums::{AcknowledgementErrorCode, DownMessageType, RelayCloseReason};
+use super::enums::{AcknowledgementErrorCode, CapabilityId, DownMessageType, RelayCloseReason};
 use super::messages::{
-    AcknowledgementContent, CloseReasonContent, DownMessage, DownMessageBody, FeedEntryKeysContent,
-    WelcomeContent,
+    AcknowledgementContent, ActionRequestContent, CloseReasonContent, DownMessage, DownMessageBody,
+    FeedEntryKeysContent, WelcomeContent,
 };
 use super::values::{FeedEntryKey, MessageId, ValueNotValidError, utf16_length};
 
 /// Bounds the length of the type in the envelope, which the relay service
 /// reads before it knows the type
 const MAXIMUM_MESSAGE_TYPE_LENGTH: usize = 64;
+
+/// Far above the longest name of `game_actions` (approximately 40
+/// characters). The schema of SAM has the names of its catalog as an enum,
+/// but this program accepts each name, and the runtime refuses a name that
+/// its own catalog does not have.
+pub(super) const MAXIMUM_ACTION_NAME_LENGTH: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum MessageParseError {
@@ -95,14 +101,45 @@ pub(super) fn integer_value(number: &Number) -> Option<i64> {
 
 /// `z.int32().min(minimum)`
 pub(super) fn int32(value: &Value, minimum: u32) -> FieldResult<u32> {
+    let maximum = u32::try_from(i32::MAX).map_err(|_| FieldNotValid)?;
+    int32_in_range(value, minimum, maximum)
+}
+
+/// `z.int32().min(minimum).max(maximum)`
+pub(super) fn int32_in_range(value: &Value, minimum: u32, maximum: u32) -> FieldResult<u32> {
     let Value::Number(number) = value else {
         return Err(FieldNotValid);
     };
     let integer = integer_value(number).ok_or(FieldNotValid)?;
-    if integer < i64::from(minimum) || integer > i64::from(i32::MAX) {
+    if integer < i64::from(minimum) || integer > i64::from(maximum) || integer > i64::from(i32::MAX)
+    {
         return Err(FieldNotValid);
     }
     u32::try_from(integer).map_err(|_| FieldNotValid)
+}
+
+/// `.nullable()`: the key is necessary, and `null` is None
+pub(super) fn nullable<Item>(
+    object: &Map<String, Value>,
+    key: &str,
+    parse: impl Fn(&Value) -> FieldResult<Item>,
+) -> FieldResult<Option<Item>> {
+    match field(object, key)? {
+        Value::Null => Ok(None),
+        value => parse(value).map(Some),
+    }
+}
+
+/// `z.literal()` of a number
+pub(super) fn literal_number(value: &Value, expected: u32) -> FieldResult<u32> {
+    let Value::Number(number) = value else {
+        return Err(FieldNotValid);
+    };
+    if integer_value(number) == Some(i64::from(expected)) {
+        Ok(expected)
+    } else {
+        Err(FieldNotValid)
+    }
 }
 
 pub(super) fn array(value: &Value, minimum: usize, maximum: usize) -> FieldResult<&[Value]> {
@@ -233,6 +270,45 @@ fn parse_feed_entry_keys(
     })
 }
 
+/// The capability is `z.literal("game_actions")`, its version is the
+/// version of the catalog, and the limits of the numbers come from the
+/// catalog
+fn parse_action_request(
+    content: &Map<String, Value>,
+    definitions: &SharedDefinitions,
+) -> FieldResult<ActionRequestContent> {
+    let capability_id = protocol_enum(
+        field(content, "capability_id")?,
+        CapabilityId::from_protocol_value,
+    )?;
+    if capability_id != CapabilityId::GameActions {
+        return Err(FieldNotValid);
+    }
+    let limits = definitions.game_action_limits();
+
+    Ok(ActionRequestContent {
+        request_id: checked_text(field(content, "request_id")?, MessageId::parse)?,
+        capability_id,
+        capability_version: literal_number(
+            field(content, "capability_version")?,
+            definitions.capability(capability_id).version,
+        )?,
+        action_name: text_with_length(
+            field(content, "action_name")?,
+            1,
+            MAXIMUM_ACTION_NAME_LENGTH,
+        )?,
+        hold_milliseconds: nullable(content, "hold_milliseconds", |value| {
+            int32_in_range(value, 1, limits.maximum_hold_milliseconds)
+        })?,
+        time_to_live_milliseconds: int32_in_range(
+            field(content, "time_to_live_milliseconds")?,
+            1,
+            limits.time_to_live_milliseconds,
+        )?,
+    })
+}
+
 fn parse_down_body(
     message_type: DownMessageType,
     content: &Map<String, Value>,
@@ -247,6 +323,9 @@ fn parse_down_body(
         DownMessageType::Close => DownMessageBody::Close(parse_close_reason(content)?),
         DownMessageType::FeedEntryKeys => {
             DownMessageBody::FeedEntryKeys(parse_feed_entry_keys(content, definitions)?)
+        }
+        DownMessageType::ActionRequest => {
+            DownMessageBody::ActionRequest(parse_action_request(content, definitions)?)
         }
     })
 }

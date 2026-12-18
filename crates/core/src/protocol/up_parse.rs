@@ -8,18 +8,22 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
 use super::definitions::SharedDefinitions;
-use super::enums::{CapabilityId, ConnectorId, RuntimeKind, UpMessageType};
+use super::enums::{ActionResult, CapabilityId, ConnectorId, RuntimeKind, UpMessageType};
 use super::messages::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityRule, ConnectorRule,
-    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
-    GrpcFramesContent, HeartbeatContent, HelloContent, LocalAccessLayerSummary, LogEntry,
-    TokenRenewalContent, UpMessage, UpMessageBody,
+    ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
+    CapabilityRule, ConnectorRule, FeedEntriesContent, FeedEntriesSource,
+    FeedEntryKeysRequestContent, GameContext, GrpcFrame, GrpcFramesContent, HeartbeatContent,
+    HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 use super::parse::{
     FieldNotValid, FieldResult, MessageParseError, array, checked_text, each, field, int32,
-    integer_value, object, optional, parse_envelope, protocol_enum, text, text_with_length,
+    integer_value, nullable, object, optional, parse_envelope, protocol_enum, text,
+    text_with_length,
 };
-use super::values::{ConnectionToken, FeedEntryKey, IsoDateTime, RuntimeId, RuntimeVersion};
+use super::values::{
+    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
+    RuntimeVersion,
+};
 use crate::log_file::{HeaderField, LogFileRules, ValueCheck};
 
 /// Far above the catalog. The limits bound the work for one message.
@@ -89,6 +93,22 @@ fn parse_connector_rule(value: &Value) -> FieldResult<ConnectorRule> {
     })
 }
 
+/// `z.enum(ACTION_CAPABILITY_IDS)`: only `game_actions`
+fn parse_action_rule(value: &Value) -> FieldResult<ActionRule> {
+    let rule = object(value)?;
+    let capability_id = protocol_enum(
+        field(rule, "capability_id")?,
+        CapabilityId::from_protocol_value,
+    )?;
+    if capability_id != CapabilityId::GameActions {
+        return Err(FieldNotValid);
+    }
+    Ok(ActionRule {
+        capability_id,
+        is_on: boolean(field(rule, "is_on")?)?,
+    })
+}
+
 fn parse_announce(content: &Map<String, Value>) -> FieldResult<AnnounceContent> {
     let local_access_layer = object(field(content, "local_access_layer")?)?;
     Ok(AnnounceContent {
@@ -117,7 +137,25 @@ fn parse_announce(content: &Map<String, Value>) -> FieldResult<AnnounceContent> 
                 )?,
                 parse_connector_rule,
             )?,
+            // `.default([])`: an announcement of protocol 5 has no rules
+            action_rules: optional(local_access_layer, "action_rules", |rules| {
+                each(
+                    array(rules, 0, MAXIMUM_ANNOUNCED_CAPABILITIES)?,
+                    parse_action_rule,
+                )
+            })?
+            .unwrap_or_default(),
         },
+    })
+}
+
+fn parse_action_result(content: &Map<String, Value>) -> FieldResult<ActionResultContent> {
+    Ok(ActionResultContent {
+        request_id: checked_text(field(content, "request_id")?, MessageId::parse)?,
+        result: protocol_enum(field(content, "result")?, ActionResult::from_protocol_value)?,
+        reason: nullable(content, "reason", |reason| {
+            checked_text(reason, ActionResultReason::parse)
+        })?,
     })
 }
 
@@ -312,6 +350,7 @@ fn parse_up_body(
         UpMessageType::GrpcFrames => {
             UpMessageBody::GrpcFrames(parse_grpc_frames(content, definitions, rules)?)
         }
+        UpMessageType::ActionResult => UpMessageBody::ActionResult(parse_action_result(content)?),
     })
 }
 

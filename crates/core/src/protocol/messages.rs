@@ -9,17 +9,20 @@ use serde::{Serialize, Serializer};
 #[cfg(test)]
 use super::enums::DownMessageType;
 use super::enums::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
-    UpMessageType,
+    AcknowledgementErrorCode, ActionResult, CapabilityId, ConnectorId, RelayCloseReason,
+    RuntimeKind, UpMessageType,
 };
 use super::values::{
-    ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
+    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
+    RuntimeVersion,
 };
 
 /// The protocol version of the messages of this program. It is a part of
 /// this program, not of the shared definitions: a newer relay service does
-/// not change the messages that this program can read.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 5;
+/// not change the messages that this program can read. Version 6 adds the
+/// actions: `action_rules` in `announce`, `action_request` and
+/// `action_result`.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 6;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {
@@ -59,6 +62,10 @@ pub struct LocalAccessLayerSummary {
     /// The switches of the connectors that announce no capabilities: one
     /// switch for all capabilities of the connector in the catalog
     pub connector_rules: Vec<ConnectorRule>,
+    /// Protocol 6: the switches of the action capabilities. The schema has
+    /// the default `[]`, thus an empty list stays out of the message.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub action_rules: Vec<ActionRule>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -74,6 +81,13 @@ pub struct CapabilityRule {
 pub struct ConnectorRule {
     pub connector_id: ConnectorId,
     /// The data of the connector leaves the machine
+    pub is_on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActionRule {
+    pub capability_id: CapabilityId,
+    /// The runtime applies the requests of the capability
     pub is_on: bool,
 }
 
@@ -222,6 +236,17 @@ pub struct GrpcFramesContent {
     pub frames: Vec<GrpcFrame>,
 }
 
+/// The answer of the runtime to an `action_request` (protocol 6). The relay
+/// service answers it with an `ack`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ActionResultContent {
+    /// The `request_id` of the `action_request`
+    pub request_id: MessageId,
+    pub result: ActionResult,
+    /// None (`null`) for `applied`
+    pub reason: Option<ActionResultReason>,
+}
+
 /// Serializes as its content
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -233,6 +258,7 @@ pub enum UpMessageBody {
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
     GrpcFrames(GrpcFramesContent),
+    ActionResult(ActionResultContent),
 }
 
 impl UpMessageBody {
@@ -245,6 +271,7 @@ impl UpMessageBody {
             Self::FeedEntries(_) => UpMessageType::FeedEntries,
             Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
             Self::GrpcFrames(_) => UpMessageType::GrpcFrames,
+            Self::ActionResult(_) => UpMessageType::ActionResult,
         }
     }
 }
@@ -336,6 +363,27 @@ pub struct FeedEntryKeysContent {
     pub next_page_cursor: Option<FeedEntryKey>,
 }
 
+/// A request to apply a game action (protocol 6). The relay service sends it
+/// only while the announcement has the action rule of the capability on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
+pub struct ActionRequestContent {
+    /// A new id for each request. The result names it.
+    pub request_id: MessageId,
+    /// `game_actions`, the only action capability of the catalog
+    pub capability_id: CapabilityId,
+    pub capability_version: u32,
+    /// A name of `game_actions` of the catalog of SAM. The parse accepts
+    /// also a name that the catalog of this program does not have: a newer
+    /// SAM can know more actions. The runtime refuses such a name.
+    pub action_name: String,
+    /// None, or the hold time of a holdable action
+    pub hold_milliseconds: Option<u32>,
+    /// The runtime does not apply the request after this time from its
+    /// arrival. A relative time: a wrong clock does not change it.
+    pub time_to_live_milliseconds: u32,
+}
+
 /// Serializes as its content
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize), serde(untagged))]
@@ -350,6 +398,7 @@ pub enum DownMessageBody {
     /// priority.
     Close(CloseReasonContent),
     FeedEntryKeys(FeedEntryKeysContent),
+    ActionRequest(ActionRequestContent),
 }
 
 #[cfg(test)]
@@ -361,6 +410,7 @@ impl DownMessageBody {
             Self::Acknowledgement(_) => DownMessageType::Acknowledgement,
             Self::Close(_) => DownMessageType::Close,
             Self::FeedEntryKeys(_) => DownMessageType::FeedEntryKeys,
+            Self::ActionRequest(_) => DownMessageType::ActionRequest,
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The shared definitions of SAM in `shared/definitions/`: the close codes,
 //! the rules to connect again, the catalog, the limits of the frame batches
-//! of the gRPC connector and the limits of the relay service.
+//! of the gRPC connector, the game actions and the limits of the relay
+//! service.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
@@ -51,6 +52,7 @@ struct CatalogFile {
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
+    game_actions: Vec<GameActionDefinition>,
 }
 
 #[derive(Deserialize)]
@@ -62,12 +64,13 @@ struct CapabilityEntry {
 }
 
 /// The fields of each kind that this program reads. A kind that this
-/// program does not know (for example "action") gives no values.
+/// program does not know gives no values.
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum CapabilityKindEntry {
     Feed(FeedLimits),
     State(StateEntry),
+    Action(ActionLimits),
     #[serde(other)]
     Other,
 }
@@ -108,6 +111,30 @@ pub struct FeedLimits {
     pub maximum_entries_per_batch: usize,
     /// In UTF-16 code units
     pub maximum_raw_line_length: usize,
+}
+
+/// The limits of the kind "action". `game_actions` is the only action
+/// capability.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ActionLimits {
+    /// The maximum of `time_to_live_milliseconds` of an `action_request`
+    pub time_to_live_milliseconds: u32,
+    /// The maximum of `hold_milliseconds` of an `action_request`
+    pub maximum_hold_milliseconds: u32,
+}
+
+/// One action of `game_actions` of the catalog: an action of
+/// `ListTriggerableActions` of the gRPC interface of the game. The list is
+/// compiled into the program: SAM cannot change it at runtime.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct GameActionDefinition {
+    /// The name that `TriggerGameAction` of the game takes, for example
+    /// `v_lights_on`
+    pub name: String,
+    /// The category of the game, for example `lights_controller`
+    pub category: String,
+    /// The action accepts a hold time
+    pub holdable: bool,
 }
 
 /// The limits of the frame batches of the gRPC connector (`grpc_frames`)
@@ -164,6 +191,8 @@ pub struct SharedDefinitions {
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
+    game_action_limits: ActionLimits,
+    game_actions: Vec<GameActionDefinition>,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -222,7 +251,9 @@ fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, Defi
         .filter(|entry| connector.capability_ids.contains(&entry.id))
         .filter_map(|entry| match &entry.kind {
             CapabilityKindEntry::State(state) => Some(state.stale_after_milliseconds),
-            CapabilityKindEntry::Feed(_) | CapabilityKindEntry::Other => None,
+            CapabilityKindEntry::Feed(_)
+            | CapabilityKindEntry::Action(_)
+            | CapabilityKindEntry::Other => None,
         })
         .min()
         .ok_or(missing("state capability"))?;
@@ -310,6 +341,21 @@ impl SharedDefinitions {
             "connector",
         )?;
         let grpc_frame_limits = read_grpc_frame_limits(&catalog)?;
+        let game_action_limits = catalog
+            .capabilities
+            .iter()
+            .find_map(|entry| match &entry.kind {
+                CapabilityKindEntry::Action(limits)
+                    if entry.id == CapabilityId::GameActions.as_str() =>
+                {
+                    Some(limits.clone())
+                }
+                _ => None,
+            })
+            .ok_or(DefinitionsError::Missing {
+                name: "action capability",
+                value: CapabilityId::GameActions.as_str(),
+            })?;
 
         Ok(Self {
             close_codes,
@@ -322,6 +368,8 @@ impl SharedDefinitions {
             relay_limits: catalog.relay_limits,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
             desktop_companion_open_url: catalog.desktop_companion_open_url,
+            game_action_limits,
+            game_actions: catalog.game_actions,
         })
     }
 
@@ -378,5 +426,21 @@ impl SharedDefinitions {
     /// only shows the window.
     pub fn desktop_companion_open_url(&self) -> &str {
         &self.desktop_companion_open_url
+    }
+
+    /// The limits of an `action_request` of `game_actions`
+    pub fn game_action_limits(&self) -> &ActionLimits {
+        &self.game_action_limits
+    }
+
+    /// The actions of the game that the program applies, in the order of
+    /// the catalog
+    pub fn game_actions(&self) -> &[GameActionDefinition] {
+        &self.game_actions
+    }
+
+    /// None for a name that is not in the catalog of this program
+    pub fn game_action(&self, name: &str) -> Option<&GameActionDefinition> {
+        self.game_actions.iter().find(|action| action.name == name)
     }
 }

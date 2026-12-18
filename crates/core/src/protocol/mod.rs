@@ -18,25 +18,26 @@ mod up_parse;
 mod values;
 
 pub use definitions::{
-    CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits, GrpcFrameLimits,
-    RelayLimits, SharedDefinitions,
+    ActionLimits, CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits,
+    GameActionDefinition, GrpcFrameLimits, RelayLimits, SharedDefinitions,
 };
 pub use enums::{
-    AcknowledgementErrorCode, CapabilityId, ConnectorId, RelayCloseReason, RuntimeKind,
+    AcknowledgementErrorCode, ActionResult, CapabilityId, ConnectorId, RelayCloseReason,
+    RuntimeKind,
 };
 pub(crate) use messages::{
     AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, GrpcFramesContent,
     HeartbeatContent, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 pub use messages::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CHANNEL_PROTOCOL_VERSION,
-    CapabilityRule, ConnectorRule, FeedEntriesContent, FeedEntriesSource,
-    FeedEntryKeysRequestContent, GameContext, GrpcFrame, HelloContent, LocalAccessLayerSummary,
-    LogEntry,
+    ActionRequestContent, ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability,
+    AnnouncedConnector, CHANNEL_PROTOCOL_VERSION, CapabilityRule, ConnectorRule,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
+    HelloContent, LocalAccessLayerSummary, LogEntry,
 };
 pub(crate) use parse::parse_down_message;
 pub use values::{
-    ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
-    ValueNotValidError,
+    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
+    RuntimeVersion, ValueNotValidError,
 };
 pub(crate) use values::{is_lowercase_hexadecimal_digit, utf16_length};

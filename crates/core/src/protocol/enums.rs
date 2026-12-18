@@ -83,6 +83,8 @@ protocol_enum! {
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
         GrpcFrames = "grpc_frames",
+        /// Protocol 6: the result of an `action_request`
+        ActionResult = "action_result",
     }
 }
 
@@ -94,6 +96,8 @@ protocol_enum! {
         Acknowledgement = "ack",
         Close = "close",
         FeedEntryKeys = "feed_entry_keys",
+        /// Protocol 6: a request to apply a game action
+        ActionRequest = "action_request",
     }
 }
 
@@ -170,5 +174,24 @@ protocol_enum! {
         LogEntries = "log_entries",
         PlayerStatus = "player_status",
         WalletBalance = "wallet_balance",
+        /// The actions of the game that the gRPC connector applies
+        GameActions = "game_actions",
+    }
+}
+
+protocol_enum! {
+    /// The results of an action request that a runtime sends. The relay
+    /// service also has the result `unavailable`, which no runtime sends.
+    pub enum ActionResult {
+        /// The connector applied the action
+        Applied = "applied",
+        /// The local access layer refused the request, for example because
+        /// the owner did not permit the actions
+        Refused = "refused",
+        /// The time to live ended before the runtime could apply the action
+        Expired = "expired",
+        /// The connector tried to apply the action, but the game client did
+        /// not accept it, or the runtime could not reach the game
+        Failed = "failed",
     }
 }
