@@ -11,36 +11,39 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use super::commands::{OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId};
+use super::action_log::{ActionLog, ActionLogRecord, to_iso_date};
+use super::actions::Actions;
+use super::commands::{OlderEntriesRequestId, RuntimeCommand};
 use super::entry_store::OwnEntryStore;
 use super::folder_read::{FolderReadOutput, read_installation_folder};
 use super::labels::load_log_entry_type_categories;
 use super::outbox::{ChannelLedger, Outbox, UploadKind};
 use super::snapshot::{
-    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
-    OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
-    UserConfigurationWrite, UserConfigurationWriteResult,
+    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, OlderEntriesError,
+    OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
 use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
     ConnectionTokenSource, FeedEntryKeysQuery, ObservedGrpcFrame, PermittedUploads,
+    ReceivedActionRequest,
 };
 use crate::grpc::{
-    EnvironmentUserConfiguration, GameFinder, GrpcConnection, GrpcConnector, GrpcConnectorOutput,
-    GrpcConnectorState, UserConfigurationChange, check_environment_folders, set_grpc_server,
+    GameFinder, GameTelemetryPassphrase, GrpcConnection, GrpcConnector, GrpcConnectorOutput,
+    GrpcConnectorState, TriggerOutcome, trigger_game_action,
 };
 use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
-    AnnounceContent, AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule,
-    ConnectorId, ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime,
-    LocalAccessLayerSummary, LogEntry, SharedDefinitions,
+    ActionResult, ActionResultContent, ActionResultReason, ActionRule, AnnounceContent,
+    AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, ConnectorId,
+    ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
+    LogEntry, SharedDefinitions,
 };
 
 /// The runtime gives the channel this number of batches at one time (see
@@ -265,7 +268,10 @@ fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
 /// local access layer. The gRPC connector can read its interface while it is
 /// connected to the game. It announces no capabilities: the relay service
 /// takes them from the catalog, because SAM decodes the frames. Thus its
-/// switch is a rule of the connector, not of its capabilities.
+/// switch is a rule of the connector, not of its capabilities. The catalog
+/// also gives the action capability of the connector (`game_actions`), and
+/// the action rule tells whether the runtime applies its requests
+/// (protocol 6).
 fn create_announcement(
     definitions: &SharedDefinitions,
     source: &FeedEntriesSource,
@@ -305,6 +311,10 @@ fn create_announcement(
             connector_rules: vec![ConnectorRule {
                 connector_id: ConnectorId::Grpc,
                 is_on: layer.is_grpc_upload_on(),
+            }],
+            action_rules: vec![ActionRule {
+                capability_id: CapabilityId::GameActions,
+                is_on: layer.are_game_actions_on(),
             }],
         },
     }
@@ -373,6 +383,8 @@ enum Event {
     GrpcState(bool),
     /// None when the connector task ended
     GrpcFrame(Option<ObservedGrpcFrame>),
+    /// The trigger call of an action request ended
+    ActionCall(Result<TriggerOutcome, JoinError>),
 }
 
 /// What the loop does after an event
@@ -477,13 +489,15 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         older: OlderEntriesStage::default(),
         last_older_request_number: 0,
         default_grpc_address: configuration.default_grpc_address,
+        passphrase: watch::Sender::new(configuration.game_telemetry_passphrase),
+        is_passphrase_refused: false,
         grpc_connector: None,
         grpc_state: None,
         grpc_frames: None,
-        grpc_connection: GrpcConnection::Stopped,
-        grpc_connected_folder: None,
-        user_configurations: Vec::new(),
-        user_configuration_write: None,
+        grpc_state_value: GrpcConnectorState::default(),
+        actions: Actions::default(),
+        action_log: ActionLog::new(&configuration.settings_folder),
+        citizen_id: configuration.citizen_id,
     };
     let (snapshot_sender, snapshot) = watch::channel(task.create_snapshot());
     runtime.spawn(task.run(snapshot_sender));
@@ -534,18 +548,23 @@ struct RuntimeTask {
     last_older_request_number: u64,
 
     default_grpc_address: SocketAddr,
+    /// The passphrase for each connector, also after a restart
+    passphrase: watch::Sender<Option<GameTelemetryPassphrase>>,
+    /// The game refused the passphrase for an action. Until the next
+    /// passphrase, the actions fail at once, and the snapshot shows
+    /// `PassphraseWrong`.
+    is_passphrase_refused: bool,
     /// Each start starts a new connector
     grpc_connector: Option<GrpcConnector>,
     grpc_state: Option<watch::Receiver<GrpcConnectorState>>,
     grpc_frames: Option<mpsc::Receiver<ObservedGrpcFrame>>,
-    /// The last connection that the runtime handled, with the environment
-    /// folder of its game
-    grpc_connection: GrpcConnection,
-    grpc_connected_folder: Option<PathBuf>,
-    /// The last check of `USER.cfg` of the environment folders
-    user_configurations: Vec<EnvironmentUserConfiguration>,
-    /// The result of the last `RuntimeCommand::SetGrpcServer`
-    user_configuration_write: Option<UserConfigurationWriteResult>,
+    /// The last state of the connector that the runtime handled
+    grpc_state_value: GrpcConnectorState,
+
+    actions: Actions,
+    action_log: ActionLog,
+    /// The citizen of the login, for the action log
+    citizen_id: String,
 }
 
 impl RuntimeTask {
@@ -567,6 +586,7 @@ impl RuntimeTask {
                 () = sleep_until(self.read_at) => Event::ReadTimer,
                 is_running = wait_for_grpc_state(&mut self.grpc_state) => Event::GrpcState(is_running),
                 frame = wait_for_grpc_frame(&mut self.grpc_frames) => Event::GrpcFrame(frame),
+                outcome = self.actions.wait_for_call() => Event::ActionCall(outcome),
             };
 
             match self.handle_event(event).await {
@@ -607,6 +627,7 @@ impl RuntimeTask {
                 }
             }
             Event::GrpcFrame(None) => self.grpc_frames = None,
+            Event::ActionCall(outcome) => self.handle_action_call(outcome).await,
         }
         NextStep::PublishSnapshot
     }
@@ -620,15 +641,12 @@ impl RuntimeTask {
                 self.set_log_entry_types(&entry_types, is_on).await
             }
             RuntimeCommand::SetGrpcUpload { is_on } => self.set_grpc_upload(is_on).await,
-            RuntimeCommand::CheckUserConfigurations => self.check_user_configurations().await,
-            RuntimeCommand::SetGrpcServer {
-                request_id,
-                environment_folder,
-                is_on,
-            } => {
-                self.set_grpc_server(request_id, environment_folder, is_on)
-                    .await;
+            RuntimeCommand::SetGameTelemetryPassphrase(passphrase) => {
+                self.is_passphrase_refused = false;
+                // Also the same passphrase: the connector tries again at once
+                self.passphrase.send_replace(passphrase);
             }
+            RuntimeCommand::SetGameActions { is_on } => self.set_game_actions(is_on).await,
             RuntimeCommand::PrepareOlderEntries(window) => self.prepare_older_entries(window),
             RuntimeCommand::ConfirmOlderEntries(request_id) => {
                 self.confirm_older_entries(request_id).await
@@ -663,20 +681,13 @@ impl RuntimeTask {
             older_entries: self.older.to_state(&layer),
             oldest_session_start: self.oldest_session_start,
             grpc: GrpcConnectorSnapshot {
-                connection: self.grpc_connection,
-                environments: self
-                    .user_configurations
-                    .iter()
-                    .map(|environment| GrpcEnvironment {
-                        name: environment.name.clone(),
-                        folder: environment.folder.clone(),
-                        user_configuration: environment.state,
-                        is_connected: self.grpc_connected_folder.as_ref()
-                            == Some(&environment.folder),
-                    })
-                    .collect(),
-                user_configuration_write: self.user_configuration_write,
+                connection: if self.is_passphrase_refused {
+                    GrpcConnection::PassphraseWrong
+                } else {
+                    self.grpc_state_value.connection
+                },
                 is_upload_on: layer.is_grpc_upload_on(),
+                are_actions_on: layer.are_game_actions_on(),
             },
         }
     }
@@ -720,7 +731,7 @@ impl RuntimeTask {
             &self.source,
             &lock(&self.layer),
             &self.folder_state,
-            self.grpc_connection,
+            self.grpc_state_value.connection,
         );
         // The channel task stops only when the runtime drops its handle
         let _ = self.channel.update_announcement(announcement).await;
@@ -768,6 +779,7 @@ impl RuntimeTask {
         self.grpc_connector = Some(GrpcConnector::spawn(
             finder,
             self.timings.grpc.clone(),
+            self.passphrase.subscribe(),
             GrpcConnectorOutput {
                 state: grpc_state_sender,
                 frames: grpc_frame_sender,
@@ -775,9 +787,7 @@ impl RuntimeTask {
         ));
         self.grpc_state = Some(grpc_state);
         self.grpc_frames = Some(grpc_frames);
-        self.grpc_connection = GrpcConnection::Stopped;
-        self.grpc_connected_folder = None;
-        self.check_user_configurations().await;
+        self.grpc_state_value = GrpcConnectorState::default();
         self.update_announcement().await;
         // Also after a refused token or a missing relay service: a new start
         // tries again
@@ -789,7 +799,6 @@ impl RuntimeTask {
         if self.folder_state.path() == Some(&path) {
             let state = check_folder_state_in_background(path).await;
             self.set_folder_state(state).await;
-            self.check_user_configurations().await;
         } else {
             self.restart_with_folder(path).await;
         }
@@ -853,6 +862,14 @@ impl RuntimeTask {
         self.update_announcement().await;
     }
 
+    /// The requests that wait get the result of the new switch when they
+    /// start
+    async fn set_game_actions(&mut self, is_on: bool) {
+        let now = Utc::now();
+        self.update_layer(|layer| layer.set_game_actions(is_on, now));
+        self.update_announcement().await;
+    }
+
     /// The gRPC connector is in the announcement only while it is connected
     /// to the game
     async fn handle_grpc_state(&mut self) {
@@ -866,9 +883,8 @@ impl RuntimeTask {
 
         let is_connected = state.connection == GrpcConnection::Connected;
         let is_connection_change =
-            is_connected != (self.grpc_connection == GrpcConnection::Connected);
-        self.grpc_connection = state.connection;
-        self.grpc_connected_folder = state.connected_folder;
+            is_connected != (self.grpc_state_value.connection == GrpcConnection::Connected);
+        self.grpc_state_value = state;
         if is_connection_change {
             self.update_announcement().await;
         }
@@ -896,77 +912,19 @@ impl RuntimeTask {
     async fn handle_grpc_end(&mut self) {
         self.grpc_state = None;
         // The only regular end
-        if self.grpc_connection == GrpcConnection::MessageNotValid {
+        if self.grpc_state_value.connection == GrpcConnection::MessageNotValid {
             return;
         }
 
         tracing::error!("the gRPC connector stopped without a reason");
-        let was_connected = self.grpc_connection == GrpcConnection::Connected;
-        self.grpc_connection = GrpcConnection::Failed;
-        self.grpc_connected_folder = None;
+        let was_connected = self.grpc_state_value.connection == GrpcConnection::Connected;
+        self.grpc_state_value = GrpcConnectorState {
+            connection: GrpcConnection::Failed,
+            ..GrpcConnectorState::default()
+        };
         if was_connected {
             self.update_announcement().await;
         }
-    }
-
-    /// Checks `USER.cfg` of each environment folder of the installation
-    /// folder
-    async fn check_user_configurations(&mut self) {
-        let Some(folder) = self.folder_state.path().cloned() else {
-            self.user_configurations.clear();
-            return;
-        };
-        self.user_configurations =
-            tokio::task::spawn_blocking(move || check_environment_folders(&folder))
-                .await
-                .unwrap_or_else(|_| {
-                    tracing::error!("the check of USER.cfg stopped with a panic");
-                    Vec::new()
-                });
-    }
-
-    /// Only for an environment folder of the last check, thus never for a
-    /// different path. The log gets no path: it contains the name of the
-    /// user.
-    async fn set_grpc_server(
-        &mut self,
-        request_id: UserConfigurationRequestId,
-        folder: PathBuf,
-        is_on: bool,
-    ) {
-        let is_checked = self
-            .user_configurations
-            .iter()
-            .any(|environment| environment.folder == folder);
-        let write = if is_checked {
-            let result =
-                tokio::task::spawn_blocking(move || set_grpc_server(&folder, is_on, Local::now()))
-                    .await;
-            match result {
-                Ok(Ok(change)) => {
-                    if change == UserConfigurationChange::Written {
-                        tracing::info!(is_on, "the gRPC server in USER.cfg changed");
-                    }
-                    UserConfigurationWrite::Done
-                }
-                Ok(Err(error)) if error.kind() == io::ErrorKind::InvalidData => {
-                    tracing::info!("the program cannot change USER.cfg safely");
-                    UserConfigurationWrite::NotChangeable
-                }
-                Ok(Err(error)) => {
-                    tracing::warn!(kind = ?error.kind(), "USER.cfg was not written");
-                    UserConfigurationWrite::Failed
-                }
-                Err(_) => {
-                    tracing::error!("the write of USER.cfg stopped with a panic");
-                    UserConfigurationWrite::Failed
-                }
-            }
-        } else {
-            UserConfigurationWrite::Failed
-        };
-        self.user_configuration_write = Some(UserConfigurationWriteResult { request_id, write });
-        self.check_user_configurations().await;
     }
 
     /// One read at a time. A read that is requested during a read runs after
@@ -1199,6 +1157,10 @@ impl RuntimeTask {
                 self.handle_program_turned_off().await;
                 return;
             }
+            ChannelEvent::ActionRequested(request) => {
+                self.handle_action_request(request).await;
+                return;
+            }
         }
 
         self.flush_outbox().await;
@@ -1410,5 +1372,186 @@ impl RuntimeTask {
         if let Some(id) = self.older.pending_id() {
             self.older = OlderEntriesStage::failed(id, OlderEntriesError::Expired);
         }
+    }
+
+    /// The checks of an action request before its call, in this order: the
+    /// time to live, the switch, the catalog, the passphrase and the
+    /// connection to the game. None: the call can start.
+    fn check_action(
+        &self,
+        request: &ReceivedActionRequest,
+        now: Instant,
+    ) -> Option<(ActionResult, &'static str)> {
+        let content = &request.content;
+        let time_to_live = Duration::from_millis(u64::from(content.time_to_live_milliseconds));
+        if now.saturating_duration_since(request.received_at) >= time_to_live {
+            return Some((ActionResult::Expired, "time_to_live_ended"));
+        }
+        if !lock(&self.layer).are_game_actions_on() {
+            return Some((ActionResult::Refused, "actions_off"));
+        }
+        if self.definitions.game_action(&content.action_name).is_none() {
+            return Some((ActionResult::Refused, "not_in_catalog"));
+        }
+        if self.passphrase.borrow().is_none() {
+            return Some((ActionResult::Failed, "passphrase_missing"));
+        }
+        if self.is_passphrase_refused
+            || self.grpc_state_value.connection == GrpcConnection::PassphraseWrong
+        {
+            return Some((ActionResult::Failed, "passphrase_wrong"));
+        }
+        if self.grpc_state_value.connected_address.is_none() {
+            return Some((ActionResult::Failed, "game_not_connected"));
+        }
+        None
+    }
+
+    /// Each request gets one result. A request that the relay service sends
+    /// again gets the same result again.
+    async fn handle_action_request(&mut self, request: ReceivedActionRequest) {
+        let now = Instant::now();
+        let request_id = &request.content.request_id;
+        if let Some(result) = self.actions.remembered_result(request_id, now) {
+            // The channel task stops only when the runtime drops its handle
+            let _ = self.channel.send_action_result(result).await;
+            return;
+        }
+        if self.actions.has_request(request_id) {
+            return;
+        }
+
+        if let Some((result, reason)) = self.check_action(&request, now) {
+            self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
+                .await;
+            return;
+        }
+        if !self.actions.enqueue(request.clone()) {
+            tracing::warn!("too many action requests wait: the runtime refuses the request");
+            self.complete_action(
+                &request,
+                ActionResult::Refused,
+                ActionResultReason::parse("too_many_requests").ok(),
+            )
+            .await;
+            return;
+        }
+        self.start_next_action().await;
+    }
+
+    /// Starts the call of the next request. The checks apply again, because
+    /// the switch, the passphrase or the connection can change while the
+    /// request waits.
+    async fn start_next_action(&mut self) {
+        while let Some(request) = self.actions.next_request() {
+            let checked = self.check_action(&request, Instant::now());
+            let passphrase = self.passphrase.borrow().clone();
+            let (None, Some(passphrase), Some(address)) =
+                (checked, passphrase, self.grpc_state_value.connected_address)
+            else {
+                let (result, reason) =
+                    checked.unwrap_or((ActionResult::Failed, "game_not_connected"));
+                self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
+                    .await;
+                continue;
+            };
+
+            let timings = &self.timings.grpc;
+            let connect_timeout = timings.connect_timeout;
+            // The game can answer after the hold time
+            let answer_timeout = timings.action_answer_timeout
+                + Duration::from_millis(u64::from(
+                    request.content.hold_milliseconds.unwrap_or_default(),
+                ));
+            let action_name = request.content.action_name.clone();
+            let hold_milliseconds = request.content.hold_milliseconds;
+            let handle = tokio::spawn(async move {
+                trigger_game_action(
+                    address,
+                    &passphrase,
+                    &action_name,
+                    hold_milliseconds,
+                    connect_timeout,
+                    answer_timeout,
+                )
+                .await
+            });
+            self.actions.start(request, handle);
+        }
+    }
+
+    async fn handle_action_call(&mut self, outcome: Result<TriggerOutcome, JoinError>) {
+        let Some(call) = self.actions.take_running() else {
+            return;
+        };
+        let outcome = outcome.unwrap_or_else(|_| {
+            tracing::error!("the trigger of a game action stopped with a panic");
+            TriggerOutcome::NotAnswered
+        });
+        if outcome == TriggerOutcome::Unauthenticated {
+            tracing::info!("the game refused the passphrase of Game Telemetry for an action");
+            self.is_passphrase_refused = true;
+        }
+        let (result, reason) = outcome.to_result();
+        self.complete_action(&call.request, result, reason).await;
+        drop(call);
+        self.start_next_action().await;
+    }
+
+    /// Writes the request with its result into the action log, and sends the
+    /// result to SAM
+    async fn complete_action(
+        &mut self,
+        request: &ReceivedActionRequest,
+        result: ActionResult,
+        reason: Option<ActionResultReason>,
+    ) {
+        let content = ActionResultContent {
+            request_id: request.content.request_id.clone(),
+            result,
+            reason,
+        };
+        self.actions.remember(content.clone(), Instant::now());
+
+        let now = Utc::now();
+        let received_at = TimeDelta::from_std(request.received_at.elapsed())
+            .ok()
+            .and_then(|age| now.checked_sub_signed(age))
+            .unwrap_or(now);
+        let record = ActionLogRecord {
+            received_at: to_iso_date(received_at),
+            completed_at: to_iso_date(now),
+            citizen_id: self.citizen_id.clone(),
+            request_id: content.request_id.clone(),
+            action_name: request.content.action_name.clone(),
+            hold_milliseconds: request.content.hold_milliseconds,
+            result: content.result,
+            reason: content.reason.clone(),
+        };
+        let action_log = self.action_log.clone();
+        let written = tokio::task::spawn_blocking(move || action_log.append(&record)).await;
+        match written {
+            Ok(Ok(())) => {
+                if self.problem == Some(RuntimeProblem::ActionLogNotWritten) {
+                    self.problem = None;
+                }
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(kind = ?error.kind(), "the action log was not written");
+                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+            }
+            Err(_) => {
+                tracing::error!("the write of the action log stopped with a panic");
+                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+            }
+        }
+
+        tracing::info!(
+            action_name = %request.content.action_name,
+            %result,
+            "the runtime completed an action request"
+        );
+        // The channel task stops only when the runtime drops its handle
+        let _ = self.channel.send_action_result(content).await;
     }
 }

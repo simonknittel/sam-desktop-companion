@@ -151,3 +151,34 @@ fn reads_the_file_of_0_2_0_and_the_grpc_switch_keeps_its_value_after_a_restart()
     drop(layer);
     assert!(!computer.start_program().permits_grpc_upload());
 }
+
+#[test]
+fn the_switch_of_the_game_actions_is_off_by_default_and_keeps_its_value_after_a_restart() {
+    let computer = Computer::new();
+    // The file of version 0.2.0 has no switch of the game actions
+    fs::write(
+        computer.file_path(),
+        r#"{"version":1,"log_entry_types":[],"grpc_upload_turned_on_at":"2026-11-23T17:00:00.000Z"}"#,
+    )
+    .unwrap();
+    let mut layer = computer.start_program();
+    assert!(!layer.are_game_actions_on());
+    assert!(layer.is_grpc_upload_on());
+
+    layer.set_game_actions(true, computer.now).unwrap();
+    drop(layer);
+    let mut layer = computer.start_program();
+    assert!(layer.are_game_actions_on());
+    // The other switch keeps its value
+    assert!(layer.is_grpc_upload_on());
+    let stored: serde_json::Value =
+        serde_json::from_slice(&fs::read(computer.file_path()).unwrap()).unwrap();
+    assert_eq!(
+        stored["game_actions_turned_on_at"],
+        serde_json::json!("2026-11-23T18:00:00.000Z")
+    );
+
+    layer.set_game_actions(false, computer.now).unwrap();
+    drop(layer);
+    assert!(!computer.start_program().are_game_actions_on());
+}

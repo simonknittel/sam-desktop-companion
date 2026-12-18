@@ -1,7 +1,7 @@
 //! The local access layer (see "Local access layer" of the concept and
 //! `localAccessLayer.ts` of SAM): the rules of `log_entries` for each log
-//! entry type, the rule for the automatic upload (decision 27), and the
-//! switch of the gRPC connector.
+//! entry type, the rule for the automatic upload (decision 27), the switch
+//! of the gRPC connector, and the switch of the game actions.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -10,7 +10,7 @@ use std::path::Path;
 use chrono::{DateTime, SubsecRound, Utc};
 
 use super::storage::{
-    GrpcUploadTurnedOnAt, InvalidCitizenIdError, LoadProblem, LocalAccessFile, TurnedOnAtByType,
+    InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredRules, TurnedOnAtByType,
 };
 use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 
@@ -61,19 +61,22 @@ fn to_milliseconds(time: DateTime<Utc>) -> DateTime<Utc> {
 /// decodes the frames (decisions 47 and 48 of
 /// <https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#decisions>).
 ///
+/// The runtime applies an `action_request` of `game_actions` only while the
+/// switch of the game actions is on. The switch is off by default. SAM sees
+/// the switch in the announcement (`action_rules`).
+///
 /// One copy of the program runs for each settings folder, thus the layer
 /// keeps the rules in memory and writes each change to its file. After a
 /// failed write, the rules go back to their default (all types and the
-/// switch off), like in the browser storage. Thus a failed write never keeps
-/// a value that permits an upload.
+/// switches off), like in the browser storage. Thus a failed write never
+/// keeps a value that permits an upload or an action.
 #[derive(Debug)]
 pub struct LocalAccessLayer {
     file: LocalAccessFile,
     oldest_type_by_type: HashMap<String, String>,
     /// One rule for all versions of a type, under its oldest version
     rule_types: HashSet<String>,
-    turned_on_at_by_type: TurnedOnAtByType,
-    grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
+    rules: StoredRules,
     /// None before the start of the reading
     reads_live_since: Option<DateTime<Utc>>,
     relay_state: RelayUploadState,
@@ -96,24 +99,26 @@ impl LocalAccessLayer {
             .collect();
         let rule_types = oldest_type_by_type.values().cloned().collect();
 
-        let ((turned_on_at_by_type, grpc_upload_turned_on_at), problem) = match file.load() {
-            Ok(Some((stored_rules, grpc_upload_turned_on_at))) => (
-                (
-                    to_rules(stored_rules, &oldest_type_by_type),
-                    grpc_upload_turned_on_at,
-                ),
+        let (rules, problem) = match file.load() {
+            Ok(Some(stored_rules)) => (
+                StoredRules {
+                    turned_on_at_by_type: to_rules(
+                        stored_rules.turned_on_at_by_type,
+                        &oldest_type_by_type,
+                    ),
+                    ..stored_rules
+                },
                 None,
             ),
-            Ok(None) => (Default::default(), None),
-            Err(problem) => (Default::default(), Some(problem)),
+            Ok(None) => (StoredRules::default(), None),
+            Err(problem) => (StoredRules::default(), Some(problem)),
         };
 
         let layer = Self {
             file,
             oldest_type_by_type,
             rule_types,
-            turned_on_at_by_type,
-            grpc_upload_turned_on_at,
+            rules,
             reads_live_since: None,
             relay_state: RelayUploadState::Unknown,
         };
@@ -127,7 +132,7 @@ impl LocalAccessLayer {
     /// Each version of a type has the value of the rule of its oldest version
     pub fn is_log_entry_type_on(&self, entry_type: &str) -> bool {
         self.rule_type(entry_type)
-            .is_some_and(|rule_type| self.turned_on_at_by_type.contains_key(rule_type))
+            .is_some_and(|rule_type| self.rules.turned_on_at_by_type.contains_key(rule_type))
     }
 
     /// Turns the types on or off. A type that turns on goes up automatically
@@ -140,7 +145,7 @@ impl LocalAccessLayer {
         is_on: bool,
         now: DateTime<Utc>,
     ) -> io::Result<()> {
-        let mut turned_on_at_by_type = self.turned_on_at_by_type.clone();
+        let mut turned_on_at_by_type = self.rules.turned_on_at_by_type.clone();
         for entry_type in entry_types {
             let Some(rule_type) = self.rule_type(entry_type) else {
                 continue;
@@ -154,21 +159,49 @@ impl LocalAccessLayer {
             }
         }
 
-        self.set_rules(turned_on_at_by_type, self.grpc_upload_turned_on_at)
+        self.set_rules(StoredRules {
+            turned_on_at_by_type,
+            ..self.rules.clone()
+        })
     }
 
     pub fn is_grpc_upload_on(&self) -> bool {
-        self.grpc_upload_turned_on_at.is_some()
+        self.rules.grpc_upload_turned_on_at.is_some()
     }
 
     /// The switch of the gRPC connector keeps the time when it turned on
     pub fn set_grpc_upload(&mut self, is_on: bool, now: DateTime<Utc>) -> io::Result<()> {
         let grpc_upload_turned_on_at = if is_on {
-            self.grpc_upload_turned_on_at.or(Some(to_milliseconds(now)))
+            self.rules
+                .grpc_upload_turned_on_at
+                .or(Some(to_milliseconds(now)))
         } else {
             None
         };
-        self.set_rules(self.turned_on_at_by_type.clone(), grpc_upload_turned_on_at)
+        self.set_rules(StoredRules {
+            grpc_upload_turned_on_at,
+            ..self.rules.clone()
+        })
+    }
+
+    /// The owner permits the actions from SAM. Ask right before each action.
+    pub fn are_game_actions_on(&self) -> bool {
+        self.rules.game_actions_turned_on_at.is_some()
+    }
+
+    /// The switch of the game actions keeps the time when it turned on
+    pub fn set_game_actions(&mut self, is_on: bool, now: DateTime<Utc>) -> io::Result<()> {
+        let game_actions_turned_on_at = if is_on {
+            self.rules
+                .game_actions_turned_on_at
+                .or(Some(to_milliseconds(now)))
+        } else {
+            None
+        };
+        self.set_rules(StoredRules {
+            game_actions_turned_on_at,
+            ..self.rules.clone()
+        })
     }
 
     /// The frames of the gRPC connector can go up now. Ask right before each
@@ -187,7 +220,7 @@ impl LocalAccessLayer {
         let on_count = self
             .rule_types
             .iter()
-            .filter(|rule_type| self.turned_on_at_by_type.contains_key(*rule_type))
+            .filter(|rule_type| self.rules.turned_on_at_by_type.contains_key(*rule_type))
             .count();
 
         CapabilityRuleSummary {
@@ -249,7 +282,7 @@ impl LocalAccessLayer {
         };
         let Some(&turned_on_at) = self
             .rule_type(&entry.entry_type)
-            .and_then(|rule_type| self.turned_on_at_by_type.get(rule_type))
+            .and_then(|rule_type| self.rules.turned_on_at_by_type.get(rule_type))
         else {
             return false;
         };
@@ -257,30 +290,19 @@ impl LocalAccessLayer {
         entry.event_at >= reads_live_since && entry.event_at >= turned_on_at
     }
 
-    fn set_rules(
-        &mut self,
-        turned_on_at_by_type: TurnedOnAtByType,
-        grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
-    ) -> io::Result<()> {
-        if turned_on_at_by_type == self.turned_on_at_by_type
-            && grpc_upload_turned_on_at == self.grpc_upload_turned_on_at
-        {
+    fn set_rules(&mut self, rules: StoredRules) -> io::Result<()> {
+        if rules == self.rules {
             return Ok(());
         }
-        self.turned_on_at_by_type = turned_on_at_by_type;
-        self.grpc_upload_turned_on_at = grpc_upload_turned_on_at;
+        self.rules = rules;
 
         // After a failed write, all is off and the file goes away. When the
         // removal also fails, the old file stays: the error of the write
         // tells the caller.
-        let Err(error) = self
-            .file
-            .save(&self.turned_on_at_by_type, self.grpc_upload_turned_on_at)
-        else {
+        let Err(error) = self.file.save(&self.rules) else {
             return Ok(());
         };
-        self.turned_on_at_by_type.clear();
-        self.grpc_upload_turned_on_at = None;
+        self.rules = StoredRules::default();
         let _ = self.file.remove();
         Err(error)
     }

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use chrono_tz::Tz;
 
+use crate::grpc::GameTelemetryPassphrase;
 use crate::log_file::{EntryWindow, local_time_to_utc};
 
 /// The zone of the days of the date range of older entries, of "today" and of
@@ -16,11 +17,6 @@ const ORGANIZATION_TIME_ZONE: Tz = chrono_tz::Europe::Berlin;
 /// Each request for older entries gets a new id
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OlderEntriesRequestId(pub(crate) u64);
-
-/// The program gives each `RuntimeCommand::SetGrpcServer` a new id, and
-/// finds its result with it
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct UserConfigurationRequestId(pub u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeCommand {
@@ -40,21 +36,15 @@ pub enum RuntimeCommand {
     /// Turns the switch of the gRPC connector on or off. While it is off,
     /// no frame of the game leaves the computer.
     SetGrpcUpload { is_on: bool },
-    /// Checks `USER.cfg` of each environment folder again. The program
-    /// sends it when the sub-tab "Telemetry (gRPC)" shows, also when the
-    /// window opens or shows again with this sub-tab.
-    CheckUserConfigurations,
-    /// Turns the gRPC server and the telemetry on or off in `USER.cfg` of
-    /// the environment folder (`GrpcEnvironment::folder`, see
-    /// `set_grpc_server` of the module `grpc`), and checks the files again.
-    /// `GrpcConnectorSnapshot::user_configuration_write` then has the result
-    /// with the id. A folder that is not in the last check gives
-    /// `UserConfigurationWrite::Failed`.
-    SetGrpcServer {
-        request_id: UserConfigurationRequestId,
-        environment_folder: PathBuf,
-        is_on: bool,
-    },
+    /// The passphrase of Game Telemetry for each call of the gRPC
+    /// connector. None: the connector does not try. Each command, also with
+    /// the same passphrase, makes the connector try again at once, also
+    /// after a refused passphrase.
+    SetGameTelemetryPassphrase(Option<GameTelemetryPassphrase>),
+    /// Turns the switch of the game actions on or off. While it is on, the
+    /// runtime applies each `action_request` of SAM at once, without a
+    /// question to the owner. The announcement tells SAM the switch.
+    SetGameActions { is_on: bool },
     /// Counts the entries of the window that can go up: their types are on,
     /// they did not go up automatically, and SAM does not have them (see
     /// `OlderEntriesState`). See `window_of_days` for a date range.
