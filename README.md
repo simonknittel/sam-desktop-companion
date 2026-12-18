@@ -9,8 +9,8 @@ A program for Windows and Linux that connects the Star Citizen game client with 
 - **Sign-in with SAM:** you sign in with your SAM account in your browser.
 - **Game Logs:** the program reads the log files of Star Citizen and uploads the new entries of the types that you select.
 - **Older Game Logs:** you can upload the entries of older log files for a date range.
-- **Live data:** the program reads the live data of the gRPC interface of the game (for example the health, the ship and the aUEC balance), and uploads it only while you permit it.
-- **Telemetry setup:** the program turns the gRPC interface of the game on or off in `USER.cfg`, and makes a backup copy of the file first.
+- **Live data:** the program reads the live data of the Game Telemetry of Star Citizen 5.0 (for example the health, the ship, the location and the aUEC balance), and uploads it only while you permit it.
+- **Game actions:** while you permit it, you and the citizens with your grant can trigger the actions of your game from SAM, for example the lights. The program writes each request into a local log.
 - **All environments:** the program reads each environment of the Star Citizen folder (for example LIVE and PTU), and uploads the data of the environment that you play.
 - **Run in the background:** the program can start with the operating system and stay in the tray when you close its window.
 - **Notifications:** a notification of the operating system tells you when your sign-in ended.
@@ -32,7 +32,7 @@ The program is portable: it needs no installation.
 2. Do the steps of the onboarding: "Anmelden" and "Star-Citizen-Ordner wählen".
 3. In the tab "Connectors", select the data that the program uploads:
    - Sub-tab "Game Logs": select the types under "Typen hochladen".
-   - Sub-tab "Telemetry (gRPC)": click "Telemetrie aktivieren" for the environment that you play, turn on "Live-Daten hochladen", and start Star Citizen again.
+   - Sub-tab "Game Telemetry": in Star Citizen, turn on "Game Telemetry" in the options ("Comms, FOIP, VR & Head Tracking"), and click "Game Telemetry Passphrase" to copy the passphrase. Paste the passphrase under "Verbindung", and click "Speichern". Then turn on "Live-Daten hochladen". Turn on "Aktionen aus SAM erlauben" only if you want to trigger game actions from SAM.
 4. Optional: in the tab "Einstellungen", turn on "Mit dem System starten" and "Beim Schließen im Infobereich weiterlaufen".
 
 ## Check the download
