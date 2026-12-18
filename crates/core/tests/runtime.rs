@@ -511,6 +511,13 @@ struct GameState {
     triggers: Vec<(String, Option<u64>)>,
     /// The calls with a wrong passphrase or without one
     refused_call_count: usize,
+    /// The next calls that the game refuses with `RESOURCE_EXHAUSTED`, like
+    /// after a burst of wrong passphrases
+    throttled_call_count: usize,
+    /// The gRPC status of the refusal of each call before the check of the
+    /// passphrase, for example `UNAVAILABLE` while the game has no
+    /// passphrase
+    refusal_status: Option<&'static str>,
 }
 
 /// The gRPC interface of the game. `TelemetryStream` sends the frames, and
@@ -551,6 +558,8 @@ impl FakeGame {
             trigger_delay: Duration::ZERO,
             triggers: Vec::new(),
             refused_call_count: 0,
+            throttled_call_count: 0,
+            refusal_status: None,
         }));
 
         let game_stream_count = Arc::clone(&stream_count);
@@ -684,6 +693,22 @@ fn grpc_response() -> http::Response<()> {
         .expect("a valid response")
 }
 
+/// A response without messages ("Trailers-Only") with the gRPC status
+async fn refuse(
+    mut connection: h2::server::Connection<TcpStream, Bytes>,
+    mut respond: h2::server::SendResponse<Bytes>,
+    grpc_status: &'static str,
+) {
+    let response = http::Response::builder()
+        .status(200)
+        .header("content-type", "application/grpc")
+        .header("grpc-status", grpc_status)
+        .body(())
+        .expect("a valid response");
+    let _ = respond.send_response(response, true);
+    let _ = connection.accept().await;
+}
+
 /// Like the game: each call needs the passphrase, else the answer is
 /// `UNAUTHENTICATED` without messages
 async fn serve_game_connection(
@@ -696,13 +721,24 @@ async fn serve_game_connection(
     let Ok(mut connection) = h2::server::handshake(socket).await else {
         return;
     };
-    let Some(Ok((request, mut respond))) = connection.accept().await else {
+    let Some(Ok((request, respond))) = connection.accept().await else {
         return;
     };
-    let expected_authorization = format!(
-        "Bearer {}",
-        state.lock().expect("the state of the game").passphrase
-    );
+    let (refusal_status, expected_authorization) = {
+        let mut state = state.lock().expect("the state of the game");
+        let refusal_status = if state.throttled_call_count > 0 {
+            state.throttled_call_count -= 1;
+            Some("8")
+        } else {
+            state.refusal_status
+        };
+        (refusal_status, format!("Bearer {}", state.passphrase))
+    };
+    // Also with the correct passphrase
+    if let Some(refusal_status) = refusal_status {
+        refuse(connection, respond, refusal_status).await;
+        return;
+    }
     let authorization = request
         .headers()
         .get("authorization")
@@ -712,18 +748,7 @@ async fn serve_game_connection(
             .lock()
             .expect("the state of the game")
             .refused_call_count += 1;
-        let response = http::Response::builder()
-            .status(200)
-            .header("content-type", "application/grpc")
-            .header("grpc-status", "16")
-            .header(
-                "grpc-message",
-                "Missing or wrong telemetry passphrase. Send 'authorization: Bearer <passphrase>'.",
-            )
-            .body(())
-            .expect("a valid response");
-        let _ = respond.send_response(response, true);
-        let _ = connection.accept().await;
+        refuse(connection, respond, "16").await;
         return;
     }
 
@@ -854,8 +879,8 @@ fn short_grpc_timings() -> GrpcTimings {
     GrpcTimings {
         idle_timeout: Duration::from_millis(300),
         start_delay: Duration::from_millis(100),
-        attempt_delays: [100, 200].map(Duration::from_millis).to_vec(),
-        later_attempt_delay: Duration::from_millis(200),
+        first_attempt_delay: Duration::from_millis(100),
+        maximum_attempt_delay: Duration::from_millis(200),
         ..GrpcTimings::new()
     }
 }
@@ -1630,22 +1655,21 @@ async fn a_frame_above_the_limit_does_not_go_up() {
 }
 
 /// The game stops and starts again on the same port. The end of the
-/// connection starts the cycle of the tries again, also when a later try
-/// made the connection: the connector finds the game again after a delay of
-/// the cycle, not after the later delay. Then the connector uploads the new
+/// connection starts the cycle of the tries again, also when a try with the
+/// maximum delay made the connection: the connector finds the game again
+/// after the first delay of the cycle. Then the connector uploads the new
 /// frames.
 #[tokio::test]
 async fn the_connector_connects_again_after_a_restart_of_the_game() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let cycle_delay = Duration::from_millis(200);
-    let cycle_attempt_count = 3;
-    let later_attempt_delay = Duration::from_secs(3);
+    let first_attempt_delay = Duration::from_millis(200);
+    let maximum_attempt_delay = Duration::from_secs(3);
     let grpc_timings = GrpcTimings {
         idle_timeout: Duration::from_millis(300),
-        start_delay: cycle_delay,
-        attempt_delays: vec![cycle_delay; cycle_attempt_count],
-        later_attempt_delay,
+        start_delay: first_attempt_delay,
+        first_attempt_delay,
+        maximum_attempt_delay,
         ..GrpcTimings::new()
     };
     // Before the game starts, the port closes each connection. Thus the test
@@ -1661,8 +1685,9 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         grpc_timings,
     );
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
-    // The try after the start delay and the tries of the cycle
-    for _ in 0..=cycle_attempt_count {
+    // The try after the start delay and the tries after 200, 400 and 800
+    // milliseconds. The next delays are 1.6 seconds and the maximum.
+    for _ in 0..4 {
         let (connection, _) = timeout(WAIT_TIMEOUT, closed_port.accept())
             .await
             .expect("a try in time")
@@ -1674,7 +1699,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
 
-    // A later try makes the first connection
+    // A try after a longer delay makes the first connection
     let game = FakeGame::start_on(
         game_address,
         vec![recorded_frame(SEATED_FRAME)],
@@ -1695,7 +1720,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
-    assert!(restart.elapsed() < later_attempt_delay / 2);
+    assert!(restart.elapsed() < maximum_attempt_delay / 3);
     relay
         .wait_for(|record| record.uploaded_frames().last() == Some(&on_foot))
         .await;
@@ -1712,6 +1737,68 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .collect();
     is_grpc_announced.dedup();
     assert_eq!(is_grpc_announced, [false, true, false, true]);
+    runtime.handle.quit().await;
+}
+
+/// After a burst of wrong passphrases, the game refuses each call for up to
+/// 1 second (`RESOURCE_EXHAUSTED`), also with the correct passphrase. The
+/// connector tries again after the gap, not after the delay of its cycle.
+#[tokio::test]
+async fn the_connector_tries_again_after_a_short_gap_when_the_game_refuses_a_burst() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
+    game.change_state(|state| state.throttled_call_count = 2);
+    let first_attempt_delay = Duration::from_secs(5);
+    let passphrase_retry_gap = Duration::from_millis(200);
+    let grpc_timings = GrpcTimings {
+        first_attempt_delay,
+        maximum_attempt_delay: first_attempt_delay,
+        passphrase_retry_gap,
+        ..short_grpc_timings()
+    };
+    let start = tokio::time::Instant::now();
+    let mut runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game.address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert!(start.elapsed() >= passphrase_retry_gap * 2);
+    assert!(start.elapsed() < first_attempt_delay / 2);
+    assert_eq!(game.stream_count(), 3);
+    runtime.handle.quit().await;
+}
+
+/// The game refuses the stream while it has no passphrase (`UNAVAILABLE`):
+/// the snapshot shows it. `UNIMPLEMENTED` is the same as a game that the
+/// connector does not reach, as in the tests of the official SDK (for
+/// example a game that is still loading). The connector tries again in its
+/// cycle.
+#[tokio::test]
+async fn the_connector_shows_when_the_game_has_no_passphrase() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
+    game.change_state(|state| state.refusal_status = Some("14"));
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameWithoutPassphrase)
+        .await;
+
+    game.change_state(|state| state.refusal_status = Some("12"));
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
+        .await;
+
+    game.change_state(|state| state.refusal_status = None);
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert_eq!(game.refused_call_count(), 0);
     runtime.handle.quit().await;
 }
 
@@ -1877,10 +1964,11 @@ fn read_action_log(computer: &TestComputer) -> Vec<Value> {
         .collect()
 }
 
-/// The runtime applies an action of SAM only while the switch is on, and
-/// only an action of its catalog. A request that the relay service sends
-/// again gets the same result, and a request that waits too long expires.
-/// Each request goes into the action log.
+/// The runtime applies an action of SAM only while the switch is on. It
+/// also sends a name to the game that the shared catalog does not have: only
+/// the game refuses it. A request that the relay service sends again gets
+/// the same result, and a request that waits too long expires. Each request
+/// goes into the action log.
 #[tokio::test]
 async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
@@ -1937,11 +2025,13 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         action_result("failed", Some("rate_limited"))
     );
 
+    // `UNKNOWN_ACTION` of the game
+    game.change_state(|state| state.trigger_status = 2);
     let unknown = MessageId::generate();
     relay.request_action(&unknown, "v_new_action", None, 10_000);
     assert_eq!(
         relay.wait_for_action_result(&unknown).await,
-        action_result("refused", Some("not_in_catalog"))
+        action_result("failed", Some("unknown_action"))
     );
 
     // The same request again: the same result, without a second trigger
@@ -1977,6 +2067,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         [
             ("v_lights_on".to_owned(), None),
             ("v_invoke_ping".to_owned(), Some(500)),
+            ("v_new_action".to_owned(), None),
             ("v_lights_off".to_owned(), None),
         ]
     );
@@ -1999,7 +2090,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
             ("v_lights_on", "refused", Some("actions_off")),
             ("v_lights_on", "applied", None),
             ("v_invoke_ping", "failed", Some("rate_limited")),
-            ("v_new_action", "refused", Some("not_in_catalog")),
+            ("v_new_action", "failed", Some("unknown_action")),
             ("v_lights_off", "applied", None),
             ("v_lights_on", "expired", Some("time_to_live_ended")),
         ]

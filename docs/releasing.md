@@ -29,7 +29,7 @@ Do these steps one time, before the first release:
 
 1. Change `version` in `[workspace.package]` of `Cargo.toml`, and run `cargo update --workspace` to change the versions of the crates of the workspace in `Cargo.lock`. Merge this change into `main` with a pull request. Each version must be higher than the version of the newest release.
 2. Start the workflow Release on `main`: in the tab "Actions" of GitHub, or with `gh workflow run release.yml --ref main`.
-3. The job "Check the version" stops when the tag, a release or a draft of the version exists, or when the version is not higher than the newest release.
+3. The job "Check the version" stops when the tag, a release or a draft of the version exists, or when the version is not higher than the version in the release manifest of the newest release.
 4. The workflow builds the Windows program and the AppImage twice, and compares the files. It stops when the two files are different (see [Reproducible builds](./reproducible-builds.md)).
 5. GitHub asks the owner to approve the job "Sign". Approve it only for a run that you started. The job writes the release manifest, signs it with the key of the environment, and verifies the signature with the keys of `release-keys/`.
 6. The job "Make the draft release" makes the draft `v<version>` with all files of the release. The summary of the run has the link.
@@ -48,7 +48,14 @@ Do these steps one time, before the first release:
    ```
 
    The last command must give the commit of the build (`git -C "$repository" rev-parse HEAD`). The files are in a temporary folder, because the build scripts stop when the repository has files that are not in Git.
-9. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files.
+9. Publish the draft. GitHub makes the tag `v<version>` on the commit of the build, and locks the files. The form of the draft in the browser fills in the tag. A publish through the API must set the tag together with `draft=false`, else the release gets a placeholder tag (`untagged-…`), which cannot change after the publish:
+
+   ```bash
+   gh api --method PATCH repos/simonknittel/sam-desktop-companion/releases/<release id> -f tag_name=v<version> -F draft=false
+   git ls-remote --tags origin refs/tags/v<version>
+   ```
+
+   `<release id>` is the `id` of the draft in `gh api repos/simonknittel/sam-desktop-companion/releases`. The tag must point at the commit of the release manifest (step 8).
 
 ## A failed or a wrong release
 

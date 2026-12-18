@@ -22,6 +22,7 @@ enum ConnectionSummary {
     Connected,
     PassphraseMissing,
     PassphraseWrong,
+    GameWithoutPassphrase,
     NotConnected,
 }
 
@@ -33,6 +34,7 @@ impl ConnectionSummary {
             GrpcConnection::Connected => Self::Connected,
             GrpcConnection::PassphraseMissing if !is_passphrase_loading => Self::PassphraseMissing,
             GrpcConnection::PassphraseWrong => Self::PassphraseWrong,
+            GrpcConnection::GameWithoutPassphrase => Self::GameWithoutPassphrase,
             GrpcConnection::PassphraseMissing
             | GrpcConnection::Stopped
             | GrpcConnection::Connecting
@@ -47,6 +49,7 @@ impl ConnectionSummary {
             Self::Connected => "Verbunden",
             Self::PassphraseMissing => "Passphrase fehlt",
             Self::PassphraseWrong => "Passphrase falsch",
+            Self::GameWithoutPassphrase => "Passphrase fehlt im Spiel",
             Self::NotConnected => "Nicht verbunden",
         }
     }
@@ -67,7 +70,9 @@ impl MainWindow {
         let theme = cx.theme();
         let color = match summary {
             ConnectionSummary::Connected => theme.success,
-            ConnectionSummary::PassphraseMissing => theme.warning,
+            ConnectionSummary::PassphraseMissing | ConnectionSummary::GameWithoutPassphrase => {
+                theme.warning
+            }
             ConnectionSummary::PassphraseWrong => theme.danger,
             ConnectionSummary::NotConnected => theme.muted_foreground,
         };
@@ -140,6 +145,16 @@ impl MainWindow {
                 note(
                     NoteTone::Error,
                     "Star Citizen hat die Passphrase abgelehnt. Kopiere sie erneut aus den Einstellungen des Spiels und speichere sie hier.",
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if summary == ConnectionSummary::GameWithoutPassphrase {
+            return Some(
+                note(
+                    NoteTone::Warning,
+                    "Star Citizen hat noch keine Passphrase für Game Telemetry. Prüfe in den Einstellungen des Spiels, ob „Game Telemetry“ aktiviert ist.",
                     cx,
                 )
                 .into_any_element(),

@@ -1,9 +1,10 @@
 //! `TriggerGameAction` of the gRPC interface of the game (see
 //! "TriggerGameAction" in
 //! `docs/architecture/remote-control-program/grpc-interface.md` of SAM). Each
-//! call has its own connection. The wire format of our test of 2026-12-18:
-//! the request has the name of the action in field 1 and the hold time in
-//! milliseconds in field 2. The response has the status in field 1.
+//! call has its own connection. The wire format of `api.proto` of the
+//! official SDK: the request has the name of the action in field 1 and the
+//! hold time in milliseconds in field 2. The response has the status in
+//! field 1.
 
 use std::net::SocketAddr;
 use std::time::Duration;
