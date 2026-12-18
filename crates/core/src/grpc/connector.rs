@@ -12,7 +12,10 @@ use chrono::Utc;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::call::{AbortOnDrop, CallError, OpenCall, UNAUTHENTICATED_STATUS, call, connect};
+use super::call::{
+    AbortOnDrop, CallError, OpenCall, RESOURCE_EXHAUSTED_STATUS, UNAUTHENTICATED_STATUS, call,
+    connect,
+};
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
 use super::passphrase::GameTelemetryPassphrase;
@@ -66,8 +69,20 @@ enum StreamEnd {
     MessageNotValid,
     /// The game refused the passphrase (`UNAUTHENTICATED`)
     PassphraseWrong,
+    /// The game refused the call after a burst of wrong passphrases
+    /// (`RESOURCE_EXHAUSTED`)
+    Throttled,
     /// The runtime sent a passphrase: the connector tries again at once
     PassphraseChanged,
+}
+
+/// The end of a stream that the game refused before its first frame
+fn refused_end(grpc_status: Option<&str>) -> StreamEnd {
+    match grpc_status {
+        Some(UNAUTHENTICATED_STATUS) => StreamEnd::PassphraseWrong,
+        Some(RESOURCE_EXHAUSTED_STATUS) => StreamEnd::Throttled,
+        _ => StreamEnd::NotReached,
+    }
 }
 
 /// Publishes a state without a connection. True for a different state.
@@ -109,7 +124,9 @@ async fn wait_for_passphrase(passphrase: &mut PassphraseReceiver) -> bool {
 /// The connector does not try without a passphrase, and after a refused
 /// passphrase it does not try the same passphrase again: it waits for the
 /// next passphrase of the runtime. A new passphrase starts a try at once,
-/// also during a wait of the cycle or during an open stream.
+/// also during a wait of the cycle or during an open stream. After a
+/// refused passphrase and after a refusal for a burst of wrong passphrases,
+/// the next call waits for the gap of `GrpcTimings`.
 async fn run(
     finder: GameFinder,
     timings: GrpcTimings,
@@ -122,6 +139,7 @@ async fn run(
     let mut delay = timings.start_delay;
     // The tries of the cycle that started
     let mut cycle_attempt_count = 0;
+    let mut next_call_at = Instant::now();
 
     loop {
         tokio::select! {
@@ -133,6 +151,7 @@ async fn run(
                 cycle_attempt_count = 0;
             }
         }
+        tokio::time::sleep_until(next_call_at).await;
 
         let Some(current_passphrase) = passphrase.borrow_and_update().clone() else {
             publish(state, GrpcConnection::PassphraseMissing);
@@ -163,6 +182,7 @@ async fn run(
             }
             StreamEnd::PassphraseWrong => {
                 tracing::info!("the game refused the passphrase of Game Telemetry");
+                next_call_at = Instant::now() + timings.passphrase_retry_gap;
                 publish(state, GrpcConnection::PassphraseWrong);
                 if !wait_for_passphrase(&mut passphrase).await {
                     return;
@@ -175,6 +195,12 @@ async fn run(
                 publish(state, GrpcConnection::Connecting);
                 delay = Duration::ZERO;
                 cycle_attempt_count = 0;
+                continue;
+            }
+            StreamEnd::Throttled => {
+                tracing::debug!("the game refused the call after a burst of wrong passphrases");
+                next_call_at = Instant::now() + timings.passphrase_retry_gap;
+                delay = Duration::ZERO;
                 continue;
             }
             StreamEnd::NotReached => {
@@ -221,10 +247,9 @@ async fn read_stream(
     };
     let mut stream = match open {
         Ok(Ok(stream)) => stream,
-        Ok(Err(error)) if error.is_unauthenticated() => return StreamEnd::PassphraseWrong,
         Ok(Err(error)) => {
             tracing::debug!(%error, "the gRPC connector did not open the stream");
-            return StreamEnd::NotReached;
+            return refused_end(error.refused_grpc_status());
         }
         Err(_) => return StreamEnd::NotReached,
     };
@@ -245,11 +270,11 @@ async fn read_stream(
                     Ok(Some(trailers)) => {
                         let grpc_status = super::call::grpc_status(&trailers);
                         tracing::info!(grpc_status, "the game ended the stream");
-                        if grpc_status == Some(UNAUTHENTICATED_STATUS) {
-                            StreamData::End(Some(StreamEnd::PassphraseWrong))
-                        } else {
-                            StreamData::End(None)
-                        }
+                        StreamData::End(match grpc_status {
+                            Some(UNAUTHENTICATED_STATUS) => Some(StreamEnd::PassphraseWrong),
+                            _ if !has_frames => Some(refused_end(grpc_status)),
+                            _ => None,
+                        })
                     }
                     _ => StreamData::End(None),
                 },

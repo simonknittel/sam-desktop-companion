@@ -54,6 +54,11 @@ pub struct GrpcTimings {
     pub first_attempt_delay: Duration,
     /// The delay doubles with each try of a cycle up to this delay
     pub maximum_attempt_delay: Duration,
+    /// The minimum time from a refused passphrase (`UNAUTHENTICATED`) or a
+    /// refusal for a burst of wrong passphrases (`RESOURCE_EXHAUSTED`) to
+    /// the next call. The game refuses each call for up to 1 second after a
+    /// burst of wrong passphrases.
+    pub passphrase_retry_gap: Duration,
 }
 
 impl GrpcTimings {
@@ -69,6 +74,8 @@ impl GrpcTimings {
             // at the next try.
             first_attempt_delay: Duration::from_secs(1),
             maximum_attempt_delay: Duration::from_secs(30),
+            // `AUTH_RETRY_GAP` of the official SDK
+            passphrase_retry_gap: Duration::from_secs(1),
         }
     }
 

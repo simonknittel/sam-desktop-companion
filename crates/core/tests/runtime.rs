@@ -511,6 +511,9 @@ struct GameState {
     triggers: Vec<(String, Option<u64>)>,
     /// The calls with a wrong passphrase or without one
     refused_call_count: usize,
+    /// The next calls that the game refuses with `RESOURCE_EXHAUSTED`, like
+    /// after a burst of wrong passphrases
+    throttled_call_count: usize,
 }
 
 /// The gRPC interface of the game. `TelemetryStream` sends the frames, and
@@ -551,6 +554,7 @@ impl FakeGame {
             trigger_delay: Duration::ZERO,
             triggers: Vec::new(),
             refused_call_count: 0,
+            throttled_call_count: 0,
         }));
 
         let game_stream_count = Arc::clone(&stream_count);
@@ -684,6 +688,22 @@ fn grpc_response() -> http::Response<()> {
         .expect("a valid response")
 }
 
+/// A response without messages ("Trailers-Only") with the gRPC status
+async fn refuse(
+    mut connection: h2::server::Connection<TcpStream, Bytes>,
+    mut respond: h2::server::SendResponse<Bytes>,
+    grpc_status: &'static str,
+) {
+    let response = http::Response::builder()
+        .status(200)
+        .header("content-type", "application/grpc")
+        .header("grpc-status", grpc_status)
+        .body(())
+        .expect("a valid response");
+    let _ = respond.send_response(response, true);
+    let _ = connection.accept().await;
+}
+
 /// Like the game: each call needs the passphrase, else the answer is
 /// `UNAUTHENTICATED` without messages
 async fn serve_game_connection(
@@ -696,13 +716,20 @@ async fn serve_game_connection(
     let Ok(mut connection) = h2::server::handshake(socket).await else {
         return;
     };
-    let Some(Ok((request, mut respond))) = connection.accept().await else {
+    let Some(Ok((request, respond))) = connection.accept().await else {
         return;
     };
-    let expected_authorization = format!(
-        "Bearer {}",
-        state.lock().expect("the state of the game").passphrase
-    );
+    let (is_throttled, expected_authorization) = {
+        let mut state = state.lock().expect("the state of the game");
+        let is_throttled = state.throttled_call_count > 0;
+        state.throttled_call_count = state.throttled_call_count.saturating_sub(1);
+        (is_throttled, format!("Bearer {}", state.passphrase))
+    };
+    // Also with the correct passphrase
+    if is_throttled {
+        refuse(connection, respond, "8").await;
+        return;
+    }
     let authorization = request
         .headers()
         .get("authorization")
@@ -712,18 +739,7 @@ async fn serve_game_connection(
             .lock()
             .expect("the state of the game")
             .refused_call_count += 1;
-        let response = http::Response::builder()
-            .status(200)
-            .header("content-type", "application/grpc")
-            .header("grpc-status", "16")
-            .header(
-                "grpc-message",
-                "Missing or wrong telemetry passphrase. Send 'authorization: Bearer <passphrase>'.",
-            )
-            .body(())
-            .expect("a valid response");
-        let _ = respond.send_response(response, true);
-        let _ = connection.accept().await;
+        refuse(connection, respond, "16").await;
         return;
     }
 
@@ -1712,6 +1728,39 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .collect();
     is_grpc_announced.dedup();
     assert_eq!(is_grpc_announced, [false, true, false, true]);
+    runtime.handle.quit().await;
+}
+
+/// After a burst of wrong passphrases, the game refuses each call for up to
+/// 1 second (`RESOURCE_EXHAUSTED`), also with the correct passphrase. The
+/// connector tries again after the gap, not after the delay of its cycle.
+#[tokio::test]
+async fn the_connector_tries_again_after_a_short_gap_when_the_game_refuses_a_burst() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
+    game.change_state(|state| state.throttled_call_count = 2);
+    let first_attempt_delay = Duration::from_secs(5);
+    let passphrase_retry_gap = Duration::from_millis(200);
+    let grpc_timings = GrpcTimings {
+        first_attempt_delay,
+        maximum_attempt_delay: first_attempt_delay,
+        passphrase_retry_gap,
+        ..short_grpc_timings()
+    };
+    let start = tokio::time::Instant::now();
+    let mut runtime = computer.spawn_runtime_with_grpc_timings(
+        &relay,
+        game.address,
+        Some(computer.installation_folder()),
+        grpc_timings,
+    );
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    assert!(start.elapsed() >= passphrase_retry_gap * 2);
+    assert!(start.elapsed() < first_attempt_delay / 2);
+    assert_eq!(game.stream_count(), 3);
     runtime.handle.quit().await;
 }
 

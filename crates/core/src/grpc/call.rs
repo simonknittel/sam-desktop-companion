@@ -18,6 +18,11 @@ pub(super) const GRPC_CONTENT_TYPE: &str = "application/grpc";
 /// The gRPC status `UNAUTHENTICATED`: the passphrase is missing or wrong
 pub(super) const UNAUTHENTICATED_STATUS: &str = "16";
 
+/// The gRPC status `RESOURCE_EXHAUSTED`: for up to 1 second after a burst of
+/// wrong passphrases, the game refuses each call, also with the correct
+/// passphrase (see "Passphrase" of the official documentation)
+pub(super) const RESOURCE_EXHAUSTED_STATUS: &str = "8";
+
 /// The gRPC status `OK`
 pub(super) const OK_STATUS: &str = "0";
 
@@ -52,13 +57,20 @@ pub(super) enum CallError {
 }
 
 impl CallError {
+    /// The gRPC status of a refused call
+    pub(super) fn refused_grpc_status(&self) -> Option<&str> {
+        match self {
+            Self::Refused {
+                grpc_status: Some(grpc_status),
+                ..
+            } => Some(grpc_status),
+            _ => None,
+        }
+    }
+
     /// The game refused the passphrase
     pub(super) fn is_unauthenticated(&self) -> bool {
-        matches!(
-            self,
-            Self::Refused { grpc_status: Some(grpc_status), .. }
-                if grpc_status == UNAUTHENTICATED_STATUS
-        )
+        self.refused_grpc_status() == Some(UNAUTHENTICATED_STATUS)
     }
 }
 
