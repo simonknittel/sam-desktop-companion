@@ -200,8 +200,9 @@ pub struct GameContext {
 /// One message of `TelemetryStream` of the gRPC interface of the game
 #[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct GrpcFrame {
-    /// The time when the connector received the frame: the frames contain no
-    /// time
+    /// The time when the connector received the frame. The connector does
+    /// not decode the frames, thus not the time of the game in their header
+    /// (`game_time_unix_ms`).
     pub observed_at: IsoDateTime,
     /// The message without a change and without the 5 bytes of the framing
     /// of gRPC

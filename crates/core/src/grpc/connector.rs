@@ -302,7 +302,8 @@ async fn read_stream(
         // The game sends the next data only after the client releases the
         // window of the flow control
         let _ = stream.body.flow_control().release_capacity(chunk.len());
-        // The frames contain no time
+        // The connector does not decode the frames, thus not the time of the
+        // game in their header (`game_time_unix_ms`)
         let observed_at = IsoDateTime::from_date_time(Utc::now());
         let received_at = Instant::now();
         decoder.push(&chunk);

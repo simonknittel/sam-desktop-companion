@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use http::HeaderValue;
 
-/// The game accepts an own passphrase of up to 128 characters (community
-/// source, not tested)
+/// The game accepts a passphrase of up to 128 printable ASCII characters
+/// (`server.game.telemetry.passphrase` of the official documentation)
 const MAXIMUM_PASSPHRASE_LENGTH: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -19,8 +19,8 @@ pub enum PassphraseNotValidError {
     Empty,
     #[error("the passphrase has more than {MAXIMUM_PASSPHRASE_LENGTH} characters")]
     TooLong,
-    /// A metadata value of gRPC can contain only visible ASCII characters
-    /// and spaces
+    /// The game accepts only printable ASCII characters: the visible
+    /// characters and the space
     #[error("the passphrase has a character that the game does not accept")]
     Character,
 }
