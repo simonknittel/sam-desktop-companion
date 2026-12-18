@@ -456,7 +456,13 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
     }
 }
 
-const GRPC_FRAME_CASES: &str = include_str!("../../../shared/fixtures/grpc-frames/cases.json");
+const GRPC_FRAME_CASES: &str = include_str!("../../../shared/fixtures/grpc-frames/cases-5.0.json");
+
+/// The frames of the shared test data of SAM (Star Citizen 5.0) that the tests use
+const SEATED_FRAME: &str = "Seated as the pilot of a powered RSI Apollo Medivac, landed in a hangar of Levski in SCM, guns mode, with the debug info";
+const FLIGHT_FRAME: &str =
+    "Flight in the armistice zone of the People's Alliance in NAV mode with the doors open";
+const ON_FOOT_FRAME: &str = "On foot in Levski without the debug info, in the one frame with the details of the contract that the player tracked";
 
 /// The time between two frames of the fake game
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
@@ -1487,10 +1493,8 @@ fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
 async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let seated =
-        recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar");
-    let flight =
-        recorded_frame("Flight in space with boost: the altitude above the ground is null");
+    let seated = recorded_frame(SEATED_FRAME);
+    let flight = recorded_frame(FLIGHT_FRAME);
     // Like the main menu: the game repeats the same frame
     let game = FakeGame::start(vec![seated.clone()], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
@@ -1673,9 +1677,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     // A later try makes the first connection
     let game = FakeGame::start_on(
         game_address,
-        vec![recorded_frame(
-            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
-        )],
+        vec![recorded_frame(SEATED_FRAME)],
         AfterFrames::Repeat,
     )
     .await;
@@ -1688,7 +1690,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     let restart = tokio::time::Instant::now();
-    let on_foot = recorded_frame("On foot in the hangar, without a vehicle");
+    let on_foot = recorded_frame(ON_FOOT_FRAME);
     let game = FakeGame::start_on(game_address, vec![on_foot.clone()], AfterFrames::Repeat).await;
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
@@ -1720,11 +1722,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
 async fn the_grpc_connector_runs_without_the_installation_folder() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_folder(&relay, game.address, None);
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     let snapshot = runtime
@@ -1794,11 +1792,7 @@ async fn a_stream_without_frames_does_not_announce_the_connector() {
 async fn a_compressed_message_stops_the_connector() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
@@ -1829,11 +1823,7 @@ async fn a_compressed_message_stops_the_connector() {
 async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     computer.write_build_manifest("LIVE", GAME_BUILD);
     computer.write_file_of_environment(
         "LIVE",
@@ -1895,13 +1885,7 @@ fn read_action_log(computer: &TestComputer) -> Vec<Value> {
 async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame(
-            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
-        )],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(SEATED_FRAME)], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
     let snapshot = runtime
         .wait_for(|snapshot| {
@@ -2043,7 +2027,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
 async fn a_missing_or_refused_passphrase_stops_the_calls_until_a_new_passphrase() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let frame = recorded_frame("On foot in the hangar, without a vehicle");
+    let frame = recorded_frame(ON_FOOT_FRAME);
     let game = FakeGame::start(vec![frame.clone()], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_passphrase(
         &relay,
