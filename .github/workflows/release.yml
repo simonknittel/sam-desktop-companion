@@ -56,17 +56,29 @@ jobs:
           fi
 
           # Also a draft of the same version: a draft has no tag yet. The job
-          # "Sign" must not sign a version again (see docs/releasing.md).
-          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$version\") | .html_url")"
+          # "Sign" must not sign a version again (see docs/releasing.md). The
+          # tag of a release can be a placeholder (`untagged-…`), thus the
+          # check also compares the title of the job "Make the draft release".
+          existing="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"v$version\" or .name == \"Version $version\") | .html_url")"
           if [[ -n "$existing" ]]; then
             echo "::error::A release of v$version exists: $existing. Delete the draft, or change the version."
             exit 1
           fi
 
           # The newest published release. GitHub answers 404 when there is
-          # none.
-          if latest="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$RUNNER_TEMP/latest-error")"; then
-            latest="${latest#v}"
+          # none. Its version comes from its release manifest, because its
+          # tag can be a placeholder (`untagged-…`, see docs/releasing.md).
+          if manifest_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.assets[] | select(.name == "release-manifest.json") | .id' 2>"$RUNNER_TEMP/latest-error")"; then
+            if [[ -z "$manifest_id" ]]; then
+              echo "::error::The newest release has no release-manifest.json."
+              exit 1
+            fi
+            gh api --header "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$manifest_id" > "$RUNNER_TEMP/latest-release-manifest.json"
+            latest="$(python3 -I -c 'import json, sys; version = json.load(open(sys.argv[1], encoding="utf-8")).get("version"); print(version if isinstance(version, str) else "")' "$RUNNER_TEMP/latest-release-manifest.json")"
+            if ! [[ "$latest" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::The release manifest of the newest release has no version MAJOR.MINOR.PATCH."
+              exit 1
+            fi
             highest="$(printf '%s\n%s\n' "$latest" "$version" | sort -V | tail -n 1)"
             if [[ "$version" == "$latest" || "$highest" != "$version" ]]; then
               echo "::error::The version $version is not higher than the newest release $latest."
