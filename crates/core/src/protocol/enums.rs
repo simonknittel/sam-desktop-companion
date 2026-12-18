@@ -174,6 +174,8 @@ protocol_enum! {
         LogEntries = "log_entries",
         PlayerStatus = "player_status",
         WalletBalance = "wallet_balance",
+        Location = "location",
+        GameSession = "game_session",
         /// The actions of the game that the gRPC connector applies
         GameActions = "game_actions",
     }
