@@ -70,8 +70,8 @@ enum StreamEnd {
     PassphraseChanged,
 }
 
-/// Publishes a state without a connection
-fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) {
+/// Publishes a state without a connection. True for a different state.
+fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) -> bool {
     let new_state = GrpcConnectorState {
         connection,
         connected_folder: None,
@@ -81,7 +81,7 @@ fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection
         let is_changed = *current != new_state;
         *current = new_state;
         is_changed
-    });
+    })
 }
 
 /// A panic of the search gives the default address
@@ -102,9 +102,9 @@ async fn wait_for_passphrase(passphrase: &mut PassphraseReceiver) -> bool {
 }
 
 /// One try after the start delay of `GrpcTimings`, then the cycle of the
-/// tries: one try after each delay of the cycle, then one try after each
-/// later delay. The end of a connection starts the cycle again. Only a
-/// message whose framing is not valid ends the task.
+/// tries: the delay before each try doubles up to its maximum. The end of a
+/// connection starts the cycle again. Only a message whose framing is not
+/// valid ends the task.
 ///
 /// The connector does not try without a passphrase, and after a refused
 /// passphrase it does not try the same passphrase again: it waits for the
@@ -178,18 +178,18 @@ async fn run(
                 continue;
             }
             StreamEnd::NotReached => {
-                if cycle_attempt_count == timings.attempt_delays.len() {
+                if publish(state, GrpcConnection::GameNotFound) {
                     tracing::info!("the gRPC connector does not reach the game");
                 }
             }
             StreamEnd::Ended => {
                 cycle_attempt_count = 0;
                 tracing::info!("the stream of the gRPC interface of the game ended");
+                publish(state, GrpcConnection::GameNotFound);
             }
         }
         delay = timings.attempt_delay(cycle_attempt_count);
         cycle_attempt_count += 1;
-        publish(state, GrpcConnection::GameNotFound);
     }
 }
 

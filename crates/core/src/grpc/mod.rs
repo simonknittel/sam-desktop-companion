@@ -49,11 +49,11 @@ pub struct GrpcTimings {
     pub idle_timeout: Duration,
     /// The delay before the first try after the start of the connector
     pub start_delay: Duration,
-    /// The delays before the first tries of a cycle. A cycle starts after
-    /// the first try and at the end of a connection.
-    pub attempt_delays: Vec<Duration>,
-    /// The delay before each later try of a cycle
-    pub later_attempt_delay: Duration,
+    /// The delay before the first try of a cycle. A cycle starts after the
+    /// first try and at the end of a connection.
+    pub first_attempt_delay: Duration,
+    /// The delay doubles with each try of a cycle up to this delay
+    pub maximum_attempt_delay: Duration,
 }
 
 impl GrpcTimings {
@@ -63,20 +63,35 @@ impl GrpcTimings {
             action_answer_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
             start_delay: Duration::from_secs(1),
-            // The program does not detect the process of the game. Thus it
-            // finds a started game at the next try.
-            attempt_delays: vec![Duration::from_secs(60), Duration::from_secs(2 * 60)],
-            later_attempt_delay: Duration::from_secs(3 * 60),
+            // The reconnect backoff of the official SDK (`BACKOFF_MIN` and
+            // `BACKOFF_MAX` of `sc-telemetry-client`). The program does not
+            // detect the process of the game. Thus it finds a started game
+            // at the next try.
+            first_attempt_delay: Duration::from_secs(1),
+            maximum_attempt_delay: Duration::from_secs(30),
         }
     }
 
     /// The delay before the try with the index in its cycle (0 is the first
-    /// try): `attempt_delays`, then `later_attempt_delay`
+    /// try), without the jitter
+    fn base_attempt_delay(&self, index: usize) -> Duration {
+        let doublings = u32::try_from(index).unwrap_or(u32::MAX).min(u32::BITS - 1);
+        self.first_attempt_delay
+            .saturating_mul(2_u32.saturating_pow(doublings))
+            .min(self.maximum_attempt_delay)
+    }
+
+    /// The delay before the try with the index in its cycle (0 is the first
+    /// try), with a random jitter of up to 20 % in each direction, like the
+    /// official SDK (`BACKOFF_JITTER`)
     pub(crate) fn attempt_delay(&self, index: usize) -> Duration {
-        self.attempt_delays
-            .get(index)
-            .copied()
-            .unwrap_or(self.later_attempt_delay)
+        let base_milliseconds =
+            u64::try_from(self.base_attempt_delay(index).as_millis()).unwrap_or(u64::MAX);
+        let jitter_milliseconds = base_milliseconds / 5;
+        Duration::from_millis(
+            (base_milliseconds - jitter_milliseconds)
+                .saturating_add(fastrand::u64(0..=jitter_milliseconds.saturating_mul(2))),
+        )
     }
 }
 
@@ -140,10 +155,27 @@ mod tests {
     use super::GrpcTimings;
 
     #[test]
-    fn a_cycle_tries_after_1_and_2_minutes_and_then_every_3_minutes() {
+    fn a_cycle_doubles_the_delay_from_1_to_30_seconds_with_a_jitter_of_20_percent() {
         let timings = GrpcTimings::new();
         assert_eq!(timings.start_delay, Duration::from_secs(1));
-        let delays: Vec<Duration> = (0..5).map(|index| timings.attempt_delay(index)).collect();
-        assert_eq!(delays, [60, 120, 180, 180, 180].map(Duration::from_secs));
+        let base_delays: Vec<Duration> = (0..8)
+            .map(|index| timings.base_attempt_delay(index))
+            .collect();
+        assert_eq!(
+            base_delays,
+            [1, 2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs)
+        );
+        assert_eq!(
+            timings.base_attempt_delay(usize::MAX),
+            Duration::from_secs(30)
+        );
+        for index in 0..8 {
+            let base_delay = timings.base_attempt_delay(index);
+            for _ in 0..64 {
+                let delay = timings.attempt_delay(index);
+                assert!(delay >= base_delay * 4 / 5, "{delay:?}");
+                assert!(delay <= base_delay * 6 / 5, "{delay:?}");
+            }
+        }
     }
 }

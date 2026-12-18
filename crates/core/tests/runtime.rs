@@ -854,8 +854,8 @@ fn short_grpc_timings() -> GrpcTimings {
     GrpcTimings {
         idle_timeout: Duration::from_millis(300),
         start_delay: Duration::from_millis(100),
-        attempt_delays: [100, 200].map(Duration::from_millis).to_vec(),
-        later_attempt_delay: Duration::from_millis(200),
+        first_attempt_delay: Duration::from_millis(100),
+        maximum_attempt_delay: Duration::from_millis(200),
         ..GrpcTimings::new()
     }
 }
@@ -1630,22 +1630,21 @@ async fn a_frame_above_the_limit_does_not_go_up() {
 }
 
 /// The game stops and starts again on the same port. The end of the
-/// connection starts the cycle of the tries again, also when a later try
-/// made the connection: the connector finds the game again after a delay of
-/// the cycle, not after the later delay. Then the connector uploads the new
+/// connection starts the cycle of the tries again, also when a try with the
+/// maximum delay made the connection: the connector finds the game again
+/// after the first delay of the cycle. Then the connector uploads the new
 /// frames.
 #[tokio::test]
 async fn the_connector_connects_again_after_a_restart_of_the_game() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let cycle_delay = Duration::from_millis(200);
-    let cycle_attempt_count = 3;
-    let later_attempt_delay = Duration::from_secs(3);
+    let first_attempt_delay = Duration::from_millis(200);
+    let maximum_attempt_delay = Duration::from_secs(3);
     let grpc_timings = GrpcTimings {
         idle_timeout: Duration::from_millis(300),
-        start_delay: cycle_delay,
-        attempt_delays: vec![cycle_delay; cycle_attempt_count],
-        later_attempt_delay,
+        start_delay: first_attempt_delay,
+        first_attempt_delay,
+        maximum_attempt_delay,
         ..GrpcTimings::new()
     };
     // Before the game starts, the port closes each connection. Thus the test
@@ -1661,8 +1660,9 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         grpc_timings,
     );
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
-    // The try after the start delay and the tries of the cycle
-    for _ in 0..=cycle_attempt_count {
+    // The try after the start delay and the tries after 200, 400 and 800
+    // milliseconds. The next delays are 1.6 seconds and the maximum.
+    for _ in 0..4 {
         let (connection, _) = timeout(WAIT_TIMEOUT, closed_port.accept())
             .await
             .expect("a try in time")
@@ -1674,7 +1674,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
 
-    // A later try makes the first connection
+    // A try after a longer delay makes the first connection
     let game = FakeGame::start_on(
         game_address,
         vec![recorded_frame(SEATED_FRAME)],
@@ -1695,7 +1695,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
-    assert!(restart.elapsed() < later_attempt_delay / 2);
+    assert!(restart.elapsed() < maximum_attempt_delay / 3);
     relay
         .wait_for(|record| record.uploaded_frames().last() == Some(&on_foot))
         .await;
