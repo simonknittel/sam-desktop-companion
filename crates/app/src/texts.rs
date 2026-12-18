@@ -3,7 +3,7 @@
 //! has its own text here.
 
 use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
-use companion_core::grpc::GrpcConnection;
+use companion_core::grpc::{GrpcConnection, PassphraseNotValidError};
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
     TokenRequestError,
@@ -108,10 +108,13 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
 pub fn runtime_problem_text(problem: RuntimeProblem) -> &'static str {
     match problem {
         RuntimeProblem::LocalAccessNotLoaded => {
-            "Deine Einstellungen der Typen und Live-Daten konnten nicht gelesen werden. Alle Typen und die Live-Daten sind aus. Die nächste Änderung speichert sie neu."
+            "Deine Einstellungen der Typen, Live-Daten und Aktionen konnten nicht gelesen werden. Darum ist vorerst alles aus. Die nächste Änderung speichert sie neu."
         }
         RuntimeProblem::LocalAccessNotSaved => {
             "Deine Einstellungen konnten nicht gespeichert werden. Die Änderung wurde zurückgenommen."
+        }
+        RuntimeProblem::ActionLogNotWritten => {
+            "Die letzte Aktion aus SAM konnte nicht ins Protokoll auf deinem Rechner geschrieben werden."
         }
     }
 }
@@ -153,7 +156,8 @@ pub fn log_entry_type_count_text(categories: &[LogEntryTypeCategory]) -> String 
     format!("{} von {}", on_count, types.count())
 }
 
-/// Why the gRPC connector stopped. None while it runs.
+/// Why the gRPC connector stopped. None while it runs, and for a problem of
+/// the passphrase: the part "Verbindung" shows it.
 pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'static str> {
     match connection {
         GrpcConnection::MessageNotValid => Some(
@@ -165,7 +169,22 @@ pub fn grpc_connection_problem_text(connection: GrpcConnection) -> Option<&'stat
         GrpcConnection::Stopped
         | GrpcConnection::Connecting
         | GrpcConnection::Connected
-        | GrpcConnection::GameNotFound => None,
+        | GrpcConnection::GameNotFound
+        | GrpcConnection::PassphraseMissing
+        | GrpcConnection::PassphraseWrong => None,
+    }
+}
+
+/// The text of the field of the passphrase is not valid
+pub fn passphrase_error_text(error: PassphraseNotValidError) -> &'static str {
+    match error {
+        PassphraseNotValidError::Empty => "Füge zuerst die Passphrase ein.",
+        PassphraseNotValidError::TooLong => {
+            "Diese Passphrase ist zu lang. Kopiere sie erneut aus Star Citizen."
+        }
+        PassphraseNotValidError::Character => {
+            "Diese Passphrase enthält Zeichen, die Star Citizen nicht annimmt. Kopiere sie erneut aus Star Citizen."
+        }
     }
 }
 

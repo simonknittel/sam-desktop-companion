@@ -7,15 +7,17 @@ use std::time::Duration;
 use chrono::Utc;
 
 use companion_core::channel::{ChannelCloseReason, ChannelStatus, ConnectionTokenError};
-use companion_core::grpc::DEFAULT_GAME_GRPC_ADDRESS;
+use companion_core::grpc::{
+    DEFAULT_GAME_GRPC_ADDRESS, GameTelemetryPassphrase, PassphraseNotValidError,
+};
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
-    LogOutError, Login, LoginError, LoginState, LoginStatus, SignedInIdentity,
+    CredentialStoreError, LogOutError, Login, LoginError, LoginState, LoginStatus,
+    SignedInIdentity, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
 use companion_core::protocol::{RelayCloseReason, RuntimeVersion};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
-    UserConfigurationRequestId, UserConfigurationWrite,
 };
 use companion_core::settings::{
     SamAddress, Settings, SettingsFile, SettingsFolder, WindowPlacement,
@@ -83,6 +85,20 @@ pub enum FolderSelectionProblem {
     NoInstallationFolder,
 }
 
+/// Where the passphrase of Game Telemetry is
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassphraseStorage {
+    /// The program reads the credential store
+    Loading,
+    /// In the credential store of the operating system, or no passphrase
+    Stored,
+    /// The program writes the passphrase into the credential store
+    Saving,
+    /// The credential store is not available or did not save the
+    /// passphrase. The passphrase lasts only until the program ends.
+    MemoryOnly,
+}
+
 enum PreparationError {
     Identity(ConnectionTokenError),
     /// The diagnostics log tells why
@@ -107,20 +123,14 @@ struct ActiveRuntime {
     citizen_id: String,
     handle: RuntimeHandle,
     snapshot: RuntimeSnapshot,
-    /// `Companion::last_user_configuration_request` at the start: the
-    /// requests up to this number went to an earlier runtime
-    last_request_before_start: u64,
     _snapshot_task: Task<()>,
 }
 
-/// A request of `Companion::set_grpc_server`
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UserConfigurationRequestState {
-    Waiting,
-    Done(UserConfigurationWrite),
-    /// The runtime that got the request stopped. It possibly changed the
-    /// file.
-    Lost,
+/// A started runtime, and the passphrase of its configuration
+struct PreparedRuntime {
+    identity: SignedInIdentity,
+    handle: RuntimeHandle,
+    passphrase: Option<GameTelemetryPassphrase>,
 }
 
 /// A login that waits for the browser. Its task ends by itself, also after
@@ -154,8 +164,12 @@ pub struct Companion {
     is_background_notification_pending: bool,
     /// See `remember_window_placement`
     is_window_placement_unsaved: bool,
-    /// The number of the last `RuntimeCommand::SetGrpcServer`
-    last_user_configuration_request: u64,
+    /// The passphrase of Game Telemetry. The runtime gets it at its start
+    /// and after each change. Do not write it into a log.
+    game_telemetry_passphrase: Option<GameTelemetryPassphrase>,
+    passphrase_storage: PassphraseStorage,
+    /// The load or the save of the passphrase
+    _passphrase_task: Option<Task<()>>,
     /// The notices of the third-party licenses are on their way to the
     /// browser
     is_opening_third_party_licenses: bool,
@@ -219,11 +233,14 @@ impl Companion {
             is_quitting: false,
             is_background_notification_pending: false,
             is_window_placement_unsaved: false,
-            last_user_configuration_request: 0,
+            game_telemetry_passphrase: None,
+            passphrase_storage: PassphraseStorage::Loading,
+            _passphrase_task: None,
             is_opening_third_party_licenses: false,
             is_third_party_licenses_failed: false,
             _login_task: login_task,
         };
+        companion.load_game_telemetry_passphrase(cx);
         companion.handle_login_state(first_state, cx);
         if companion.settings.starts_with_system {
             companion.write_autostart_entry_again(cx);
@@ -381,6 +398,7 @@ impl Companion {
         let runtime_id = self.settings.runtime_id.clone();
         let runtime_version = self.runtime_version.clone();
         let installation_folder = self.settings.installation_folder.clone();
+        let passphrase = self.game_telemetry_passphrase.clone();
         let preparation = tokio_bridge::spawn(cx, async move {
             let identity = token_source
                 .request_identity()
@@ -393,6 +411,7 @@ impl Companion {
                 runtime_version,
                 installation_folder,
                 default_grpc_address: DEFAULT_GAME_GRPC_ADDRESS,
+                game_telemetry_passphrase: passphrase.clone(),
                 timings: None,
             };
             // The load of the patterns and the check of the installation
@@ -403,7 +422,11 @@ impl Companion {
             })
             .await;
             match spawned {
-                Ok(Ok(handle)) => Ok((identity, handle)),
+                Ok(Ok(handle)) => Ok(PreparedRuntime {
+                    identity,
+                    handle,
+                    passphrase,
+                }),
                 Ok(Err(error)) => {
                     tracing::error!(%error, "the runtime did not start");
                     Err(PreparationError::NotStarted)
@@ -429,12 +452,12 @@ impl Companion {
 
     fn finish_runtime_preparation(
         &mut self,
-        result: Result<(SignedInIdentity, RuntimeHandle), PreparationError>,
+        result: Result<PreparedRuntime, PreparationError>,
         cx: &mut Context<Self>,
     ) {
         let problem = match result {
-            Ok((identity, handle)) => {
-                self.use_runtime(identity.citizen_id, handle, cx);
+            Ok(prepared) => {
+                self.use_runtime(prepared, cx);
                 cx.notify();
                 return;
             }
@@ -479,7 +502,12 @@ impl Companion {
         cx.notify();
     }
 
-    fn use_runtime(&mut self, citizen_id: String, handle: RuntimeHandle, cx: &mut Context<Self>) {
+    fn use_runtime(&mut self, prepared: PreparedRuntime, cx: &mut Context<Self>) {
+        let PreparedRuntime {
+            identity,
+            handle,
+            passphrase,
+        } = prepared;
         let mut snapshots = handle.snapshot();
         let snapshot = snapshots.borrow_and_update().clone();
         // The owner can select a folder while the runtime starts
@@ -487,6 +515,12 @@ impl Companion {
             && snapshot.installation_folder.path() != Some(folder)
         {
             let _ = handle.send(RuntimeCommand::SelectInstallationFolder(folder.clone()));
+        }
+        // The passphrase can arrive while the runtime starts
+        if self.game_telemetry_passphrase != passphrase {
+            let _ = handle.send(RuntimeCommand::SetGameTelemetryPassphrase(
+                self.game_telemetry_passphrase.clone(),
+            ));
         }
 
         let snapshot_task = cx.spawn(async move |this, cx| {
@@ -502,10 +536,9 @@ impl Companion {
         });
         tracing::info!("the runtime started");
         self.runtime = RuntimeSlot::Ready(Box::new(ActiveRuntime {
-            citizen_id,
+            citizen_id: identity.citizen_id,
             handle,
             snapshot,
-            last_request_before_start: self.last_user_configuration_request,
             _snapshot_task: snapshot_task,
         }));
     }
@@ -601,51 +634,92 @@ impl Companion {
         self.send(RuntimeCommand::SetGrpcUpload { is_on });
     }
 
-    pub fn check_user_configurations(&self) {
-        self.send(RuntimeCommand::CheckUserConfigurations);
+    /// The switch "Aktionen aus SAM erlauben"
+    pub fn set_game_actions(&self, is_on: bool) {
+        self.send(RuntimeCommand::SetGameActions { is_on });
     }
 
-    /// Turns the telemetry of the environment folder on or off.
-    /// `environment_folder` is `GrpcEnvironment::folder` of the snapshot.
-    /// Give the returned id to [`Self::user_configuration_request_state`].
-    /// None without a running runtime.
-    pub fn set_grpc_server(
+    /// The passphrase is saved, also when it lasts only until the program
+    /// ends
+    pub fn has_game_telemetry_passphrase(&self) -> bool {
+        self.game_telemetry_passphrase.is_some()
+    }
+
+    pub fn passphrase_storage(&self) -> PassphraseStorage {
+        self.passphrase_storage
+    }
+
+    /// Reads the passphrase of the last run. Without a credential store, the
+    /// owner gives the passphrase at each run.
+    fn load_game_telemetry_passphrase(&mut self, cx: &mut Context<Self>) {
+        let load = tokio_bridge::spawn(cx, load_game_telemetry_passphrase());
+        self._passphrase_task = Some(cx.spawn(async move |this, cx| {
+            let result = load.await.unwrap_or(Err(CredentialStoreError));
+            let _ = this.update(cx, |companion, cx| {
+                // The owner saved a passphrase while the program read the
+                // store
+                if companion.passphrase_storage != PassphraseStorage::Loading {
+                    return;
+                }
+                match result {
+                    Ok(passphrase) => {
+                        companion.passphrase_storage = PassphraseStorage::Stored;
+                        if passphrase.is_some() {
+                            companion.use_game_telemetry_passphrase(passphrase);
+                        }
+                    }
+                    Err(CredentialStoreError) => {
+                        tracing::warn!(
+                            "the credential store did not give the passphrase of Game Telemetry"
+                        );
+                        companion.passphrase_storage = PassphraseStorage::MemoryOnly;
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The runtime uses the passphrase at once, also before the credential
+    /// store saved it. Also the same passphrase again: the runtime tries it
+    /// again, for example after the game refused it.
+    pub fn save_game_telemetry_passphrase(
         &mut self,
-        environment_folder: PathBuf,
-        is_on: bool,
-    ) -> Option<UserConfigurationRequestId> {
-        let RuntimeSlot::Ready(runtime) = &self.runtime else {
-            return None;
-        };
-        self.last_user_configuration_request += 1;
-        let request_id = UserConfigurationRequestId(self.last_user_configuration_request);
-        runtime
-            .handle
-            .send(RuntimeCommand::SetGrpcServer {
-                request_id,
-                environment_folder,
-                is_on,
-            })
-            .ok()?;
-        Some(request_id)
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), PassphraseNotValidError> {
+        let passphrase = GameTelemetryPassphrase::parse(text)?;
+        self.use_game_telemetry_passphrase(Some(passphrase.clone()));
+        tracing::info!("the owner gave a passphrase of Game Telemetry");
+
+        self.passphrase_storage = PassphraseStorage::Saving;
+        // The drop of an earlier task ignores its result. Its write can
+        // continue in its thread.
+        let save = tokio_bridge::spawn(cx, save_game_telemetry_passphrase(passphrase));
+        self._passphrase_task = Some(cx.spawn(async move |this, cx| {
+            let result = save.await.unwrap_or(Err(CredentialStoreError));
+            let _ = this.update(cx, |companion, cx| {
+                companion.passphrase_storage = match result {
+                    Ok(()) => PassphraseStorage::Stored,
+                    Err(CredentialStoreError) => {
+                        tracing::warn!(
+                            "the credential store did not save the passphrase of Game Telemetry"
+                        );
+                        PassphraseStorage::MemoryOnly
+                    }
+                };
+                cx.notify();
+            });
+        }));
+        cx.notify();
+        Ok(())
     }
 
-    pub fn user_configuration_request_state(
-        &self,
-        request_id: UserConfigurationRequestId,
-    ) -> UserConfigurationRequestState {
-        let RuntimeSlot::Ready(runtime) = &self.runtime else {
-            return UserConfigurationRequestState::Lost;
-        };
-        if request_id.0 <= runtime.last_request_before_start {
-            return UserConfigurationRequestState::Lost;
-        }
-        match runtime.snapshot.grpc.user_configuration_write {
-            Some(result) if result.request_id == request_id => {
-                UserConfigurationRequestState::Done(result.write)
-            }
-            Some(_) | None => UserConfigurationRequestState::Waiting,
-        }
+    fn use_game_telemetry_passphrase(&mut self, passphrase: Option<GameTelemetryPassphrase>) {
+        self.send(RuntimeCommand::SetGameTelemetryPassphrase(
+            passphrase.clone(),
+        ));
+        self.game_telemetry_passphrase = passphrase;
     }
 
     pub fn prepare_older_entries(&self, window: EntryWindow) {

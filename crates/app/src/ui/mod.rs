@@ -21,6 +21,8 @@ mod update_section;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
+use companion_core::grpc::PassphraseNotValidError;
+
 use gpui_kit::base::{Tabs, v_flex};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -42,7 +44,6 @@ use crate::older_entries::{DATE_PLACEHOLDER, DateRangeError};
 use crate::tray;
 use crate::updater::Updater;
 use background::sam_background;
-use telemetry_part::TelemetryChange;
 use title_bar::TitleBar;
 
 /// The width of the sharing popover of SAM (42rem), thus the settings have the
@@ -131,18 +132,19 @@ impl ConnectorTab {
     /// The labels of the connectors of the sharing popover
     fn label(self) -> &'static str {
         match self {
-            Self::Grpc => "Telemetry (gRPC)",
+            Self::Grpc => "Game Telemetry",
             Self::GameLogs => "Game Logs",
         }
     }
 }
 
 /// The parts that a link of a guide shows
-const LINKED_PARTS: [Part; 4] = [
+const LINKED_PARTS: [Part; 5] = [
     Part::Types,
     Part::OlderEntries,
     Part::GrpcSettings,
     Part::GrpcUpload,
+    Part::GrpcActions,
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -153,6 +155,7 @@ enum Part {
     GrpcGuide,
     GrpcSettings,
     GrpcUpload,
+    GrpcActions,
 }
 
 impl Part {
@@ -164,6 +167,7 @@ impl Part {
             Self::GrpcGuide => "grpc-guide",
             Self::GrpcSettings => "grpc-settings",
             Self::GrpcUpload => "grpc-upload",
+            Self::GrpcActions => "grpc-actions",
         }
     }
 }
@@ -186,9 +190,11 @@ pub struct MainWindow {
     /// The types (oldest versions) that were on at the start of the last
     /// count of the older entries
     counted_types: Option<BTreeSet<String>>,
-    /// The open dialog of "Telemetrie aktivieren" or "Telemetrie
-    /// deaktivieren"
-    telemetry_change: Option<TelemetryChange>,
+    /// The passphrase of Game Telemetry until the owner saves it
+    passphrase_input: Entity<InputState>,
+    /// The text of the field is not a valid passphrase. Until the next
+    /// change of the text.
+    passphrase_error: Option<PassphraseNotValidError>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -202,12 +208,14 @@ impl MainWindow {
         let first_day_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
         let last_day_input = cx.new(|cx| InputState::new(window, cx).placeholder(DATE_PLACEHOLDER));
+        let passphrase_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Passphrase einfügen")
+        });
 
         let mut subscriptions = vec![
-            cx.observe_in(&companion, window, |view, _, window, cx| {
-                view.handle_telemetry_write(window, cx);
-                cx.notify();
-            }),
+            cx.observe(&companion, |_, _, cx| cx.notify()),
             cx.observe(&updater, |_, _, cx| cx.notify()),
             cx.observe_window_bounds(window, |view, window, cx| {
                 let Some(placement) = window_placement(window) else {
@@ -232,6 +240,18 @@ impl MainWindow {
                 },
             ));
         }
+        subscriptions.push(cx.subscribe_in(
+            &passphrase_input,
+            window,
+            |view, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    view.passphrase_error = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => view.save_passphrase(window, cx),
+                InputEvent::Focus | InputEvent::Blur => {}
+            },
+        ));
 
         let scroll_handle = ScrollHandle::new();
         let part_anchors = LINKED_PARTS
@@ -251,7 +271,8 @@ impl MainWindow {
             last_day_input,
             date_range_error: None,
             counted_types: None,
-            telemetry_change: None,
+            passphrase_input,
+            passphrase_error: None,
             _subscriptions: subscriptions,
         }
     }
@@ -267,16 +288,12 @@ impl MainWindow {
     }
 
     /// Checks again the state of the shown tab that can change outside of
-    /// the program: `USER.cfg` for the sub-tab of the gRPC connector, and
-    /// the tray for the tab "Einstellungen". At each change of the tab, and
-    /// each time the window opens or shows again.
+    /// the program: the tray for the tab "Einstellungen". At each change of
+    /// the tab, and each time the window opens or shows again.
     pub fn check_shown_tab(&self, cx: &mut App) {
-        match (self.tab, self.connector_tab) {
-            (MainTab::Connectors, ConnectorTab::Grpc) => {
-                self.companion.read(cx).check_user_configurations();
-            }
-            (MainTab::Connectors, ConnectorTab::GameLogs) => {}
-            (MainTab::Settings, _) => tray::check_host(Duration::ZERO, cx).detach(),
+        match self.tab {
+            MainTab::Connectors => {}
+            MainTab::Settings => tray::check_host(Duration::ZERO, cx).detach(),
         }
     }
 
