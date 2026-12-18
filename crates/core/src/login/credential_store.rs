@@ -1,17 +1,24 @@
-//! The refresh token in the credential store of the operating system
-//! (decision 36 of the Remote Control Program): the Windows Credential
-//! Manager, or the Secret Service on Linux
+//! The refresh token (decision 36 of the Remote Control Program) and the
+//! passphrase of Game Telemetry in the credential store of the operating
+//! system: the Windows Credential Manager, or the Secret Service on Linux
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use keyring_core::Entry;
 
+use super::session::run_blocking;
+use crate::grpc::GameTelemetryPassphrase;
 use crate::settings::SamAddress;
 
-/// The service of the entries. The user of an entry is the SAM address, thus
-/// each SAM address has its own entry.
+/// The service of the entries. The user of an entry of a refresh token is
+/// the SAM address, thus each SAM address has its own entry.
 const CREDENTIAL_SERVICE: &str = "SAM Desktop Companion";
+
+/// The user of the entry of the passphrase. The passphrase is a setting of
+/// the game on this computer, thus all SAM addresses use the same entry. A
+/// SAM address is a URL, thus it is never this user.
+const PASSPHRASE_USER: &str = "Game Telemetry";
 
 /// No details: the errors of the stores can contain the name of the user
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -64,19 +71,21 @@ fn create_modifiers(label: &str) -> HashMap<&'static str, &str> {
     }
 }
 
+/// Blocks: on Linux, it connects to the Secret Service
+fn open_entry(user: &str, label: &str) -> Result<Entry, CredentialStoreError> {
+    let store = open_store().map_err(|_| CredentialStoreError)?;
+    store
+        .build(CREDENTIAL_SERVICE, user, Some(&create_modifiers(label)))
+        .map_err(|_| CredentialStoreError)
+}
+
 impl CredentialStore {
     /// Blocks: on Linux, it connects to the Secret Service
     pub fn open(address: &SamAddress) -> Result<Self, CredentialStoreError> {
-        let store = open_store().map_err(|_| CredentialStoreError)?;
         let label = format!("{CREDENTIAL_SERVICE} ({address})");
-        let entry = store
-            .build(
-                CREDENTIAL_SERVICE,
-                address.issuer(),
-                Some(&create_modifiers(&label)),
-            )
-            .map_err(|_| CredentialStoreError)?;
-        Ok(Self { entry })
+        Ok(Self {
+            entry: open_entry(address.issuer(), &label)?,
+        })
     }
 }
 
@@ -101,4 +110,46 @@ impl RefreshTokenStore for CredentialStore {
             Err(_) => Err(CredentialStoreError),
         }
     }
+}
+
+/// Reads the passphrase of Game Telemetry from the credential store. `None`
+/// when the store has no passphrase, or a passphrase that is not valid.
+pub async fn load_game_telemetry_passphrase()
+-> Result<Option<GameTelemetryPassphrase>, CredentialStoreError> {
+    let text = run_blocking(|| {
+        let entry = open_entry(PASSPHRASE_USER, &passphrase_label())?;
+        match entry.get_password() {
+            Ok(text) => Ok(Some(text)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            Err(_) => Err(CredentialStoreError),
+        }
+    })
+    .await?;
+    let Some(text) = text else {
+        return Ok(None);
+    };
+    match GameTelemetryPassphrase::parse(&text) {
+        Ok(passphrase) => Ok(Some(passphrase)),
+        Err(error) => {
+            tracing::warn!(%error, "the stored passphrase of Game Telemetry is not valid");
+            Ok(None)
+        }
+    }
+}
+
+/// Writes the passphrase of Game Telemetry into the credential store, in
+/// place of the previous passphrase
+pub async fn save_game_telemetry_passphrase(
+    passphrase: GameTelemetryPassphrase,
+) -> Result<(), CredentialStoreError> {
+    run_blocking(move || {
+        open_entry(PASSPHRASE_USER, &passphrase_label())?
+            .set_password(passphrase.as_str())
+            .map_err(|_| CredentialStoreError)
+    })
+    .await
+}
+
+fn passphrase_label() -> String {
+    format!("{CREDENTIAL_SERVICE} ({PASSPHRASE_USER})")
 }

@@ -13,6 +13,8 @@
 //!   each change.
 //! - The runtime gets the connection tokens and the citizen of the sign-in
 //!   from [`Login::connection_token_source`].
+//! - The same credential store keeps the passphrase of Game Telemetry
+//!   ([`load_game_telemetry_passphrase`], [`save_game_telemetry_passphrase`]).
 
 mod connection_token;
 mod credential_store;
@@ -27,7 +29,10 @@ mod session;
 mod tests;
 
 pub use connection_token::{HttpConnectionTokenSource, SignedInIdentity};
-pub use credential_store::{CredentialStore, CredentialStoreError, RefreshTokenStore};
+pub use credential_store::{
+    CredentialStore, CredentialStoreError, RefreshTokenStore, load_game_telemetry_passphrase,
+    save_game_telemetry_passphrase,
+};
 pub use definitions::LoginDefinitions;
 pub use oauth::{SamRequestError, TokenRequestError};
 pub use pkce::RandomNotAvailableError;

@@ -139,7 +139,7 @@ struct Tokens {
 }
 
 /// The stores block, and a timeout does not stop a write
-async fn run_blocking<Output: Send + 'static>(
+pub(super) async fn run_blocking<Output: Send + 'static>(
     task: impl FnOnce() -> Result<Output, CredentialStoreError> + Send + 'static,
 ) -> Result<Output, CredentialStoreError> {
     match tokio::time::timeout(CREDENTIAL_STORE_TIMEOUT, tokio::task::spawn_blocking(task)).await {
