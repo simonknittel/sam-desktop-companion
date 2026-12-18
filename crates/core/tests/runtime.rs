@@ -15,7 +15,7 @@ use std::io::Write;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -23,15 +23,15 @@ use bytes::Bytes;
 use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use common::{FakeTokenSource, ReceivedMessage};
 use companion_core::channel::{ChannelStatus, RelayUrl};
-use companion_core::grpc::{GrpcConnection, GrpcTimings, UserConfigurationState};
+use companion_core::grpc::{GameTelemetryPassphrase, GrpcConnection, GrpcTimings};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    ConnectorId, FeedEntryKey, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
+    ConnectorId, FeedEntryKey, MessageId, RelayCloseReason, RuntimeId, RuntimeVersion,
+    SharedDefinitions,
 };
 use companion_core::runtime::{
-    GrpcEnvironment, InstallationFolderState, OlderEntriesState, RuntimeCommand,
-    RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
-    UserConfigurationRequestId, UserConfigurationWrite,
+    InstallationFolderState, OlderEntriesState, RuntimeCommand, RuntimeConfiguration,
+    RuntimeHandle, RuntimeSnapshot, RuntimeStatus, RuntimeTimings,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
@@ -157,6 +157,12 @@ fn announces_grpc(announcement: &Value) -> bool {
         .any(|connector| connector["id"] == "grpc")
 }
 
+/// The switch of the game actions is its rule in `action_rules`
+fn announces_game_actions(announcement: &Value, is_on: bool) -> bool {
+    announcement["local_access_layer"]["action_rules"]
+        == serde_json::json!([{ "capability_id": "game_actions", "is_on": is_on }])
+}
+
 /// The switch of the gRPC connector is its rule in `connector_rules`. The
 /// capability rules have only the capability that the log file connector
 /// announces.
@@ -183,6 +189,11 @@ struct RelayRecord {
     announcements: Vec<Value>,
     /// The content of each `grpc_frames` message
     frame_batches: Vec<Value>,
+    /// Each `action_result` message
+    action_results: Vec<ReceivedMessage>,
+    /// The messages that the next connection sends, for example the action
+    /// requests
+    outgoing: Vec<Message>,
     is_program_turned_off: bool,
     /// The relay service records the entries, but sends no `ack` and does
     /// not keep them
@@ -210,6 +221,16 @@ impl RelayRecord {
     /// The newest announcement has the gRPC connector
     fn is_grpc_announced(&self) -> bool {
         self.announcements.last().is_some_and(announces_grpc)
+    }
+
+    /// The results of the request, in their order
+    fn action_results_of(&self, request_id: &MessageId) -> Vec<(String, Option<String>)> {
+        self.action_results
+            .iter()
+            .map(common::read_action_result)
+            .filter(|(result_request_id, _, _)| result_request_id == request_id.as_str())
+            .map(|(_, result, reason)| (result, reason))
+            .collect()
     }
 
     fn received_count(&self, token: &str) -> usize {
@@ -303,6 +324,40 @@ impl FakeRelay {
             .await
             .expect("the relay service in time");
     }
+
+    /// The open connection sends an `action_request`
+    fn request_action(
+        &self,
+        request_id: &MessageId,
+        action_name: &str,
+        hold_milliseconds: Option<u32>,
+        time_to_live_milliseconds: u32,
+    ) {
+        self.change(|record| {
+            record.outgoing.push(common::action_request(
+                request_id,
+                action_name,
+                hold_milliseconds,
+                time_to_live_milliseconds,
+            ));
+        });
+    }
+
+    /// The first result of the request: the result and the reason
+    async fn wait_for_action_result(&self, request_id: &MessageId) -> (String, Option<String>) {
+        self.wait_for(|record| !record.action_results_of(request_id).is_empty())
+            .await;
+        self.record().action_results_of(request_id).remove(0)
+    }
+}
+
+/// The result and the reason of an action result
+fn action_result(result: &str, reason: Option<&str>) -> (String, Option<String>) {
+    (result.to_owned(), reason.map(str::to_owned))
+}
+
+async fn wait_for_outgoing(record: &mut watch::Receiver<RelayRecord>) {
+    let _ = record.wait_for(|record| !record.outgoing.is_empty()).await;
 }
 
 async fn wait_for_switch_off(record: &mut watch::Receiver<RelayRecord>) {
@@ -319,9 +374,18 @@ async fn serve_connection(
 ) {
     let mut switch = record.subscribe();
     let mut down = record.subscribe();
+    let mut outgoing = record.subscribe();
     loop {
         let message = tokio::select! {
             message = socket.next() => message,
+            () = wait_for_outgoing(&mut outgoing) => {
+                let mut messages = Vec::new();
+                record.send_modify(|record| messages = std::mem::take(&mut record.outgoing));
+                for message in messages {
+                    let _ = socket.send(message).await;
+                }
+                continue;
+            }
             () = wait_for_switch_off(&mut switch) => {
                 common::close(&mut socket, &DEFINITIONS, RelayCloseReason::ProgramTurnedOff).await;
                 return;
@@ -383,12 +447,22 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
             record.send_modify(|record| record.frame_batches.push(message.content.clone()));
             Some(common::accepted(message, None))
         }
+        "action_result" => {
+            record.send_modify(|record| record.action_results.push(message.clone()));
+            Some(common::accepted(message, None))
+        }
         // `heartbeat` and `token_renewal`
         _ => Some(common::accepted(message, None)),
     }
 }
 
-const GRPC_FRAME_CASES: &str = include_str!("../../../shared/fixtures/grpc-frames/cases.json");
+const GRPC_FRAME_CASES: &str = include_str!("../../../shared/fixtures/grpc-frames/cases-5.0.json");
+
+/// The frames of the shared test data of SAM (Star Citizen 5.0) that the tests use
+const SEATED_FRAME: &str = "Seated as the pilot of a powered RSI Apollo Medivac, landed in a hangar of Levski in SCM, guns mode, with the debug info";
+const FLIGHT_FRAME: &str =
+    "Flight in the armistice zone of the People's Alliance in NAV mode with the doors open";
+const ON_FOOT_FRAME: &str = "On foot in Levski without the debug info, in the one frame with the details of the contract that the player tracked";
 
 /// The time between two frames of the fake game
 const FRAME_INTERVAL: Duration = Duration::from_millis(50);
@@ -418,14 +492,38 @@ enum AfterFrames {
     Stall,
 }
 
-/// The gRPC interface of the game. `TelemetryStream` sends the frames. The
-/// drop stops the game.
+/// The passphrase of Game Telemetry in the settings of the game, which the
+/// runtime of the tests has
+const PASSPHRASE: &str = "amber-falcon-river";
+
+const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
+const TRIGGER_GAME_ACTION_PATH: &str =
+    "/sc.game.telemetry.v1.GameTelemetryService/TriggerGameAction";
+
+/// The settings of the fake game and its record of the calls
+struct GameState {
+    passphrase: String,
+    /// The status of each answer of `TriggerGameAction`
+    trigger_status: u8,
+    /// Before each answer of `TriggerGameAction`
+    trigger_delay: Duration,
+    /// The name and the hold time of each accepted trigger
+    triggers: Vec<(String, Option<u64>)>,
+    /// The calls with a wrong passphrase or without one
+    refused_call_count: usize,
+}
+
+/// The gRPC interface of the game. `TelemetryStream` sends the frames, and
+/// `TriggerGameAction` records the action. Each call needs the passphrase.
+/// The drop stops the game.
 struct FakeGame {
     address: SocketAddr,
     /// The frames that each stream sends from its next round
     frames: watch::Sender<Vec<Bytes>>,
+    /// The connections, also of the refused calls
     stream_count: Arc<AtomicUsize>,
     not_valid_message: Arc<tokio::sync::Notify>,
+    state: Arc<Mutex<GameState>>,
     task: JoinHandle<()>,
 }
 
@@ -447,18 +545,27 @@ impl FakeGame {
         let (frames, frames_receiver) = watch::channel(frames);
         let stream_count = Arc::new(AtomicUsize::new(0));
         let not_valid_message = Arc::new(tokio::sync::Notify::new());
+        let state = Arc::new(Mutex::new(GameState {
+            passphrase: PASSPHRASE.to_owned(),
+            trigger_status: 1,
+            trigger_delay: Duration::ZERO,
+            triggers: Vec::new(),
+            refused_call_count: 0,
+        }));
 
         let game_stream_count = Arc::clone(&stream_count);
         let game_not_valid_message = Arc::clone(&not_valid_message);
+        let game_state = Arc::clone(&state);
         let task = tokio::spawn(async move {
             let mut streams = tokio::task::JoinSet::new();
             while let Ok((socket, _)) = listener.accept().await {
                 game_stream_count.fetch_add(1, Ordering::SeqCst);
-                streams.spawn(serve_telemetry_stream(
+                streams.spawn(serve_game_connection(
                     socket,
                     frames_receiver.clone(),
                     after_frames,
                     Arc::clone(&game_not_valid_message),
+                    Arc::clone(&game_state),
                 ));
             }
         });
@@ -467,8 +574,28 @@ impl FakeGame {
             frames,
             stream_count,
             not_valid_message,
+            state,
             task,
         }
+    }
+
+    fn change_state(&self, change: impl FnOnce(&mut GameState)) {
+        change(&mut self.state.lock().expect("the state of the game"));
+    }
+
+    fn triggers(&self) -> Vec<(String, Option<u64>)> {
+        self.state
+            .lock()
+            .expect("the state of the game")
+            .triggers
+            .clone()
+    }
+
+    fn refused_call_count(&self) -> usize {
+        self.state
+            .lock()
+            .expect("the state of the game")
+            .refused_call_count
     }
 
     /// The streams send these frames after the frames of their round
@@ -520,22 +647,154 @@ fn framed_with_flag(compression_flag: u8, message: &[u8]) -> Bytes {
     bytes.into()
 }
 
-async fn serve_telemetry_stream(
+/// The varint of the protobuf wire format at the start of the bytes, and
+/// the rest
+fn take_varint(bytes: &[u8]) -> (u64, &[u8]) {
+    let mut value = 0;
+    for (index, &byte) in bytes.iter().enumerate() {
+        value |= u64::from(byte & 0x7f) << (7 * index);
+        if byte & 0x80 == 0 {
+            return (value, &bytes[index + 1..]);
+        }
+    }
+    panic!("a varint that is not complete");
+}
+
+/// The name in field 1 and the hold time in field 2, like the game
+fn decode_trigger(message: &[u8]) -> (String, Option<u64>) {
+    assert_eq!(message[0], 0x0a, "the name in field 1");
+    let (length, rest) = take_varint(&message[1..]);
+    let length = usize::try_from(length).expect("a short name");
+    let name = String::from_utf8(rest[..length].to_vec()).expect("a name in UTF-8");
+    let rest = &rest[length..];
+    if rest.is_empty() {
+        return (name, None);
+    }
+    assert_eq!(rest[0], 0x10, "the hold time in field 2");
+    let (hold_milliseconds, rest) = take_varint(&rest[1..]);
+    assert!(rest.is_empty());
+    (name, Some(hold_milliseconds))
+}
+
+fn grpc_response() -> http::Response<()> {
+    http::Response::builder()
+        .status(200)
+        .header("content-type", "application/grpc")
+        .body(())
+        .expect("a valid response")
+}
+
+/// Like the game: each call needs the passphrase, else the answer is
+/// `UNAUTHENTICATED` without messages
+async fn serve_game_connection(
     socket: TcpStream,
     frames: watch::Receiver<Vec<Bytes>>,
     after_frames: AfterFrames,
     not_valid_message: Arc<tokio::sync::Notify>,
+    state: Arc<Mutex<GameState>>,
 ) {
-    let mut connection = h2::server::handshake(socket)
-        .await
-        .expect("an HTTP/2 client");
+    let Ok(mut connection) = h2::server::handshake(socket).await else {
+        return;
+    };
     let Some(Ok((request, mut respond))) = connection.accept().await else {
         return;
     };
-    assert_eq!(
-        request.uri().path(),
-        "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
+    let expected_authorization = format!(
+        "Bearer {}",
+        state.lock().expect("the state of the game").passphrase
     );
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|value| value.to_str().ok());
+    if authorization != Some(expected_authorization.as_str()) {
+        state
+            .lock()
+            .expect("the state of the game")
+            .refused_call_count += 1;
+        let response = http::Response::builder()
+            .status(200)
+            .header("content-type", "application/grpc")
+            .header("grpc-status", "16")
+            .header(
+                "grpc-message",
+                "Missing or wrong telemetry passphrase. Send 'authorization: Bearer <passphrase>'.",
+            )
+            .body(())
+            .expect("a valid response");
+        let _ = respond.send_response(response, true);
+        let _ = connection.accept().await;
+        return;
+    }
+
+    match request.uri().path() {
+        TELEMETRY_STREAM_PATH => {
+            serve_telemetry_stream(connection, respond, frames, after_frames, not_valid_message)
+                .await;
+        }
+        TRIGGER_GAME_ACTION_PATH => {
+            serve_trigger(connection, request.into_body(), respond, state).await;
+        }
+        path => panic!("the game has no method {path}"),
+    }
+}
+
+async fn serve_trigger(
+    mut connection: h2::server::Connection<TcpStream, Bytes>,
+    mut body: h2::RecvStream,
+    mut respond: h2::server::SendResponse<Bytes>,
+    state: Arc<Mutex<GameState>>,
+) {
+    let read = async {
+        let mut bytes = Vec::new();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.expect("the request message");
+            let _ = body.flow_control().release_capacity(chunk.len());
+            bytes.extend_from_slice(&chunk);
+        }
+        bytes
+    };
+    let request = tokio::select! {
+        request = read => request,
+        _ = connection.accept() => return,
+    };
+    // The prefix of the framing: not compressed, and the length
+    assert_eq!(request[0], 0);
+    let (status, delay) = {
+        let mut state = state.lock().expect("the state of the game");
+        state.triggers.push(decode_trigger(&request[5..]));
+        (state.trigger_status, state.trigger_delay)
+    };
+
+    let answer = async {
+        tokio::time::sleep(delay).await;
+        let mut stream = respond
+            .send_response(grpc_response(), false)
+            .expect("the response is sent");
+        stream
+            .send_data(framed(&[0x08, status]), false)
+            .expect("the message is sent");
+        let mut trailers = http::HeaderMap::new();
+        trailers.insert("grpc-status", http::HeaderValue::from_static("0"));
+        stream
+            .send_trailers(trailers)
+            .expect("the trailers are sent");
+        pending::<()>().await;
+    };
+    // The connection sends the data while it waits for a next request
+    tokio::select! {
+        () = answer => {}
+        _ = connection.accept() => {}
+    }
+}
+
+async fn serve_telemetry_stream(
+    mut connection: h2::server::Connection<TcpStream, Bytes>,
+    mut respond: h2::server::SendResponse<Bytes>,
+    frames: watch::Receiver<Vec<Bytes>>,
+    after_frames: AfterFrames,
+    not_valid_message: Arc<tokio::sync::Notify>,
+) {
     let response = http::Response::builder()
         .status(200)
         .header("content-type", "application/grpc")
@@ -589,6 +848,16 @@ fn append_line(path: &Path, line: &str) {
         .expect("the log file opens");
     file.write_all(format!("{line}\r\n").as_bytes())
         .expect("the line is written");
+}
+
+fn short_grpc_timings() -> GrpcTimings {
+    GrpcTimings {
+        idle_timeout: Duration::from_millis(300),
+        start_delay: Duration::from_millis(100),
+        attempt_delays: [100, 200].map(Duration::from_millis).to_vec(),
+        later_attempt_delay: Duration::from_millis(200),
+        ..GrpcTimings::new()
+    }
 }
 
 /// The settings folder and the installation folder of the game on one
@@ -717,18 +986,11 @@ impl TestComputer {
         default_grpc_address: SocketAddr,
         installation_folder: Option<PathBuf>,
     ) -> TestRuntime {
-        let grpc_timings = GrpcTimings {
-            idle_timeout: Duration::from_millis(300),
-            start_delay: Duration::from_millis(100),
-            attempt_delays: [100, 200].map(Duration::from_millis).to_vec(),
-            later_attempt_delay: Duration::from_millis(200),
-            ..GrpcTimings::new()
-        };
         self.spawn_runtime_with_grpc_timings(
             relay,
             default_grpc_address,
             installation_folder,
-            grpc_timings,
+            short_grpc_timings(),
         )
     }
 
@@ -738,6 +1000,23 @@ impl TestComputer {
         default_grpc_address: SocketAddr,
         installation_folder: Option<PathBuf>,
         grpc_timings: GrpcTimings,
+    ) -> TestRuntime {
+        self.spawn_runtime_with_passphrase(
+            relay,
+            default_grpc_address,
+            installation_folder,
+            grpc_timings,
+            Some(PASSPHRASE),
+        )
+    }
+
+    fn spawn_runtime_with_passphrase(
+        &self,
+        relay: &FakeRelay,
+        default_grpc_address: SocketAddr,
+        installation_folder: Option<PathBuf>,
+        grpc_timings: GrpcTimings,
+        passphrase: Option<&str>,
     ) -> TestRuntime {
         let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
         timings.read_interval = READ_INTERVAL;
@@ -754,6 +1033,9 @@ impl TestComputer {
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
                 installation_folder,
                 default_grpc_address,
+                game_telemetry_passphrase: passphrase.map(|passphrase| {
+                    GameTelemetryPassphrase::parse(passphrase).expect("a valid passphrase")
+                }),
                 timings: Some(timings),
             },
             FakeTokenSource::new(relay.relay_url.clone()),
@@ -1211,10 +1493,8 @@ fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
 async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let seated =
-        recorded_frame("Seated as the pilot of a powered Aegis Tiburon, landed in the hangar");
-    let flight =
-        recorded_frame("Flight in space with boost: the altitude above the ground is null");
+    let seated = recorded_frame(SEATED_FRAME);
+    let flight = recorded_frame(FLIGHT_FRAME);
     // Like the main menu: the game repeats the same frame
     let game = FakeGame::start(vec![seated.clone()], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
@@ -1397,9 +1677,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     // A later try makes the first connection
     let game = FakeGame::start_on(
         game_address,
-        vec![recorded_frame(
-            "Seated as the pilot of a powered Aegis Tiburon, landed in the hangar",
-        )],
+        vec![recorded_frame(SEATED_FRAME)],
         AfterFrames::Repeat,
     )
     .await;
@@ -1412,7 +1690,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     let restart = tokio::time::Instant::now();
-    let on_foot = recorded_frame("On foot in the hangar, without a vehicle");
+    let on_foot = recorded_frame(ON_FOOT_FRAME);
     let game = FakeGame::start_on(game_address, vec![on_foot.clone()], AfterFrames::Repeat).await;
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
@@ -1444,11 +1722,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
 async fn the_grpc_connector_runs_without_the_installation_folder() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_folder(&relay, game.address, None);
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     let snapshot = runtime
@@ -1518,11 +1792,7 @@ async fn a_stream_without_frames_does_not_announce_the_connector() {
 async fn a_compressed_message_stops_the_connector() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
     runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
@@ -1545,27 +1815,6 @@ async fn a_compressed_message_stops_the_connector() {
     runtime.handle.quit().await;
 }
 
-fn environment_names(snapshot: &RuntimeSnapshot) -> Vec<&str> {
-    snapshot
-        .grpc
-        .environments
-        .iter()
-        .map(|environment| environment.name.as_str())
-        .collect()
-}
-
-fn environment<'snapshot>(
-    snapshot: &'snapshot RuntimeSnapshot,
-    name: &str,
-) -> &'snapshot GrpcEnvironment {
-    snapshot
-        .grpc
-        .environments
-        .iter()
-        .find(|environment| environment.name == name)
-        .expect("the environment")
-}
-
 /// The connector takes the environment folder whose `Game.log` changed last
 /// (LIVE), the port of its `USER.cfg`, its build and its version. The
 /// batches of the connection have its environment, its build and its
@@ -1574,11 +1823,7 @@ fn environment<'snapshot>(
 async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
-    let game = FakeGame::start(
-        vec![recorded_frame("On foot in the hangar, without a vehicle")],
-        AfterFrames::Repeat,
-    )
-    .await;
+    let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;
     computer.write_build_manifest("LIVE", GAME_BUILD);
     computer.write_file_of_environment(
         "LIVE",
@@ -1610,16 +1855,9 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     let mut runtime = computer.spawn_runtime_with_game(&relay, address_without_game());
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
     // Only the port of USER.cfg of LIVE reaches the game
-    let snapshot = runtime
+    runtime
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
         .await;
-    assert_eq!(environment_names(&snapshot), ["LIVE", "PTU"]);
-    assert!(environment(&snapshot, "LIVE").is_connected);
-    assert!(!environment(&snapshot, "PTU").is_connected);
-    assert_eq!(
-        environment(&snapshot, "LIVE").user_configuration,
-        UserConfigurationState::On
-    );
 
     relay
         .wait_for(|record| !record.frame_batches.is_empty())
@@ -1631,181 +1869,267 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
     runtime.handle.quit().await;
 }
 
-/// Sends `RuntimeCommand::SetGrpcServer`, and waits for its result
-async fn set_grpc_server(
-    runtime: &mut TestRuntime,
-    request_number: u64,
-    environment_folder: &Path,
-    is_on: bool,
-) -> (UserConfigurationWrite, RuntimeSnapshot) {
-    let request_id = UserConfigurationRequestId(request_number);
-    runtime.send(RuntimeCommand::SetGrpcServer {
-        request_id,
-        environment_folder: environment_folder.to_path_buf(),
-        is_on,
-    });
+fn read_action_log(computer: &TestComputer) -> Vec<Value> {
+    fs::read_to_string(computer.root.join("settings").join("action_log.jsonl"))
+        .expect("the action log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a line in JSON"))
+        .collect()
+}
+
+/// The runtime applies an action of SAM only while the switch is on, and
+/// only an action of its catalog. A request that the relay service sends
+/// again gets the same result, and a request that waits too long expires.
+/// Each request goes into the action log.
+#[tokio::test]
+async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let game = FakeGame::start(vec![recorded_frame(SEATED_FRAME)], AfterFrames::Repeat).await;
+    let mut runtime = computer.spawn_runtime_with_game(&relay, game.address);
     let snapshot = runtime
         .wait_for(|snapshot| {
-            snapshot
-                .grpc
-                .user_configuration_write
-                .is_some_and(|result| result.request_id == request_id)
+            snapshot.grpc.connection == GrpcConnection::Connected
+                && snapshot.channel.status == ChannelStatus::Connected
         })
         .await;
-    let write = snapshot
-        .grpc
-        .user_configuration_write
-        .expect("the result")
-        .write;
-    (write, snapshot)
-}
+    assert!(!snapshot.grpc.are_actions_on);
+    relay.wait_for(RelayRecord::is_grpc_announced).await;
+    let announcement = relay.record().announcements.last().cloned();
+    assert!(announces_game_actions(
+        &announcement.expect("an announcement"),
+        false
+    ));
+    common::assert_valid_announcement(relay.record().announcements.last().expect("one"));
 
-/// The names of the backup copies of `USER.cfg` in the environment folder
-fn backup_copies(environment_folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(environment_folder)
-        .expect("the folder")
-        .map(|entry| {
-            entry
-                .expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .filter(|name| name.starts_with("USER.cfg.") && name.ends_with(".bak"))
-        .collect();
-    names.sort();
-    names
-}
-
-/// "Telemetrie aktivieren" and "Telemetrie deaktivieren" change `USER.cfg`
-/// of the environment folder, keep a copy of the previous file, and give
-/// the result of each request with its id
-#[tokio::test]
-async fn set_grpc_server_turns_the_lines_of_user_cfg_on_and_off() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    // The connector takes LIVE, the only folder with `Game.log`. The test
-    // changes only the other folders, because a written file has the port
-    // of a game that can run on this computer.
-    computer.write_build_manifest("TECH-PREVIEW", "13300000");
-    let mut runtime = computer.spawn_runtime(&relay);
-    let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "TECH-PREVIEW"])
-        .await;
-    let tech_preview = environment(&snapshot, "TECH-PREVIEW");
-    assert_eq!(tech_preview.user_configuration, UserConfigurationState::Off);
-    assert!(!tech_preview.is_connected);
-    assert_eq!(snapshot.grpc.user_configuration_write, None);
-
-    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &tech_preview.folder, true).await;
-    assert_eq!(write, UserConfigurationWrite::Done);
+    let while_off = MessageId::generate();
+    relay.request_action(&while_off, "v_lights_on", None, 10_000);
     assert_eq!(
-        environment(&snapshot, "TECH-PREVIEW").user_configuration,
-        UserConfigurationState::On
-    );
-    assert!(backup_copies(&tech_preview.folder).is_empty());
-
-    // A new environment folder with the port of the owner. The check finds
-    // it when the owner opens the tab.
-    let previous_file = "g_language = english\r\ngrpc.client.server.port = 2943\r\n";
-    computer.write_build_manifest("PTU", "13248297");
-    computer.write_file_of_environment("PTU", "USER.cfg", previous_file);
-    runtime.send(RuntimeCommand::CheckUserConfigurations);
-    let snapshot = runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["LIVE", "PTU", "TECH-PREVIEW"])
-        .await;
-    let ptu_folder = environment(&snapshot, "PTU").folder.clone();
-    assert_eq!(
-        environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::Off
+        relay.wait_for_action_result(&while_off).await,
+        action_result("refused", Some("actions_off"))
     );
 
-    let (write, snapshot) = set_grpc_server(&mut runtime, 2, &ptu_folder, true).await;
-    assert_eq!(write, UserConfigurationWrite::Done);
-    assert_eq!(
-        environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::On
-    );
-    let backups = backup_copies(&ptu_folder);
-    assert_eq!(backups.len(), 1);
-    assert_eq!(
-        fs::read_to_string(ptu_folder.join(&backups[0])).expect("the backup copy"),
-        previous_file
-    );
-
-    // The port and the other lines stay
-    let (write, snapshot) = set_grpc_server(&mut runtime, 3, &ptu_folder, false).await;
-    assert_eq!(write, UserConfigurationWrite::Done);
-    assert_eq!(
-        environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::Off
-    );
-    assert_eq!(
-        fs::read_to_string(ptu_folder.join("USER.cfg")).expect("the file"),
-        "g_language = english\r\ngrpc.client.server.port = 2943\r\ngrpc.client.server.enabled=false\r\nserver.game.telemetry.enabled=false\r\n"
-    );
-    assert_eq!(backup_copies(&ptu_folder).len(), 2);
-
-    // A folder that is not an environment folder of the check
-    let other_folder = computer.other_installation_folder().join("LIVE");
-    fs::create_dir_all(&other_folder).expect("a folder");
-    let (write, _) = set_grpc_server(&mut runtime, 4, &other_folder, true).await;
-    assert_eq!(write, UserConfigurationWrite::Failed);
-    assert!(!other_folder.join("USER.cfg").exists());
-    runtime.handle.quit().await;
-}
-
-/// A write that fails keeps the previous `USER.cfg` and its backup copy. The
-/// program does not change a file that it cannot read safely.
-#[tokio::test]
-async fn a_failed_write_keeps_user_cfg_and_its_backup_copy() {
-    let relay = FakeRelay::start().await;
-    let computer = TestComputer::new();
-    // Only folders without `Game.log`: the connector takes LIVE (see
-    // `set_grpc_server_turns_the_lines_of_user_cfg_on_and_off`)
-    let previous_file = "g_language = english\r\n";
-    computer.write_build_manifest("HOTFIX", "13300002");
-    computer.write_file_of_environment("HOTFIX", "USER.cfg", previous_file);
-    let hotfix_folder = computer.environment_folder("HOTFIX");
-    // A folder with the name of the temporary file of the atomic write
-    fs::create_dir(hotfix_folder.join("USER.cfg.tmp")).expect("a folder");
-    // A line in the style of the console of the game
-    let console_file = "grpc.client.server.port 2943\r\n";
-    computer.write_build_manifest("PTU", "13248297");
-    computer.write_file_of_environment("PTU", "USER.cfg", console_file);
-    let ptu_folder = computer.environment_folder("PTU");
-
-    let mut runtime = computer.spawn_runtime(&relay);
+    runtime.send(RuntimeCommand::SetGameActions { is_on: true });
     runtime
-        .wait_for(|snapshot| environment_names(snapshot) == ["HOTFIX", "LIVE", "PTU"])
+        .wait_for(|snapshot| snapshot.grpc.are_actions_on)
         .await;
-    let (write, snapshot) = set_grpc_server(&mut runtime, 1, &hotfix_folder, true).await;
-    assert_eq!(write, UserConfigurationWrite::Failed);
+    relay
+        .wait_for(|record| {
+            record
+                .announcements
+                .last()
+                .is_some_and(|announcement| announces_game_actions(announcement, true))
+        })
+        .await;
+
+    let lights_on = MessageId::generate();
+    relay.request_action(&lights_on, "v_lights_on", None, 10_000);
     assert_eq!(
-        environment(&snapshot, "HOTFIX").user_configuration,
-        UserConfigurationState::Off
-    );
-    assert_eq!(
-        fs::read_to_string(hotfix_folder.join("USER.cfg")).expect("the file"),
-        previous_file
-    );
-    let backups = backup_copies(&hotfix_folder);
-    assert_eq!(backups.len(), 1);
-    assert_eq!(
-        fs::read_to_string(hotfix_folder.join(&backups[0])).expect("the backup copy"),
-        previous_file
+        relay.wait_for_action_result(&lights_on).await,
+        action_result("applied", None)
     );
 
+    game.change_state(|state| state.trigger_status = 4);
+    let ping = MessageId::generate();
+    relay.request_action(&ping, "v_invoke_ping", Some(500), 10_000);
     assert_eq!(
-        environment(&snapshot, "PTU").user_configuration,
-        UserConfigurationState::NotReadable
+        relay.wait_for_action_result(&ping).await,
+        action_result("failed", Some("rate_limited"))
     );
-    let (write, _) = set_grpc_server(&mut runtime, 2, &ptu_folder, true).await;
-    assert_eq!(write, UserConfigurationWrite::NotChangeable);
+
+    let unknown = MessageId::generate();
+    relay.request_action(&unknown, "v_new_action", None, 10_000);
     assert_eq!(
-        fs::read_to_string(ptu_folder.join("USER.cfg")).expect("the file"),
-        console_file
+        relay.wait_for_action_result(&unknown).await,
+        action_result("refused", Some("not_in_catalog"))
     );
-    assert!(backup_copies(&ptu_folder).is_empty());
+
+    // The same request again: the same result, without a second trigger
+    relay.request_action(&lights_on, "v_lights_on", None, 10_000);
+    relay
+        .wait_for(|record| record.action_results_of(&lights_on).len() == 2)
+        .await;
+    assert_eq!(
+        relay.record().action_results_of(&lights_on)[1],
+        action_result("applied", None)
+    );
+
+    // The second request waits for the slow answer of the first one, and
+    // its time to live ends
+    game.change_state(|state| {
+        state.trigger_status = 1;
+        state.trigger_delay = Duration::from_millis(400);
+    });
+    let slow = MessageId::generate();
+    let late = MessageId::generate();
+    relay.request_action(&slow, "v_lights_off", None, 10_000);
+    relay.request_action(&late, "v_lights_on", None, 100);
+    assert_eq!(
+        relay.wait_for_action_result(&slow).await,
+        action_result("applied", None)
+    );
+    assert_eq!(
+        relay.wait_for_action_result(&late).await,
+        action_result("expired", Some("time_to_live_ended"))
+    );
+    assert_eq!(
+        game.triggers(),
+        [
+            ("v_lights_on".to_owned(), None),
+            ("v_invoke_ping".to_owned(), Some(500)),
+            ("v_lights_off".to_owned(), None),
+        ]
+    );
+
+    // One line for each request, without the request that came again
+    let log = read_action_log(&computer);
+    let summary: Vec<(&str, &str, Option<&str>)> = log
+        .iter()
+        .map(|line| {
+            (
+                line["action_name"].as_str().expect("a name"),
+                line["result"].as_str().expect("a result"),
+                line["reason"].as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("v_lights_on", "refused", Some("actions_off")),
+            ("v_lights_on", "applied", None),
+            ("v_invoke_ping", "failed", Some("rate_limited")),
+            ("v_new_action", "refused", Some("not_in_catalog")),
+            ("v_lights_off", "applied", None),
+            ("v_lights_on", "expired", Some("time_to_live_ended")),
+        ]
+    );
+    assert_eq!(log[2]["request_id"], ping.as_str());
+    assert_eq!(log[2]["hold_milliseconds"], 500);
+    assert_eq!(log[2]["citizen_id"], CITIZEN_ID);
+    let received_at = parse_time(log[4]["received_at"].as_str().expect("a time"));
+    let completed_at = parse_time(log[4]["completed_at"].as_str().expect("a time"));
+    assert!(completed_at - received_at >= TimeDelta::milliseconds(350));
+
+    // The switch is in the file of the local access layer
+    drop(runtime);
+    let mut second_run = computer.spawn_runtime_with_game(&relay, game.address);
+    second_run
+        .wait_for(|snapshot| snapshot.grpc.are_actions_on)
+        .await;
+    second_run.handle.quit().await;
+}
+
+/// The connector sends the passphrase with each call. It does not call the
+/// game without a passphrase, and after a refusal it does not try the same
+/// passphrase again. The actions fail until a new passphrase arrives.
+#[tokio::test]
+async fn a_missing_or_refused_passphrase_stops_the_calls_until_a_new_passphrase() {
+    let relay = FakeRelay::start().await;
+    let computer = TestComputer::new();
+    let frame = recorded_frame(ON_FOOT_FRAME);
+    let game = FakeGame::start(vec![frame.clone()], AfterFrames::Repeat).await;
+    let mut runtime = computer.spawn_runtime_with_passphrase(
+        &relay,
+        game.address,
+        Some(computer.installation_folder()),
+        short_grpc_timings(),
+        None,
+    );
+    runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
+    runtime.send(RuntimeCommand::SetGameActions { is_on: true });
+    runtime
+        .wait_for(|snapshot| {
+            snapshot.grpc.connection == GrpcConnection::PassphraseMissing
+                && snapshot.grpc.are_actions_on
+                && snapshot.channel.status == ChannelStatus::Connected
+        })
+        .await;
+    relay
+        .wait_for(|record| {
+            record
+                .announcements
+                .last()
+                .is_some_and(|announcement| announces_game_actions(announcement, true))
+        })
+        .await;
+    let without_passphrase = MessageId::generate();
+    relay.request_action(&without_passphrase, "v_lights_on", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&without_passphrase).await,
+        action_result("failed", Some("passphrase_missing"))
+    );
+    assert_eq!(game.stream_count(), 0);
+
+    // One try with the wrong passphrase, then the connector waits
+    let parse = |passphrase: &str| {
+        Some(GameTelemetryPassphrase::parse(passphrase).expect("a valid passphrase"))
+    };
+    runtime.send(RuntimeCommand::SetGameTelemetryPassphrase(parse(
+        "wrong-passphrase",
+    )));
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::PassphraseWrong)
+        .await;
+    let wrong_passphrase = MessageId::generate();
+    relay.request_action(&wrong_passphrase, "v_lights_on", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&wrong_passphrase).await,
+        action_result("failed", Some("passphrase_wrong"))
+    );
+    tokio::time::sleep(SETTLE_TIME).await;
+    assert_eq!(game.refused_call_count(), 1);
+    assert!(relay.record().frame_batches.is_empty());
+
+    runtime.send(RuntimeCommand::SetGameTelemetryPassphrase(parse(
+        PASSPHRASE,
+    )));
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    relay
+        .wait_for(|record| record.uploaded_frames().contains(&frame))
+        .await;
+    let applied = MessageId::generate();
+    relay.request_action(&applied, "v_lights_on", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&applied).await,
+        action_result("applied", None)
+    );
+
+    // The owner makes a new passphrase in the game. The open stream stays,
+    // but the game refuses the trigger, and the next action fails without a
+    // call.
+    game.change_state(|state| state.passphrase = "new-passphrase".to_owned());
+    let refused = MessageId::generate();
+    relay.request_action(&refused, "v_lights_off", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&refused).await,
+        action_result("failed", Some("passphrase_wrong"))
+    );
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::PassphraseWrong)
+        .await;
+    let next = MessageId::generate();
+    relay.request_action(&next, "v_lights_off", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&next).await,
+        action_result("failed", Some("passphrase_wrong"))
+    );
+    assert_eq!(game.refused_call_count(), 2);
+
+    runtime.send(RuntimeCommand::SetGameTelemetryPassphrase(parse(
+        "new-passphrase",
+    )));
+    runtime
+        .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::Connected)
+        .await;
+    let after_change = MessageId::generate();
+    relay.request_action(&after_change, "v_lights_off", None, 10_000);
+    assert_eq!(
+        relay.wait_for_action_result(&after_change).await,
+        action_result("applied", None)
+    );
+    assert_eq!(game.refused_call_count(), 2);
     runtime.handle.quit().await;
 }

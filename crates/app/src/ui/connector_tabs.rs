@@ -69,8 +69,8 @@ impl MainWindow {
         ]
     }
 
-    /// The topics of the guide of the gRPC tab. Their links show a part of
-    /// the tab.
+    /// The topics of the guide of the tab of Game Telemetry. Their links
+    /// show a part of the tab.
     fn grpc_guide_topics(&self, cx: &Context<Self>) -> Vec<AnyElement> {
         let show_part = |part: Part| {
             let view = cx.weak_entity();
@@ -80,11 +80,11 @@ impl MainWindow {
         };
         vec![
             guide_topic(
-                "Schnittstelle",
-                LinkedText::new("grpc-guide-interface")
-                    .text("Die Schnittstelle ist standardmäßig deaktiviert. Wechsel in die ")
-                    .link("Einstellungen")
-                    .text(" und wähle „Telemetrie aktivieren“, um sie zu aktivieren. Im Anschluss musst du Star Citizen neu starten.")
+                "Verbindung",
+                LinkedText::new("grpc-guide-connection")
+                    .text("Die Game Telemetry ist in Star Citizen standardmäßig deaktiviert. Unter ")
+                    .link("Verbindung")
+                    .text(" steht, wie du sie aktivierst und die Passphrase des Spiels einfügst.")
                     .on_click(show_part(Part::GrpcSettings)),
             ),
             guide_topic(
@@ -94,6 +94,14 @@ impl MainWindow {
                     .link("Daten hochladen")
                     .text(" einschaltest.")
                     .on_click(show_part(Part::GrpcUpload)),
+            ),
+            guide_topic(
+                "Aktionen",
+                LinkedText::new("grpc-guide-actions")
+                    .text("Aktionen aus SAM führt der SAM Desktop Companion nur aus, wenn du sie unter ")
+                    .link("Aktionen")
+                    .text(" erlaubst.")
+                    .on_click(show_part(Part::GrpcActions)),
             ),
         ]
     }
@@ -127,7 +135,7 @@ impl MainWindow {
         v_flex()
             .gap_3()
             .child(secondary_text(
-                "Dieser Connector liest Live-Daten über die gRPC-Schnittstelle von Star Citizen und lädt sie hoch, wenn du das erlaubst.",
+                "Dieser Connector liest Live-Daten über die Game Telemetry von Star Citizen und lädt sie ins SAM hoch.",
             ))
             .child(self.render_part(
                 Part::GrpcGuide,
@@ -142,6 +150,7 @@ impl MainWindow {
             )
             .child(self.render_grpc_settings_part(grpc, cx))
             .child(self.render_grpc_upload_part(grpc, cx))
+            .child(self.render_grpc_actions_part(grpc, cx))
             .into_any_element()
     }
 
@@ -159,7 +168,7 @@ impl MainWindow {
                 let entity = self.companion.clone();
                 vec![
                     secondary_text(
-                        "Lädt alles hoch, was das Spiel über die Schnittstelle sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
+                        "Lädt alles hoch, was das Spiel über die Game Telemetry sendet, zum Beispiel Gesundheit, Schiff und Kontostand.",
                     )
                     .into_any_element(),
                     switch_row(

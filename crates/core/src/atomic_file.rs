@@ -1,6 +1,5 @@
 //! The write of a file that a reader can read at any time: the files of the
-//! settings folder, `USER.cfg` in the folder of the game, and the entries of
-//! the program on a Linux desktop
+//! settings folder, and the entries of the program on a Linux desktop
 
 use std::ffi::OsString;
 use std::fs::{self, File};

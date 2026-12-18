@@ -1,396 +1,251 @@
-//! The part "Einstellungen" of the gRPC tab: the telemetry of each
-//! environment folder, and the dialog that turns it on or off after the
-//! confirmation of the owner
+//! The parts "Verbindung" and "Aktionen" of the tab of Game Telemetry: the
+//! state of the connection to the game, the field of the passphrase, and
+//! the switch of the actions of SAM
 
-use std::path::PathBuf;
-
-use companion_core::grpc::{GrpcConnection, UserConfigurationState};
-use companion_core::runtime::{
-    GrpcConnectorSnapshot, GrpcEnvironment, UserConfigurationRequestId, UserConfigurationWrite,
-};
+use companion_core::grpc::GrpcConnection;
+use companion_core::runtime::GrpcConnectorSnapshot;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
-use gpui_kit::{
-    AnyElement, App, Context, ElementId, IntoElement, ParentElement as _, SharedString,
-    Styled as _, WeakEntity, Window, div,
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::input::Input;
+use gpui_kit::{AnyElement, Context, IntoElement, ParentElement as _, Styled as _, Window, div};
+
+use super::components::{
+    ButtonKind, button, note, secondary_text, status_indicator, summary_text, switch_row,
 };
-
-use super::components::{ButtonKind, button, note, secondary_text, status_indicator};
 use super::{MainWindow, Part};
-use crate::companion::UserConfigurationRequestState;
-use crate::texts::NoteTone;
+use crate::companion::PassphraseStorage;
+use crate::texts::{NoteTone, passphrase_error_text};
 
-/// The telemetry of one environment folder
+/// The connection to the game, in the header of the part "Verbindung"
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TelemetryState {
-    /// The connector is connected to the game of the environment folder
+enum ConnectionSummary {
     Connected,
-    /// `USER.cfg` turns the gRPC server and the telemetry on, but the
-    /// connector is not connected to the game of the environment folder
+    PassphraseMissing,
+    PassphraseWrong,
     NotConnected,
-    /// `USER.cfg` is missing, cannot be read, or does not turn the telemetry
-    /// on
-    Off,
 }
 
-impl TelemetryState {
-    /// A file that turns the telemetry off shows `Off` at once, also while
-    /// the game still sends until its next start. A game that sends has the
-    /// telemetry on, also with a file that the program cannot read.
-    fn of(environment: &GrpcEnvironment) -> Self {
-        let user_configuration = &environment.user_configuration;
-        if *user_configuration == UserConfigurationState::On {
-            if environment.is_connected {
-                Self::Connected
-            } else {
-                Self::NotConnected
-            }
-        } else if environment.is_connected
-            && *user_configuration == UserConfigurationState::NotReadable
-        {
-            Self::Connected
-        } else {
-            Self::Off
+impl ConnectionSummary {
+    /// While the program reads the stored passphrase, the runtime has no
+    /// passphrase yet: that is not a missing passphrase
+    fn of(connection: GrpcConnection, is_passphrase_loading: bool) -> Self {
+        match connection {
+            GrpcConnection::Connected => Self::Connected,
+            GrpcConnection::PassphraseMissing if !is_passphrase_loading => Self::PassphraseMissing,
+            GrpcConnection::PassphraseWrong => Self::PassphraseWrong,
+            GrpcConnection::PassphraseMissing
+            | GrpcConnection::Stopped
+            | GrpcConnection::Connecting
+            | GrpcConnection::GameNotFound
+            | GrpcConnection::MessageNotValid
+            | GrpcConnection::Failed => Self::NotConnected,
         }
     }
 
     fn text(self) -> &'static str {
         match self {
             Self::Connected => "Verbunden",
+            Self::PassphraseMissing => "Passphrase fehlt",
+            Self::PassphraseWrong => "Passphrase falsch",
             Self::NotConnected => "Nicht verbunden",
-            Self::Off => "Deaktiviert",
-        }
-    }
-}
-
-/// The dialog of "Telemetrie aktivieren" or "Telemetrie deaktivieren" for
-/// one environment folder
-#[derive(Clone, Debug)]
-pub(super) struct TelemetryChange {
-    environment_name: String,
-    environment_folder: PathBuf,
-    /// True for "Telemetrie aktivieren"
-    is_on: bool,
-    stage: TelemetryChangeStage,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TelemetryChangeStage {
-    WaitingForConfirmation,
-    Writing(UserConfigurationRequestId),
-    /// The owner can confirm again
-    Failed,
-    NotChangeable,
-}
-
-impl TelemetryChange {
-    fn title(&self) -> SharedString {
-        let action = if self.is_on {
-            "aktivieren"
-        } else {
-            "deaktivieren"
-        };
-        format!("Telemetrie für {} {action}?", self.environment_name).into()
-    }
-
-    fn confirm_label(&self) -> &'static str {
-        if self.is_on {
-            "Aktivieren"
-        } else {
-            "Deaktivieren"
-        }
-    }
-
-    fn error_text(&self) -> Option<&'static str> {
-        match self.stage {
-            TelemetryChangeStage::Failed => Some("Das hat nicht geklappt. Versuche es erneut."),
-            TelemetryChangeStage::NotChangeable => {
-                Some("Diese Datei kann der SAM Desktop Companion nicht ändern. Ändere sie selbst.")
-            }
-            TelemetryChangeStage::WaitingForConfirmation | TelemetryChangeStage::Writing(_) => None,
         }
     }
 }
 
 impl MainWindow {
-    /// The telemetry of each environment folder. The header shows the
-    /// connection to the game.
+    /// The state of the connection, the instruction for the settings of the
+    /// game, and the field of the passphrase
     pub(super) fn render_grpc_settings_part(
         &self,
         grpc: &GrpcConnectorSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let summary = (grpc.connection == GrpcConnection::Connected)
-            .then(|| status_indicator(cx.theme().success, "Verbunden").into_any_element());
+        let companion = self.companion.read(cx);
+        let storage = companion.passphrase_storage();
+        let has_passphrase = companion.has_game_telemetry_passphrase();
+        let summary = ConnectionSummary::of(grpc.connection, storage == PassphraseStorage::Loading);
+        let theme = cx.theme();
+        let color = match summary {
+            ConnectionSummary::Connected => theme.success,
+            ConnectionSummary::PassphraseMissing => theme.warning,
+            ConnectionSummary::PassphraseWrong => theme.danger,
+            ConnectionSummary::NotConnected => theme.muted_foreground,
+        };
+
         self.render_part(
             Part::GrpcSettings,
-            "Einstellungen",
-            summary,
+            "Verbindung",
+            Some(status_indicator(color, summary.text()).into_any_element()),
             || {
-                if grpc.environments.is_empty() {
-                    return vec![
-                        note(
-                            NoteTone::Info,
-                            "Im Star-Citizen-Ordner wurde kein Spiel gefunden.",
-                            cx,
-                        )
-                        .into_any_element(),
-                    ];
-                }
-                vec![
+                let mut content = vec![
                     secondary_text(
-                        "Zeigt für jedes Environment, ob die Telemetrie an ist und ob sich der SAM Desktop Companion mit dem Spiel verbinden konnte.",
+                        "Aktiviere in Star Citizen unter „Options“ › „Comms, FOIP, VR & Head Tracking“ ganz unten „Game Telemetry“. Ein Klick auf „Game Telemetry Passphrase“ kopiert die Passphrase. Füge sie hier ein und speichere sie.",
                     )
                     .into_any_element(),
-                    self.render_environment_rows(&grpc.environments, cx),
-                ]
+                    self.render_passphrase_field(cx),
+                ];
+                content.extend(self.render_passphrase_state(
+                    summary,
+                    storage,
+                    has_passphrase,
+                    cx,
+                ));
+                content
             },
             cx,
         )
     }
 
-    /// Two columns: the names, as wide as the longest name (for example
-    /// TECH-PREVIEW), and the states with their buttons. Each cell has the
-    /// height of a button, thus the cells of a row stay on one line.
-    fn render_environment_rows(
-        &self,
-        environments: &[GrpcEnvironment],
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        let names = environments.iter().map(|environment| {
-            div()
-                .flex()
-                .h_8()
-                .items_center()
-                .whitespace_nowrap()
-                .text_color(cx.theme().muted_foreground)
-                .child(environment.name.clone())
-        });
+    fn render_passphrase_field(&self, cx: &Context<Self>) -> AnyElement {
         h_flex()
-            .items_start()
-            .gap_3()
-            .text_sm()
-            .child(v_flex().flex_none().gap_3().children(names))
+            .gap_2()
+            .items_center()
             .child(
-                v_flex().flex_1().min_w_0().gap_3().children(
-                    environments
-                        .iter()
-                        .map(|environment| self.render_environment_state(environment, cx)),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(Input::new(&self.passphrase_input)),
+            )
+            .child(
+                button(
+                    "save-passphrase",
+                    None,
+                    "Speichern",
+                    ButtonKind::Primary,
+                    cx,
+                )
+                .on_click(cx.listener(|view, _, window, cx| {
+                    view.save_passphrase(window, cx);
+                })),
             )
             .into_any_element()
     }
 
-    /// The state of the telemetry of the environment folder, and its button
-    fn render_environment_state(
+    /// One line: an error of the field, a refusal of the game, or where the
+    /// passphrase is
+    fn render_passphrase_state(
         &self,
-        environment: &GrpcEnvironment,
+        summary: ConnectionSummary,
+        storage: PassphraseStorage,
+        has_passphrase: bool,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        if let Some(error) = self.passphrase_error {
+            return Some(
+                note(NoteTone::Error, passphrase_error_text(error), cx).into_any_element(),
+            );
+        }
+        if summary == ConnectionSummary::PassphraseWrong {
+            return Some(
+                note(
+                    NoteTone::Error,
+                    "Star Citizen hat die Passphrase abgelehnt. Kopiere sie erneut aus den Einstellungen des Spiels und speichere sie hier.",
+                    cx,
+                )
+                .into_any_element(),
+            );
+        }
+        if !has_passphrase {
+            return None;
+        }
+        Some(match storage {
+            PassphraseStorage::MemoryOnly => note(
+                NoteTone::Warning,
+                "Die Passphrase konnte nicht dauerhaft gespeichert werden. Sie gilt nur, bis du den SAM Desktop Companion beendest.",
+                cx,
+            )
+            .into_any_element(),
+            PassphraseStorage::Saving => secondary_text("Wird gespeichert …").into_any_element(),
+            PassphraseStorage::Loading | PassphraseStorage::Stored => {
+                status_indicator(cx.theme().success, "Passphrase gespeichert").into_any_element()
+            }
+        })
+    }
+
+    /// The field empties after a valid passphrase, thus the passphrase does
+    /// not stay in the window
+    pub(super) fn save_passphrase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.passphrase_input.read(cx).value();
+        let result = self.companion.update(cx, |companion, cx| {
+            companion.save_game_telemetry_passphrase(&text, cx)
+        });
+        match result {
+            Ok(()) => {
+                self.passphrase_error = None;
+                self.passphrase_input
+                    .update(cx, |input, cx| input.set_value("", window, cx));
+            }
+            Err(error) => self.passphrase_error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// The switch "Aktionen aus SAM erlauben"
+    pub(super) fn render_grpc_actions_part(
+        &self,
+        grpc: &GrpcConnectorSnapshot,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let state = TelemetryState::of(environment);
-        let theme = cx.theme();
-        let color = match state {
-            TelemetryState::Connected => theme.success,
-            TelemetryState::NotConnected => theme.warning,
-            TelemetryState::Off => theme.muted_foreground,
-        };
-        let is_on = state != TelemetryState::Off;
-        let (label, kind) = if is_on {
-            ("Telemetrie deaktivieren", ButtonKind::Muted)
-        } else {
-            ("Telemetrie aktivieren", ButtonKind::Primary)
-        };
-        let change = TelemetryChange {
-            environment_name: environment.name.clone(),
-            environment_folder: environment.folder.clone(),
-            is_on: !is_on,
-            stage: TelemetryChangeStage::WaitingForConfirmation,
-        };
-        let id = ElementId::from(SharedString::from(format!(
-            "telemetry-{}",
-            environment.name
-        )));
-
-        h_flex()
-            .h_8()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(status_indicator(color, state.text()))
-            .child(button(id, None, label, kind, cx).on_click(cx.listener(
-                move |view, _, window, cx| {
-                    view.open_telemetry_dialog(change.clone(), window, cx);
-                },
-            )))
-            .into_any_element()
-    }
-
-    fn open_telemetry_dialog(
-        &mut self,
-        change: TelemetryChange,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.telemetry_change = Some(change);
-        let view = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| telemetry_dialog(dialog, &view, cx));
-        cx.notify();
-    }
-
-    fn confirm_telemetry_change(&mut self, cx: &mut Context<Self>) {
-        let Some(change) = &mut self.telemetry_change else {
-            return;
-        };
-        if matches!(change.stage, TelemetryChangeStage::Writing(_)) {
-            return;
-        }
-        let request_id = self.companion.update(cx, |companion, _| {
-            companion.set_grpc_server(change.environment_folder.clone(), change.is_on)
-        });
-        change.stage = match request_id {
-            Some(request_id) => TelemetryChangeStage::Writing(request_id),
-            None => TelemetryChangeStage::Failed,
-        };
-        cx.notify();
-    }
-
-    /// At each change of the companion: a successful write closes the
-    /// dialog, and the row shows the new state. A stop of the runtime
-    /// before the result is an error.
-    pub(super) fn handle_telemetry_write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(TelemetryChange {
-            stage: TelemetryChangeStage::Writing(request_id),
-            ..
-        }) = self.telemetry_change
-        else {
-            return;
-        };
-
-        let stage = match self
-            .companion
-            .read(cx)
-            .user_configuration_request_state(request_id)
-        {
-            UserConfigurationRequestState::Waiting => return,
-            UserConfigurationRequestState::Done(UserConfigurationWrite::Done) => {
-                self.telemetry_change = None;
-                window.close_dialog(cx);
-                return;
-            }
-            UserConfigurationRequestState::Done(UserConfigurationWrite::NotChangeable) => {
-                TelemetryChangeStage::NotChangeable
-            }
-            UserConfigurationRequestState::Done(UserConfigurationWrite::Failed)
-            | UserConfigurationRequestState::Lost => TelemetryChangeStage::Failed,
-        };
-        if let Some(change) = &mut self.telemetry_change {
-            change.stage = stage;
-        }
-    }
-}
-
-/// The builder of the dialog. It runs at each render of the window, thus it
-/// shows the newest stage of the change.
-fn telemetry_dialog(dialog: Dialog, view: &WeakEntity<MainWindow>, cx: &mut App) -> Dialog {
-    let Some(change) = view
-        .upgrade()
-        .and_then(|view| view.read(cx).telemetry_change.clone())
-    else {
-        return dialog;
-    };
-    let is_writing = matches!(change.stage, TelemetryChangeStage::Writing(_));
-    let (cancel_view, confirm_view, ok_view, close_view) =
-        (view.clone(), view.clone(), view.clone(), view.clone());
-
-    let cancel = button("telemetry-cancel", None, "Abbrechen", ButtonKind::Muted, cx).on_click(
-        move |_, window, cx| {
-            window.close_dialog(cx);
-            end_telemetry_change(&cancel_view, cx);
-        },
-    );
-    let confirm = button(
-        "telemetry-confirm",
-        None,
-        change.confirm_label(),
-        ButtonKind::Primary,
-        cx,
-    )
-    .disabled(is_writing)
-    .on_click(move |_, _, cx| confirm_telemetry_change(&confirm_view, cx));
-
-    dialog
-        .close_button(false)
-        .title(change.title())
-        .child(
-            v_flex()
-                .gap_3()
-                .child(secondary_text(
-                    "Die Änderung wirkt erst nach einem Neustart von Star Citizen.",
-                ))
-                .children(
-                    change
-                        .error_text()
-                        .map(|text| note(NoteTone::Error, text, cx)),
-                ),
+        let summary = if grpc.are_actions_on { "An" } else { "Aus" };
+        self.render_part(
+            Part::GrpcActions,
+            "Aktionen",
+            Some(summary_text("grpc-actions-summary", summary.to_owned())),
+            || {
+                let entity = self.companion.clone();
+                vec![
+                    v_flex()
+                        .gap_1()
+                        .child(secondary_text(
+                            "Damit können du und alle, denen du in SAM Zugriff gibst, Aktionen in deinem Spiel auslösen.",
+                        ))
+                        .child(secondary_text(
+                            "In Star Citizen muss dafür auch „Game Telemetry Actions“ aktiviert sein.",
+                        ))
+                        .into_any_element(),
+                    switch_row(
+                        "grpc-actions-switch",
+                        "Aktionen aus SAM erlauben".into(),
+                        grpc.are_actions_on,
+                        false,
+                        cx,
+                    )
+                    .on_change(move |is_on, _, _, cx| {
+                        entity.update(cx, |companion, _| companion.set_game_actions(is_on));
+                    })
+                    .into_any_element(),
+                ]
+            },
+            cx,
         )
-        .footer(h_flex().justify_end().gap_2().child(cancel).child(confirm))
-        // The key Enter. The dialog stays open until the result.
-        .on_ok(move |_, _, cx| {
-            confirm_telemetry_change(&ok_view, cx);
-            false
-        })
-        // The key Escape and a click next to the dialog
-        .on_close(move |_, _, cx| end_telemetry_change(&close_view, cx))
-}
-
-fn confirm_telemetry_change(view: &WeakEntity<MainWindow>, cx: &mut App) {
-    let _ = view.update(cx, |view, cx| view.confirm_telemetry_change(cx));
-}
-
-fn end_telemetry_change(view: &WeakEntity<MainWindow>, cx: &mut App) {
-    let _ = view.update(cx, |view, cx| {
-        view.telemetry_change = None;
-        cx.notify();
-    });
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn environment(
-        user_configuration: UserConfigurationState,
-        is_connected: bool,
-    ) -> GrpcEnvironment {
-        GrpcEnvironment {
-            name: "LIVE".to_owned(),
-            folder: PathBuf::from("StarCitizen/LIVE"),
-            user_configuration,
-            is_connected,
-        }
-    }
-
     #[test]
-    fn the_row_shows_the_telemetry_of_the_file_and_the_connection() {
-        let on = UserConfigurationState::On;
-        let off = UserConfigurationState::Off;
-        let state = |user_configuration, is_connected| {
-            TelemetryState::of(&environment(user_configuration, is_connected))
-        };
-
-        assert_eq!(state(on, true), TelemetryState::Connected);
-        assert_eq!(state(on, false), TelemetryState::NotConnected);
-        assert_eq!(state(off, false), TelemetryState::Off);
+    fn a_missing_passphrase_shows_only_after_the_read_of_the_credential_store() {
         assert_eq!(
-            state(UserConfigurationState::NotReadable, false),
-            TelemetryState::Off
+            ConnectionSummary::of(GrpcConnection::PassphraseMissing, true),
+            ConnectionSummary::NotConnected
         );
-        // Turned off while the game still sends
-        assert_eq!(state(off, true), TelemetryState::Off);
         assert_eq!(
-            state(UserConfigurationState::NotReadable, true),
-            TelemetryState::Connected
+            ConnectionSummary::of(GrpcConnection::PassphraseMissing, false),
+            ConnectionSummary::PassphraseMissing
+        );
+        assert_eq!(
+            ConnectionSummary::of(GrpcConnection::PassphraseWrong, true),
+            ConnectionSummary::PassphraseWrong
+        );
+        assert_eq!(
+            ConnectionSummary::of(GrpcConnection::GameNotFound, false),
+            ConnectionSummary::NotConnected
+        );
+        assert_eq!(
+            ConnectionSummary::of(GrpcConnection::Connected, false),
+            ConnectionSummary::Connected
         );
     }
 }

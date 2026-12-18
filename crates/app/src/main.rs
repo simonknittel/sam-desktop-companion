@@ -267,7 +267,7 @@ fn window_icon() -> Option<Arc<image::RgbaImage>> {
 }
 
 /// Each time the window opens or shows again. The owner can have changed
-/// `USER.cfg` while the window was not shown.
+/// the tray while the window was not shown.
 fn apply_window_request(request: WindowRequest, cx: &mut App) {
     let view = cx
         .global::<MainWindowState>()

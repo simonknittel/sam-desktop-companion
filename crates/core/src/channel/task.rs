@@ -14,14 +14,15 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
-    AcknowledgementContent, AcknowledgementErrorCode, AnnounceContent, CapabilityId,
-    ConnectionToken, ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource,
-    FeedEntryKey, FeedEntryKeysContent, FeedEntryKeysRequestContent, GrpcFramesContent,
-    HeartbeatContent, HelloContent, MessageId, RelayCloseReason, RuntimeId, RuntimeKind,
-    RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody,
-    parse_down_message,
+    AcknowledgementContent, AcknowledgementErrorCode, ActionRequestContent, ActionResultContent,
+    AnnounceContent, CapabilityId, ConnectionToken, ConnectorId, DownMessageBody,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
+    FeedEntryKeysRequestContent, GrpcFramesContent, HeartbeatContent, HelloContent, MessageId,
+    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
+use super::action_results::{ActionResultQueue, KeptResult};
 use super::grpc_frame_queue::GrpcFrameQueue;
 use super::rate_limiter::RateLimiter;
 use super::socket::{
@@ -37,7 +38,7 @@ use super::{
     ChannelCloseReason, ChannelCommand, ChannelConfiguration, ChannelEvent, ChannelState,
     ChannelStatus, ChannelTimings, ConnectionTokenError, ConnectionTokenGrant,
     ConnectionTokenSource, FeedEntryKeysError, FeedEntryKeysQuery, ObservedGrpcFrame,
-    PermittedUploads,
+    PermittedUploads, ReceivedActionRequest,
 };
 
 type TokenRequestFuture =
@@ -177,6 +178,7 @@ enum Timer {
     Upload,
     GrpcUpload,
     KeyRequest,
+    ActionResult,
     Handshake,
     Heartbeat,
     TokenRenewal,
@@ -276,12 +278,16 @@ pub(super) struct ChannelTask<Source> {
     /// connection, because the data lane of the relay service holds 8
     /// messages. The other requests wait.
     key_requests: VecDeque<KeyRequest>,
+    /// The results of the action requests until their `ack`
+    action_results: ActionResultQueue,
     connection: Option<Connection>,
     failed_attempt_count: u32,
     reconnect_at: Option<Instant>,
     upload_at: Option<Instant>,
     grpc_upload_at: Option<Instant>,
     key_request_at: Option<Instant>,
+    /// The end of the pause after a refused result
+    action_result_at: Option<Instant>,
 }
 
 impl<Source: ConnectionTokenSource> ChannelTask<Source> {
@@ -349,12 +355,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             grpc_rate_limiter,
             key_request_rate_limiter,
             key_requests: VecDeque::new(),
+            action_results: ActionResultQueue::default(),
             connection: None,
             failed_attempt_count: 0,
             reconnect_at: None,
             upload_at: None,
             grpc_upload_at: None,
             key_request_at: None,
+            action_result_at: None,
         }
     }
 
@@ -386,6 +394,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             (Timer::Upload, &mut self.upload_at),
             (Timer::GrpcUpload, &mut self.grpc_upload_at),
             (Timer::KeyRequest, &mut self.key_request_at),
+            (Timer::ActionResult, &mut self.action_result_at),
         ];
         if let Some(connection) = self.connection.as_mut() {
             deadlines.extend([
@@ -431,6 +440,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 Timer::Upload => self.send_waiting_batches(),
                 Timer::GrpcUpload => self.send_grpc_frames(),
                 Timer::KeyRequest => self.send_key_request_page(),
+                Timer::ActionResult => self.send_action_results(),
                 Timer::Handshake => self.end_connection(None),
                 Timer::Heartbeat => self.send_heartbeat(),
                 Timer::TokenRenewal => self.renew_token(),
@@ -455,6 +465,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             ChannelCommand::RequestFeedEntryKeys { query, answer } => {
                 self.request_feed_entry_keys(query, answer)
             }
+            ChannelCommand::SendActionResult(content) => self.send_action_result(content),
         }
     }
 
@@ -833,6 +844,71 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
             DownMessageBody::Acknowledgement(content) => self.handle_acknowledgement(content),
             DownMessageBody::FeedEntryKeys(content) => self.handle_feed_entry_keys(content),
+            DownMessageBody::ActionRequest(content) => self.handle_action_request(content),
+        }
+    }
+
+    /// The runtime checks the request and answers it. The relay service
+    /// sends a request only after the `welcome` and the announcement.
+    fn handle_action_request(&self, content: ActionRequestContent) {
+        // The caller can drop the receiver of the events
+        let _ = self
+            .events
+            .send(ChannelEvent::ActionRequested(ReceivedActionRequest {
+                content,
+                received_at: Instant::now(),
+            }));
+    }
+
+    fn send_action_result(&mut self, content: ActionResultContent) {
+        if !self.action_results.push(content, Instant::now()) {
+            tracing::warn!("too many action results wait: the oldest result does not go up");
+        }
+        self.send_action_results();
+    }
+
+    /// Sends the waiting results after the `ack` of an announcement of the
+    /// connection, like the uploads. A refused result waits for the end of
+    /// its pause.
+    fn send_action_results(&mut self) {
+        self.action_result_at = None;
+        let Some(connection) = self
+            .connection
+            .as_ref()
+            .filter(|connection| connection.acknowledged_announcement.is_some())
+        else {
+            return;
+        };
+
+        let now = Instant::now();
+        while let Some(result) = self.action_results.take_next(now) {
+            let message = UpMessage::new(UpMessageBody::ActionResult(result.content.clone()));
+            connection.send(&message);
+            self.action_results.mark_sent(message.id, result);
+        }
+    }
+
+    fn handle_refused_action_result(
+        &mut self,
+        result: KeptResult,
+        error_code: AcknowledgementErrorCode,
+    ) {
+        match self.retry_rule(error_code, self.timings.retry_delay) {
+            Retry::Drop => {
+                tracing::warn!(%error_code, "the relay service refused an action result");
+                return;
+            }
+            Retry::Reannounce => self.announce_again(),
+            Retry::Pause(pause) => self.action_result_at = Some(Instant::now() + pause),
+        }
+
+        tracing::warn!(
+            %error_code,
+            "the relay service refused an action result with a temporary error"
+        );
+        self.action_results.return_to_front(result);
+        if self.action_result_at.is_none() {
+            self.send_action_results();
         }
     }
 
@@ -991,6 +1067,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                     }
                     self.send_waiting_batches();
                     self.send_grpc_frames();
+                    if self.action_result_at.is_none() {
+                        self.send_action_results();
+                    }
                 }
                 Some(AcknowledgementErrorCode::MessageNotValid) => {}
                 Some(_) => connection.announce_retry_at = Some(now + self.timings.retry_delay),
@@ -1012,6 +1091,18 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         if let Some(frames) = self.grpc_frames.take_sent(&message_id) {
             if let Some(error_code) = error_code {
                 self.handle_refused_grpc_frames(frames, error_code);
+            }
+            return;
+        }
+
+        if let Some(result) = self.action_results.take_sent(&message_id) {
+            match error_code {
+                Some(error_code) => self.handle_refused_action_result(result, error_code),
+                None => {
+                    if self.action_result_at.is_none() {
+                        self.send_action_results();
+                    }
+                }
             }
             return;
         }
@@ -1262,12 +1353,16 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// Ends the connection without a change of the status
+    /// Ends the connection without a change of the status. The action
+    /// results without an `ack` wait for the next connection: also a
+    /// disconnect keeps them, because they tell SAM what the game did.
     fn close_connection(&mut self) {
         self.connection = None;
         self.upload_at = None;
         self.grpc_upload_at = None;
         self.key_request_at = None;
+        self.action_result_at = None;
+        self.action_results.return_sent();
         // The relay service removes the duplicates with the key of each entry,
         // thus a resend is safe. The local access layer applies again before
         // it.

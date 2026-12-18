@@ -5,13 +5,15 @@
 //! handshake and the announcement, the heartbeats, the token renewal, the
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
-//! request for the keys of the own feed entries, and the upload of the frames
-//! of the gRPC connector.
+//! request for the keys of the own feed entries, the upload of the frames
+//! of the gRPC connector, and the action requests with their results
+//! (protocol 6).
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the
 //! events of the uploads from an `mpsc` channel.
 
+mod action_results;
 mod grpc_frame_queue;
 mod rate_limiter;
 mod sent_batches;
@@ -28,9 +30,9 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::protocol::{
-    AcknowledgementErrorCode, AnnounceContent, ConnectionToken, FeedEntriesContent, FeedEntryKey,
-    GameContext, GrpcFrame, IsoDateTime, LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion,
-    SharedDefinitions,
+    AcknowledgementErrorCode, ActionRequestContent, ActionResultContent, AnnounceContent,
+    ConnectionToken, FeedEntriesContent, FeedEntryKey, GameContext, GrpcFrame, IsoDateTime,
+    LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
 };
 
 pub use socket::RelayUrl;
@@ -164,8 +166,16 @@ impl ChannelState {
     }
 }
 
+/// An `action_request` of the relay service
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedActionRequest {
+    pub content: ActionRequestContent,
+    /// The time to live of the request starts at its arrival
+    pub received_at: Instant,
+}
+
 /// Each entry that the channel got leaves it with one event
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelEvent {
     /// The relay service accepted the entries
     EntriesAccepted { entry_count: usize },
@@ -178,6 +188,9 @@ pub enum ChannelEvent {
     /// newest state, thus a reconnect can replace the state with this reason
     /// before the caller reads it. This event always arrives.
     ProgramTurnedOff,
+    /// The relay service requests an action. The caller answers each
+    /// request with [`ChannelClient::send_action_result`].
+    ActionRequested(ReceivedActionRequest),
 }
 
 /// The events of the uploads. An unbounded channel, because the channel task
@@ -241,6 +254,10 @@ enum ChannelCommand {
         query: FeedEntryKeysQuery,
         answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
     },
+    /// The result of an action request. The channel keeps it until its
+    /// `ack`, also across a reconnect, for a short time (see
+    /// `action_results.rs`).
+    SendActionResult(ActionResultContent),
 }
 
 /// The channel task does not run any more
@@ -322,6 +339,14 @@ impl ChannelClient {
         frame: ObservedGrpcFrame,
     ) -> Result<(), ChannelStoppedError> {
         self.send_command(ChannelCommand::ObserveGrpcFrame(frame))
+            .await
+    }
+
+    pub async fn send_action_result(
+        &self,
+        content: ActionResultContent,
+    ) -> Result<(), ChannelStoppedError> {
+        self.send_command(ChannelCommand::SendActionResult(content))
             .await
     }
 

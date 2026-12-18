@@ -3,16 +3,21 @@
 use std::collections::BTreeSet;
 
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::enums::{DownMessageType, UpMessageType};
+use super::parse::MAXIMUM_ACTION_NAME_LENGTH;
 use super::up_parse::{
     MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, parse_up_message,
 };
-use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
+use super::values::{
+    MAXIMUM_ACTION_RESULT_REASON_LENGTH, MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH,
+};
 use super::{
-    AcknowledgementErrorCode, CHANNEL_PROTOCOL_VERSION, CapabilityId, ConnectorId,
-    RelayCloseReason, RuntimeKind, SharedDefinitions, parse_down_message,
+    AcknowledgementErrorCode, ActionRequestContent, ActionResult, ActionResultContent,
+    ActionResultReason, ActionRule, AnnounceContent, CHANNEL_PROTOCOL_VERSION, CapabilityId,
+    ConnectorId, DownMessageBody, LocalAccessLayerSummary, MessageId, RelayCloseReason,
+    RuntimeKind, SharedDefinitions, UpMessage, UpMessageBody, parse_down_message,
 };
 use crate::log_file::test_support::rules;
 
@@ -191,6 +196,28 @@ fn the_enums_agree_with_the_shared_definitions() {
         capability_ids,
         schema_values(UP_MESSAGE_SCHEMA, "capability_id")
     );
+    assert_eq!(
+        texts(ActionResult::ALL.iter().map(|value| value.as_str())),
+        schema_values(UP_MESSAGE_SCHEMA, "result"),
+    );
+
+    // The compiled list of the game actions is the enum of the schema of SAM
+    let definitions = SharedDefinitions::load().expect("the definitions load");
+    let action_names: BTreeSet<String> = definitions
+        .game_actions()
+        .iter()
+        .map(|action| action.name.clone())
+        .collect();
+    assert_eq!(action_names.len(), definitions.game_actions().len());
+    assert_eq!(
+        action_names,
+        schema_values(DOWN_MESSAGE_SCHEMA, "action_name")
+    );
+    assert!(
+        action_names
+            .iter()
+            .all(|name| name.len() <= MAXIMUM_ACTION_NAME_LENGTH)
+    );
 
     // The parser of the tests takes the log entry types from the patterns. The
     // schema also has the retired types, which a runtime of an older release
@@ -321,7 +348,32 @@ fn the_limits_agree_with_the_json_schema() {
         MAXIMUM_ANNOUNCED_CONNECTORS
     );
 
+    assert_eq!(
+        announce["local_access_layer"]["properties"]["action_rules"]["maxItems"],
+        MAXIMUM_ANNOUNCED_CAPABILITIES
+    );
+    assert_eq!(
+        content_properties(&schema, "action_result")["reason"]["anyOf"][0]["pattern"],
+        format!("^[a-z0-9_]{{1,{MAXIMUM_ACTION_RESULT_REASON_LENGTH}}}$")
+    );
+
     let definitions = SharedDefinitions::load().expect("the definitions load");
+    let down_schema: Value = serde_json::from_str(DOWN_MESSAGE_SCHEMA).expect("the schema is JSON");
+    let action_request = content_properties(&down_schema, "action_request");
+    let action_limits = definitions.game_action_limits();
+    assert_eq!(
+        action_request["hold_milliseconds"]["anyOf"][0]["maximum"],
+        action_limits.maximum_hold_milliseconds
+    );
+    assert_eq!(
+        action_request["time_to_live_milliseconds"]["maximum"],
+        action_limits.time_to_live_milliseconds
+    );
+    assert_eq!(
+        action_request["capability_version"]["const"],
+        definitions.capability(CapabilityId::GameActions).version
+    );
+
     let limits = definitions.grpc_frame_limits();
     let frames = &content_properties(&schema, "grpc_frames")["frames"];
     assert_eq!(frames["maxItems"], limits.maximum_frames_per_batch);
@@ -329,4 +381,124 @@ fn the_limits_agree_with_the_json_schema() {
         frames["items"]["properties"]["bytes"]["maxLength"],
         limits.maximum_frame_bytes.div_ceil(3) * 4
     );
+}
+
+fn action_request(content: Value) -> Value {
+    json!({
+        "type": "action_request",
+        "id": "3f1c2b7a-9d4e-4f6a-8b2c-1e5d7a9c0b3e",
+        "protocol_version": CHANNEL_PROTOCOL_VERSION,
+        "content": content,
+    })
+}
+
+/// The cases of `actionRequestContentSchema` of `protocol.ts`. The shared
+/// test data has no cases of the actions yet.
+#[test]
+fn parses_the_action_requests_like_the_schema() {
+    let definitions = SharedDefinitions::load().expect("the definitions load");
+    let valid = json!({
+        "request_id": "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10",
+        "capability_id": "game_actions",
+        "capability_version": 1,
+        "action_name": "v_invoke_ping",
+        "hold_milliseconds": 500,
+        "time_to_live_milliseconds": 10000,
+    });
+    let message = parse_down_message(&action_request(valid.clone()).to_string(), &definitions)
+        .expect("a valid request");
+    assert_eq!(
+        message.body,
+        DownMessageBody::ActionRequest(ActionRequestContent {
+            request_id: MessageId::parse("0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10")
+                .expect("a valid id"),
+            capability_id: CapabilityId::GameActions,
+            capability_version: 1,
+            action_name: "v_invoke_ping".to_owned(),
+            hold_milliseconds: Some(500),
+            time_to_live_milliseconds: 10_000,
+        })
+    );
+
+    let with = |key: &str, value: Value| {
+        let mut content = valid.clone();
+        content[key] = value;
+        parse_down_message(&action_request(content).to_string(), &definitions)
+    };
+    assert!(with("hold_milliseconds", Value::Null).is_ok());
+    // A newer SAM can know more actions: the runtime refuses the name
+    assert!(with("action_name", json!("v_new_action")).is_ok());
+    for (key, value) in [
+        ("capability_id", json!("log_entries")),
+        ("capability_version", json!(2)),
+        ("action_name", json!("")),
+        (
+            "action_name",
+            json!("a".repeat(MAXIMUM_ACTION_NAME_LENGTH + 1)),
+        ),
+        ("hold_milliseconds", json!(0)),
+        ("hold_milliseconds", json!(10_001)),
+        ("hold_milliseconds", json!(1.5)),
+        ("time_to_live_milliseconds", json!(0)),
+        ("time_to_live_milliseconds", json!(10_001)),
+        ("time_to_live_milliseconds", Value::Null),
+        ("request_id", json!("not-a-uuid")),
+    ] {
+        assert!(with(key, value.clone()).is_err(), "{key}: {value}");
+    }
+    let mut without_hold = valid.clone();
+    without_hold
+        .as_object_mut()
+        .expect("an object")
+        .remove("hold_milliseconds");
+    assert!(parse_down_message(&action_request(without_hold).to_string(), &definitions).is_err());
+}
+
+/// The schema of SAM accepts the messages of the runtime
+#[test]
+fn the_action_result_and_the_action_rules_go_up_in_the_format_of_the_schema() {
+    let definitions = SharedDefinitions::load().expect("the definitions load");
+    let round_trip = |body: UpMessageBody| {
+        let text = serde_json::to_string(&UpMessage::new(body)).expect("the message serializes");
+        let parsed = parse_up_message(&text, &definitions, &rules()).expect("a valid message");
+        (
+            serde_json::from_str::<Value>(&text).expect("JSON"),
+            parsed.body,
+        )
+    };
+
+    for (result, reason) in [
+        (ActionResult::Applied, None),
+        (ActionResult::Refused, Some("actions_off")),
+        (ActionResult::Failed, Some("status_42")),
+    ] {
+        let content = ActionResultContent {
+            request_id: MessageId::generate(),
+            result,
+            reason: reason.map(|reason| ActionResultReason::parse(reason).expect("a reason")),
+        };
+        let (json, parsed) = round_trip(UpMessageBody::ActionResult(content.clone()));
+        assert_eq!(json["content"]["reason"], json!(reason));
+        assert_eq!(parsed, UpMessageBody::ActionResult(content));
+    }
+    assert!(ActionResultReason::parse("Rate-Limited").is_err());
+    assert!(ActionResultReason::parse(&"a".repeat(65)).is_err());
+
+    let announcement = AnnounceContent {
+        connectors: Vec::new(),
+        local_access_layer: LocalAccessLayerSummary {
+            capability_rules: Vec::new(),
+            connector_rules: Vec::new(),
+            action_rules: vec![ActionRule {
+                capability_id: CapabilityId::GameActions,
+                is_on: true,
+            }],
+        },
+    };
+    let (json, parsed) = round_trip(UpMessageBody::Announce(announcement.clone()));
+    assert_eq!(
+        json["content"]["local_access_layer"]["action_rules"],
+        json!([{ "capability_id": "game_actions", "is_on": true }])
+    );
+    assert_eq!(parsed, UpMessageBody::Announce(announcement));
 }

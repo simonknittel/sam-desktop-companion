@@ -1,6 +1,6 @@
 //! The file of the local access layer (`localAccessStorage.ts` of SAM): the
-//! rules for the log entry types and the switch of the gRPC connector of one
-//! citizen
+//! rules for the log entry types, the switch of the gRPC connector and the
+//! switch of the game actions of one citizen
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -33,9 +33,17 @@ const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 /// on. A type that is off has no item.
 pub(crate) type TurnedOnAtByType = BTreeMap<String, DateTime<Utc>>;
 
-/// The time when the owner turned on the upload of the frames of the gRPC
-/// connector. None: the switch is off.
-pub(crate) type GrpcUploadTurnedOnAt = Option<DateTime<Utc>>;
+/// The rules of the file. The default has all switches off.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StoredRules {
+    pub(crate) turned_on_at_by_type: TurnedOnAtByType,
+    /// The time when the owner turned on the upload of the frames of the
+    /// gRPC connector. None: the switch is off.
+    pub(crate) grpc_upload_turned_on_at: Option<DateTime<Utc>>,
+    /// The time when the owner permitted the actions from SAM
+    /// (`game_actions`). None: the switch is off.
+    pub(crate) game_actions_turned_on_at: Option<DateTime<Utc>>,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadProblem {
@@ -60,6 +68,10 @@ struct StoredFile {
     log_entry_types: Vec<StoredTypeRule>,
     /// Null when the switch is off
     grpc_upload_turned_on_at: Option<String>,
+    /// Null when the switch is off. A file of 0.2 and earlier does not have
+    /// it: then the switch is off.
+    #[serde(default)]
+    game_actions_turned_on_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -111,7 +123,7 @@ impl LocalAccessFile {
 
     /// `None` when there is no file. The types are not checked against the
     /// patterns yet.
-    pub fn load(&self) -> Result<Option<(TurnedOnAtByType, GrpcUploadTurnedOnAt)>, LoadProblem> {
+    pub fn load(&self) -> Result<Option<StoredRules>, LoadProblem> {
         let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -123,16 +135,8 @@ impl LocalAccessFile {
         validate(stored).map(Some)
     }
 
-    pub fn save(
-        &self,
-        turned_on_at_by_type: &TurnedOnAtByType,
-        grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
-    ) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&to_stored_file(
-            turned_on_at_by_type,
-            grpc_upload_turned_on_at,
-        ))
-        .map_err(io::Error::other)?;
+    pub fn save(&self, rules: &StoredRules) -> io::Result<()> {
+        let bytes = serde_json::to_vec(&to_stored_file(rules)).map_err(io::Error::other)?;
         write_atomically(&self.path, &bytes)
     }
 
@@ -146,7 +150,7 @@ impl LocalAccessFile {
     }
 }
 
-fn validate(stored: StoredFile) -> Result<(TurnedOnAtByType, GrpcUploadTurnedOnAt), LoadProblem> {
+fn validate(stored: StoredFile) -> Result<StoredRules, LoadProblem> {
     if stored.version != STORAGE_VERSION {
         return Err(LoadProblem::InvalidValue("version"));
     }
@@ -171,22 +175,29 @@ fn validate(stored: StoredFile) -> Result<(TurnedOnAtByType, GrpcUploadTurnedOnA
         .grpc_upload_turned_on_at
         .map(|turned_on_at| to_time(&turned_on_at, "grpc_upload_turned_on_at"))
         .transpose()?;
-    Ok((turned_on_at_by_type, grpc_upload_turned_on_at))
+    let game_actions_turned_on_at = stored
+        .game_actions_turned_on_at
+        .map(|turned_on_at| to_time(&turned_on_at, "game_actions_turned_on_at"))
+        .transpose()?;
+    Ok(StoredRules {
+        turned_on_at_by_type,
+        grpc_upload_turned_on_at,
+        game_actions_turned_on_at,
+    })
 }
 
-fn to_stored_file(
-    turned_on_at_by_type: &TurnedOnAtByType,
-    grpc_upload_turned_on_at: GrpcUploadTurnedOnAt,
-) -> StoredFile {
+fn to_stored_file(rules: &StoredRules) -> StoredFile {
     StoredFile {
         version: STORAGE_VERSION,
-        log_entry_types: turned_on_at_by_type
+        log_entry_types: rules
+            .turned_on_at_by_type
             .iter()
             .map(|(entry_type, &turned_on_at)| StoredTypeRule {
                 entry_type: entry_type.clone(),
                 turned_on_at: to_iso_date(turned_on_at),
             })
             .collect(),
-        grpc_upload_turned_on_at: grpc_upload_turned_on_at.map(to_iso_date),
+        grpc_upload_turned_on_at: rules.grpc_upload_turned_on_at.map(to_iso_date),
+        game_actions_turned_on_at: rules.game_actions_turned_on_at.map(to_iso_date),
     }
 }

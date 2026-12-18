@@ -2,42 +2,29 @@
 //! without TLS (prior knowledge), as
 //! `docs/architecture/remote-control-program/grpc-interface.md` of SAM
 //! describes. The game has no reflection, thus the client sends the fixed path
-//! with an empty request message. The connector does not decode the messages:
-//! it gives each message as a frame to the runtime.
+//! with an empty request message and the passphrase. The connector does not
+//! decode the messages: it gives each message as a frame to the runtime.
 
-use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
-use bytes::Bytes;
 use chrono::Utc;
-use http::header::{CONTENT_TYPE, TE};
-use http::{HeaderMap, Method, Request, StatusCode, Uri};
-use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use super::call::{AbortOnDrop, CallError, OpenCall, UNAUTHENTICATED_STATUS, call, connect};
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
+use super::passphrase::GameTelemetryPassphrase;
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
 use crate::channel::ObservedGrpcFrame;
 use crate::protocol::{GrpcFrame, IsoDateTime};
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
 
-/// The empty request message with its framing: not compressed, length 0
-const EMPTY_REQUEST_MESSAGE: [u8; 5] = [0; 5];
-
-const GRPC_CONTENT_TYPE: &str = "application/grpc";
-
-/// Stops the task at its drop
-struct AbortOnDrop(JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
+/// The passphrase of the runtime. None: the owner did not give one. Each
+/// send, also of the same value, starts a new try at once.
+pub(crate) type PassphraseReceiver = watch::Receiver<Option<GameTelemetryPassphrase>>;
 
 /// The handle of the connector task. A drop stops the task and closes the
 /// connection to the game.
@@ -59,10 +46,11 @@ impl GrpcConnector {
     pub(crate) fn spawn(
         finder: GameFinder,
         timings: GrpcTimings,
+        passphrase: PassphraseReceiver,
         output: GrpcConnectorOutput,
     ) -> Self {
         Self {
-            _task: AbortOnDrop(tokio::spawn(run(finder, timings, output))),
+            _task: AbortOnDrop(tokio::spawn(run(finder, timings, passphrase, output))),
         }
     }
 }
@@ -76,6 +64,10 @@ enum StreamEnd {
     /// The framing of a message is not valid: a compressed message, or a
     /// message above 1 MiB (see `framing.rs`)
     MessageNotValid,
+    /// The game refused the passphrase (`UNAUTHENTICATED`)
+    PassphraseWrong,
+    /// The runtime sent a passphrase: the connector tries again at once
+    PassphraseChanged,
 }
 
 /// Publishes a state without a connection
@@ -83,6 +75,7 @@ fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection
     let new_state = GrpcConnectorState {
         connection,
         connected_folder: None,
+        connected_address: None,
     };
     state.send_if_modified(|current| {
         let is_changed = *current != new_state;
@@ -102,11 +95,27 @@ async fn find_game(finder: &Arc<GameFinder>) -> DetectedGame {
         })
 }
 
+/// Waits for the next passphrase of the runtime. False when the runtime
+/// dropped its sender.
+async fn wait_for_passphrase(passphrase: &mut PassphraseReceiver) -> bool {
+    passphrase.changed().await.is_ok()
+}
+
 /// One try after the start delay of `GrpcTimings`, then the cycle of the
 /// tries: one try after each delay of the cycle, then one try after each
 /// later delay. The end of a connection starts the cycle again. Only a
 /// message whose framing is not valid ends the task.
-async fn run(finder: GameFinder, timings: GrpcTimings, output: GrpcConnectorOutput) {
+///
+/// The connector does not try without a passphrase, and after a refused
+/// passphrase it does not try the same passphrase again: it waits for the
+/// next passphrase of the runtime. A new passphrase starts a try at once,
+/// also during a wait of the cycle or during an open stream.
+async fn run(
+    finder: GameFinder,
+    timings: GrpcTimings,
+    mut passphrase: PassphraseReceiver,
+    output: GrpcConnectorOutput,
+) {
     let finder = Arc::new(finder);
     let state = &output.state;
     publish(state, GrpcConnection::Connecting);
@@ -115,10 +124,34 @@ async fn run(finder: GameFinder, timings: GrpcTimings, output: GrpcConnectorOutp
     let mut cycle_attempt_count = 0;
 
     loop {
-        tokio::time::sleep(delay).await;
+        tokio::select! {
+            () = tokio::time::sleep(delay) => {}
+            is_running = wait_for_passphrase(&mut passphrase) => {
+                if !is_running {
+                    return;
+                }
+                cycle_attempt_count = 0;
+            }
+        }
 
+        let Some(current_passphrase) = passphrase.borrow_and_update().clone() else {
+            publish(state, GrpcConnection::PassphraseMissing);
+            if !wait_for_passphrase(&mut passphrase).await {
+                return;
+            }
+            delay = Duration::ZERO;
+            cycle_attempt_count = 0;
+            continue;
+        };
         let game = find_game(&finder).await;
-        let end = read_stream(&game, &timings, &output).await;
+        let end = read_stream(
+            &game,
+            &current_passphrase,
+            &timings,
+            &output,
+            &mut passphrase,
+        )
+        .await;
         if state.is_closed() || output.frames.is_closed() {
             return;
         }
@@ -127,6 +160,22 @@ async fn run(finder: GameFinder, timings: GrpcTimings, output: GrpcConnectorOutp
             StreamEnd::MessageNotValid => {
                 publish(state, GrpcConnection::MessageNotValid);
                 return;
+            }
+            StreamEnd::PassphraseWrong => {
+                tracing::info!("the game refused the passphrase of Game Telemetry");
+                publish(state, GrpcConnection::PassphraseWrong);
+                if !wait_for_passphrase(&mut passphrase).await {
+                    return;
+                }
+                delay = Duration::ZERO;
+                cycle_attempt_count = 0;
+                continue;
+            }
+            StreamEnd::PassphraseChanged => {
+                publish(state, GrpcConnection::Connecting);
+                delay = Duration::ZERO;
+                cycle_attempt_count = 0;
+                continue;
             }
             StreamEnd::NotReached => {
                 if cycle_attempt_count == timings.attempt_delays.len() {
@@ -144,120 +193,78 @@ async fn run(finder: GameFinder, timings: GrpcTimings, output: GrpcConnectorOutp
     }
 }
 
-/// The value of `grpc-status`, for the log
-fn grpc_status(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get("grpc-status")
-        .and_then(|value| value.to_str().ok())
+async fn open_stream(
+    game: &DetectedGame,
+    passphrase: &GameTelemetryPassphrase,
+) -> Result<OpenCall, CallError> {
+    let connection = connect(game.address).await?;
+    // The request message is empty
+    call(connection, TELEMETRY_STREAM_PATH, passphrase, &[]).await
 }
 
-/// The response body of an accepted call, with the task that drives the
-/// HTTP/2 connection
-struct OpenStream {
-    body: h2::RecvStream,
-    _connection: AbortOnDrop,
-}
-
-#[derive(Debug, thiserror::Error)]
-enum OpenError {
-    #[error(transparent)]
-    Connect(#[from] std::io::Error),
-    #[error(transparent)]
-    Http2(#[from] h2::Error),
-    #[error(transparent)]
-    Request(#[from] http::Error),
-    #[error("the game refused the call (HTTP status {status}, gRPC status {grpc_status:?})")]
-    Refused {
-        status: StatusCode,
-        grpc_status: Option<String>,
-    },
-}
-
-async fn open_stream(address: SocketAddr) -> Result<OpenStream, OpenError> {
-    let socket = TcpStream::connect(address).await?;
-    socket.set_nodelay(true)?;
-    let (client, connection) = h2::client::handshake(socket).await?;
-    let connection = AbortOnDrop(tokio::spawn(async move {
-        // The calls of the stream get the error of the connection
-        let _ = connection.await;
-    }));
-
-    let uri = Uri::builder()
-        .scheme("http")
-        .authority(address.to_string())
-        .path_and_query(TELEMETRY_STREAM_PATH)
-        .build()?;
-    let request = Request::builder()
-        .method(Method::POST)
-        .uri(uri)
-        .header(CONTENT_TYPE, GRPC_CONTENT_TYPE)
-        .header(TE, "trailers")
-        .body(())?;
-    let mut client = client.ready().await?;
-    let (response, mut request_body) = client.send_request(request, false)?;
-    request_body.send_data(Bytes::from_static(&EMPTY_REQUEST_MESSAGE), true)?;
-
-    let (parts, body) = response.await?.into_parts();
-    let is_grpc = parts
-        .headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|content_type| content_type.starts_with(GRPC_CONTENT_TYPE));
-    // A response with `grpc-status` in its headers has no messages
-    // ("Trailers-Only"), for example for an unknown method
-    let grpc_status = grpc_status(&parts.headers);
-    if parts.status != StatusCode::OK || !is_grpc || grpc_status.is_some() {
-        return Err(OpenError::Refused {
-            status: parts.status,
-            grpc_status: grpc_status.map(str::to_owned),
-        });
-    }
-
-    Ok(OpenStream {
-        body,
-        _connection: connection,
-    })
+/// The data of the stream, or the end of the stream
+enum StreamData {
+    Chunk(bytes::Bytes),
+    End(Option<StreamEnd>),
 }
 
 async fn read_stream(
     game: &DetectedGame,
+    passphrase: &GameTelemetryPassphrase,
     timings: &GrpcTimings,
     output: &GrpcConnectorOutput,
+    passphrase_changes: &mut PassphraseReceiver,
 ) -> StreamEnd {
-    let mut stream =
-        match tokio::time::timeout(timings.connect_timeout, open_stream(game.address)).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(error)) => {
-                tracing::debug!(%error, "the gRPC connector did not open the stream");
-                return StreamEnd::NotReached;
-            }
-            Err(_) => return StreamEnd::NotReached,
-        };
+    let open = tokio::select! {
+        open = tokio::time::timeout(timings.connect_timeout, open_stream(game, passphrase)) => open,
+        Ok(()) = passphrase_changes.changed() => return StreamEnd::PassphraseChanged,
+    };
+    let mut stream = match open {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) if error.is_unauthenticated() => return StreamEnd::PassphraseWrong,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "the gRPC connector did not open the stream");
+            return StreamEnd::NotReached;
+        }
+        Err(_) => return StreamEnd::NotReached,
+    };
     let context = Arc::new(game.context.clone());
     // The connector is connected to the game only with the first valid
     // message
     let mut has_frames = false;
     let mut decoder = MessageDecoder::default();
     let end = loop {
-        let chunk = match tokio::time::timeout(timings.idle_timeout, stream.body.data()).await {
-            Ok(Some(Ok(chunk))) => chunk,
-            Ok(Some(Err(error))) => {
-                tracing::debug!(%error, "the stream of the gRPC interface failed");
-                break None;
-            }
-            Ok(None) => {
-                if let Ok(Some(trailers)) = stream.body.trailers().await {
-                    tracing::info!(
-                        grpc_status = grpc_status(&trailers),
-                        "the game ended the stream"
-                    );
+        let data = tokio::select! {
+            data = tokio::time::timeout(timings.idle_timeout, stream.body.data()) => match data {
+                Ok(Some(Ok(chunk))) => StreamData::Chunk(chunk),
+                Ok(Some(Err(error))) => {
+                    tracing::debug!(%error, "the stream of the gRPC interface failed");
+                    StreamData::End(None)
                 }
-                break None;
+                Ok(None) => match stream.body.trailers().await {
+                    Ok(Some(trailers)) => {
+                        let grpc_status = super::call::grpc_status(&trailers);
+                        tracing::info!(grpc_status, "the game ended the stream");
+                        if grpc_status == Some(UNAUTHENTICATED_STATUS) {
+                            StreamData::End(Some(StreamEnd::PassphraseWrong))
+                        } else {
+                            StreamData::End(None)
+                        }
+                    }
+                    _ => StreamData::End(None),
+                },
+                Err(_) => {
+                    tracing::info!("the stream of the gRPC interface sent no data in time");
+                    StreamData::End(None)
+                }
+            },
+            Ok(()) = passphrase_changes.changed() => {
+                StreamData::End(Some(StreamEnd::PassphraseChanged))
             }
-            Err(_) => {
-                tracing::info!("the stream of the gRPC interface sent no data in time");
-                break None;
-            }
+        };
+        let chunk = match data {
+            StreamData::Chunk(chunk) => chunk,
+            StreamData::End(end) => break end,
         };
         // The game sends the next data only after the client releases the
         // window of the flow control
@@ -282,6 +289,7 @@ async fn read_stream(
                 output.state.send_modify(|current| {
                     current.connection = GrpcConnection::Connected;
                     current.connected_folder = game.environment_folder.clone();
+                    current.connected_address = Some(game.address);
                 });
             }
             let Some(observed_at) = observed_at.clone() else {
@@ -319,14 +327,23 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::{GrpcConnector, GrpcConnectorOutput};
-    use crate::grpc::{DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GrpcConnectorState, GrpcTimings};
+    use crate::grpc::{
+        DEFAULT_GAME_GRPC_ADDRESS, GameFinder, GameTelemetryPassphrase, GrpcConnectorState,
+        GrpcTimings,
+    };
     use crate::log_file::LogFileHeaderRule;
 
     /// A smoke test against the running game on the default port, also from
-    /// WSL2. It tells no value of the game.
+    /// WSL2. It tells no value of the game. The environment variable
+    /// `SAM_GAME_TELEMETRY_PASSPHRASE` gives the passphrase of the settings of
+    /// the game.
     #[tokio::test]
-    #[ignore = "needs the running game with its gRPC interface"]
+    #[ignore = "needs the running game with Game Telemetry"]
     async fn reads_the_frames_of_the_running_game() {
+        let passphrase = std::env::var("SAM_GAME_TELEMETRY_PASSPHRASE")
+            .expect("the passphrase in SAM_GAME_TELEMETRY_PASSPHRASE");
+        let passphrase = GameTelemetryPassphrase::parse(&passphrase).expect("a valid passphrase");
+        let (_passphrase_sender, passphrase) = watch::channel(Some(passphrase));
         let (state, _state) = watch::channel(GrpcConnectorState::default());
         let (frames, mut frame_receiver) = mpsc::channel(1);
         let finder = GameFinder {
@@ -335,7 +352,7 @@ mod tests {
             header_rule: LogFileHeaderRule::load().expect("the header rule"),
         };
         let output = GrpcConnectorOutput { state, frames };
-        let _connector = GrpcConnector::spawn(finder, GrpcTimings::new(), output);
+        let _connector = GrpcConnector::spawn(finder, GrpcTimings::new(), passphrase, output);
 
         let frame = tokio::time::timeout(Duration::from_secs(10), frame_receiver.recv())
             .await

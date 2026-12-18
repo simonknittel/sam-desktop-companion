@@ -34,7 +34,7 @@ Run the commands in the root of the repository.
 - `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo clippy --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and `cargo test`: the checks before a commit. The Clippy run for the target `x86_64-pc-windows-gnu` is the only check of the Windows code in WSL2. It needs the system package `gcc-mingw-w64-x86-64` and `rustup target add x86_64-pc-windows-gnu`.
 - `python3 -I scripts/check-dependency-age.py Cargo.lock [--base <old Cargo.lock>]`: lists the dependency versions that are younger than 7 days.
 - `scripts/update-third-party-licenses.sh [--check]`: makes the notices of the third-party licenses again. Run it after each change of `Cargo.lock`. See [Third-party licenses](#third-party-licenses).
-- `cargo test --package companion-core reads_the_frames_of_the_running_game -- --ignored`: reads one frame of the gRPC connector from the running game on the port 2942, also from WSL2, and tells no value of the game.
+- `SAM_GAME_TELEMETRY_PASSPHRASE=<passphrase> cargo test --package companion-core reads_the_frames_of_the_running_game -- --ignored`: reads one frame of the gRPC connector from the running game on the port 2942, also from WSL2, and tells no value of the game. The passphrase is "Game Telemetry Passphrase" of the settings of the game.
 
 ## Third-party licenses
 

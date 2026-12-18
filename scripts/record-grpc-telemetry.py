@@ -6,8 +6,12 @@ for a new build of the game. The program does not use it.
 Usage: record-grpc-telemetry.py <output.jsonl> <seconds> <environment> <scenario text> [address]
 
 - <environment>: the environment folder of the game, for example LIVE or PTU
-- It needs grpcio 1.71.0 and the gRPC interface of the game (USER.cfg, see
-  docs/architecture/remote-control-program/grpc-interface.md of SAM).
+- It needs grpcio 1.71.0 and Game Telemetry on in the settings of the game
+  (see docs/architecture/remote-control-program/grpc-interface.md of SAM).
+- Star Citizen 5.0 refuses each call without the passphrase of Game Telemetry.
+  Give it in the environment variable SAM_GAME_TELEMETRY_PASSPHRASE. The
+  script sends it only to the game, and does not write it into a file or to
+  the output.
 - The first line is a header. Each line after the header:
   {"offset_ms": <int>, "message": <base64>}. The last line tells how the
   stream ended. A file <output.jsonl>.stop stops the recording.
@@ -25,10 +29,19 @@ import time
 import grpc
 
 METHOD = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream"
+PASSPHRASE_VARIABLE = "SAM_GAME_TELEMETRY_PASSPHRASE"
 
 
 def identity(value):
     return value
+
+
+def call_metadata():
+    """The metadata of the call: the passphrase, if the environment has one"""
+    passphrase = os.environ.get(PASSPHRASE_VARIABLE, "").strip()
+    if not passphrase:
+        return None
+    return (("authorization", f"Bearer {passphrase}"),)
 
 
 def main():
@@ -50,7 +63,7 @@ def main():
             "scenario": scenario,
             "method": METHOD,
         }) + "\n")
-        stream = call(b"", timeout=seconds)
+        stream = call(b"", timeout=seconds, metadata=call_metadata())
         end = {"end": "timeout"}
         try:
             for message in stream:

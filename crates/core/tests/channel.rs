@@ -17,12 +17,13 @@ use companion_core::channel::{
     ObservedGrpcFrame, PermittedUploads, RelayUrl,
 };
 use companion_core::protocol::{
-    AcknowledgementErrorCode, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
+    AcknowledgementErrorCode, ActionRequestContent, ActionResult, ActionResultContent,
+    ActionResultReason, ActionRule, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
     CHANNEL_PROTOCOL_VERSION, CapabilityId, CapabilityRule, ConnectionToken, ConnectorId,
     ConnectorRule, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
     FeedEntryKeysRequestContent, GameContext, GrpcFrame, HelloContent, IsoDateTime,
-    LocalAccessLayerSummary, LogEntry, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
-    SharedDefinitions,
+    LocalAccessLayerSummary, LogEntry, MessageId, RelayCloseReason, RuntimeId, RuntimeKind,
+    RuntimeVersion, SharedDefinitions,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -53,7 +54,8 @@ fn load_definitions() -> Arc<SharedDefinitions> {
     Arc::new(SharedDefinitions::load().expect("the definitions load"))
 }
 
-/// The log file connector, and the gRPC connector without capabilities
+/// The log file connector, and the gRPC connector without capabilities, with
+/// the game actions on
 fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
     let log_file = definitions.connector(ConnectorId::LogFile);
     let grpc = definitions.connector(ConnectorId::Grpc);
@@ -83,7 +85,19 @@ fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
                 connector_id: ConnectorId::Grpc,
                 is_on: true,
             }],
+            action_rules: vec![ActionRule {
+                capability_id: CapabilityId::GameActions,
+                is_on: true,
+            }],
         },
+    }
+}
+
+fn create_action_result(request_id: &MessageId, reason: &str) -> ActionResultContent {
+    ActionResultContent {
+        request_id: request_id.clone(),
+        result: ActionResult::Failed,
+        reason: Some(ActionResultReason::parse(reason).expect("a valid reason")),
     }
 }
 
@@ -808,4 +822,96 @@ async fn sends_the_announcements_at_most_at_the_rate_of_the_relay_service() {
         (3..=4).contains(&announcement_count),
         "{announcement_count} announcements"
     );
+}
+
+#[tokio::test]
+async fn gives_each_action_request_to_the_caller_and_sends_its_result_until_the_ack() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let mut connection = channel.connect(&mut relay).await;
+
+    let request_id = MessageId::generate();
+    let sent_at = Instant::now();
+    connection
+        .send(common::action_request(
+            &request_id,
+            "v_invoke_ping",
+            Some(500),
+            4_000,
+        ))
+        .await;
+    let ChannelEvent::ActionRequested(request) = channel.next_event().await else {
+        panic!("an action request");
+    };
+    assert_eq!(
+        request.content,
+        ActionRequestContent {
+            request_id: request_id.clone(),
+            capability_id: CapabilityId::GameActions,
+            capability_version: 1,
+            action_name: "v_invoke_ping".to_owned(),
+            hold_milliseconds: Some(500),
+            time_to_live_milliseconds: 4_000,
+        }
+    );
+    assert!(request.received_at >= sent_at);
+
+    let result = create_action_result(&request_id, "rate_limited");
+    channel
+        .client
+        .send_action_result(result.clone())
+        .await
+        .expect("the channel runs");
+    let upload = connection.receive().await;
+    upload.assert_content("action_result", &result);
+    assert_eq!(
+        common::read_action_result(&upload),
+        (
+            request_id.as_str().to_owned(),
+            "failed".to_owned(),
+            Some("rate_limited".to_owned())
+        )
+    );
+    connection.acknowledge(&upload, None).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+}
+
+/// The result tells SAM what the game did, thus it also goes up after a lost
+/// connection, and after a temporary refusal
+#[tokio::test]
+async fn sends_an_action_result_without_an_ack_again_after_a_reconnect_and_a_temporary_refusal() {
+    let retry_delay = Duration::from_millis(300);
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| timings.retry_delay = retry_delay);
+    let mut connection = channel.connect(&mut relay).await;
+
+    let result = create_action_result(&MessageId::generate(), "game_not_connected");
+    channel
+        .client
+        .send_action_result(result.clone())
+        .await
+        .expect("the channel runs");
+    let upload = connection.receive().await;
+    upload.assert_content("action_result", &result);
+
+    // A lost connection without a reason, before the `ack`
+    drop(connection);
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    let resend = second_connection.receive().await;
+    assert_ne!(resend.id, upload.id);
+    resend.assert_content("action_result", &result);
+
+    let refused_at = Instant::now();
+    second_connection
+        .send(common::refused(
+            &resend,
+            AcknowledgementErrorCode::InternalError,
+        ))
+        .await;
+    let second_resend = second_connection.receive().await;
+    assert!(refused_at.elapsed() >= retry_delay.mul_f32(0.9));
+    second_resend.assert_content("action_result", &result);
+    second_connection.acknowledge(&second_resend, None).await;
+    second_connection.assert_no_message(SETTLE_TIME).await;
 }

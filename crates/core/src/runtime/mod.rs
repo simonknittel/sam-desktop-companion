@@ -24,9 +24,18 @@
 //! runtime connects to SAM and runs the gRPC connector from its start, also
 //! without a folder, until a different folder or the quit. A different
 //! folder starts both again. The runtime reads the log files as soon as it
-//! has a folder. The gRPC connector finds the game in the folder, and the
-//! runtime checks `USER.cfg` of each environment folder of it.
+//! has a folder. The gRPC connector finds the game in the folder.
+//!
+//! The program keeps the passphrase of Game Telemetry in the credential
+//! store: it gives the passphrase in
+//! [`RuntimeConfiguration::game_telemetry_passphrase`], and sends
+//! `RuntimeCommand::SetGameTelemetryPassphrase` for a new one. The runtime
+//! applies the action requests of SAM (protocol 6) through the gRPC
+//! connector while the switch of the game actions is on, and writes each
+//! request with its result into the local action log (`action_log`).
 
+mod action_log;
+mod actions;
 mod commands;
 mod entry_store;
 mod folder_read;
@@ -42,25 +51,22 @@ use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 
-pub use commands::{
-    OlderEntriesRequestId, RuntimeCommand, UserConfigurationRequestId, organization_day,
-    window_of_days,
-};
+pub use commands::{OlderEntriesRequestId, RuntimeCommand, organization_day, window_of_days};
 pub use snapshot::{
-    GrpcConnectorSnapshot, GrpcEnvironment, InstallationFolderState, LogEntryTypeCategory,
-    LogEntryTypeRule, OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot,
-    RuntimeStatus, UserConfigurationWrite, UserConfigurationWriteResult,
+    GrpcConnectorSnapshot, InstallationFolderState, LogEntryTypeCategory, LogEntryTypeRule,
+    OlderEntriesError, OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
-use crate::grpc::GrpcTimings;
+use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
 use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
 use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
 
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
-    /// its file for the citizen in it.
+    /// its file for the citizen in it, and the runtime writes the local
+    /// action log into it.
     pub settings_folder: PathBuf,
     /// The citizen of the login. Each citizen has separate rules.
     pub citizen_id: String,
@@ -72,6 +78,10 @@ pub struct RuntimeConfiguration {
     /// folder has no valid port: `DEFAULT_GAME_GRPC_ADDRESS` of the module
     /// `grpc`. A test can give a different address.
     pub default_grpc_address: SocketAddr,
+    /// The passphrase of Game Telemetry from the credential store. None:
+    /// the gRPC connector does not try until
+    /// `RuntimeCommand::SetGameTelemetryPassphrase`.
+    pub game_telemetry_passphrase: Option<GameTelemetryPassphrase>,
     /// None: `RuntimeTimings::new` with the limits of the shared definitions
     pub timings: Option<RuntimeTimings>,
 }

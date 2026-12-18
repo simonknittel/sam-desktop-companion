@@ -1,15 +1,20 @@
 //! The gRPC connector: reads `TelemetryStream` of the local gRPC interface of
-//! the game client (see
+//! the game client ("Game Telemetry", see
 //! `docs/architecture/remote-control-program/grpc-interface.md` of SAM), and
 //! gives each message without a change as a frame, with the game of the
 //! connection. The runtime gives the frames to the channel, and SAM decodes
 //! them. Before each try, the connector finds the game in the installation
-//! folder (`game_detection`). `USER.cfg` of each environment folder turns on
-//! the gRPC server of the game (`user_configuration`).
+//! folder (`game_detection`), with the port of `USER.cfg` of the environment
+//! folder (`user_configuration`). Each call sends the passphrase of the
+//! owner (`passphrase`). The runtime applies the game actions with
+//! `TriggerGameAction` (`trigger`).
 
+mod call;
 mod connector;
 mod framing;
 mod game_detection;
+mod passphrase;
+mod trigger;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -18,11 +23,9 @@ use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
 pub(crate) use game_detection::GameFinder;
-pub use user_configuration::UserConfigurationState;
-pub(crate) use user_configuration::{
-    DEFAULT_GAME_GRPC_PORT, EnvironmentUserConfiguration, UserConfigurationChange,
-    check_environment_folders, set_grpc_server,
-};
+pub use passphrase::{GameTelemetryPassphrase, PassphraseNotValidError};
+pub(crate) use trigger::{TriggerOutcome, trigger_game_action};
+pub(crate) use user_configuration::DEFAULT_GAME_GRPC_PORT;
 
 /// The address of the gRPC interface of the game when `USER.cfg` of the
 /// environment folder has no valid port
@@ -37,6 +40,9 @@ pub const DEFAULT_GAME_GRPC_ADDRESS: SocketAddr = SocketAddr::V4(SocketAddrV4::n
 pub struct GrpcTimings {
     /// For the connection, the handshake and the answer of the call
     pub connect_timeout: Duration,
+    /// For the answer of the game to `TriggerGameAction`, after the send.
+    /// Below the maximum time to live of an action request (10 seconds).
+    pub action_answer_timeout: Duration,
     /// The longest time without data on an open stream. Then the stream
     /// ended. The recordings have gaps of a maximum of 292 milliseconds
     /// between two frames.
@@ -54,6 +60,7 @@ impl GrpcTimings {
     pub fn new() -> Self {
         Self {
             connect_timeout: Duration::from_secs(5),
+            action_answer_timeout: Duration::from_secs(5),
             idle_timeout: Duration::from_secs(5),
             start_delay: Duration::from_secs(1),
             // The program does not detect the process of the game. Thus it
@@ -85,13 +92,23 @@ pub enum GrpcConnection {
     /// The runtime did not start the connector yet
     #[default]
     Stopped,
-    /// The first try after the start of the connector
+    /// The first try after the start of the connector or after a new
+    /// passphrase
     Connecting,
     /// The game sends valid messages
     Connected,
-    /// The game does not run, or its gRPC interface is off (`USER.cfg`). The
-    /// connector tries again in its cycle (see `GrpcTimings`).
+    /// The game does not run, or Game Telemetry is off in the settings of
+    /// the game. The connector tries again in its cycle (see
+    /// `GrpcTimings`).
     GameNotFound,
+    /// The owner did not give the passphrase. The connector does not try
+    /// until the passphrase arrives.
+    PassphraseMissing,
+    /// The game refused the passphrase (`UNAUTHENTICATED`), for example
+    /// after "New Game Telemetry Passphrase" in the settings of the game.
+    /// The connector does not try the same passphrase again: it waits for
+    /// the next passphrase of the owner.
+    PassphraseWrong,
     /// The framing of a message of the game is not valid: a compressed
     /// message or a message above the size limit of the framing, for example
     /// after an update of the game. The connector stopped until the next
@@ -111,6 +128,9 @@ pub(crate) struct GrpcConnectorState {
     /// `Game.log`. It contains the name of the user: do not write it into a
     /// log.
     pub(crate) connected_folder: Option<PathBuf>,
+    /// The address of the gRPC interface of the game of the connection, for
+    /// `TriggerGameAction`. None while the connector is not connected.
+    pub(crate) connected_address: Option<SocketAddr>,
 }
 
 #[cfg(test)]

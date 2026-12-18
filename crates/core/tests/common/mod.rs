@@ -89,6 +89,10 @@ fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
                 "{path}: {value} is not a value of the schema"
             ),
             "minimum" => assert!(value.as_f64() >= rule.as_f64(), "{path} is too small"),
+            // The value of a missing property, for example `action_rules`
+            // of an announcement of protocol 5. The program always sends
+            // the property.
+            "default" => assert!(!value.is_null(), "{path} is null"),
             "maximum" => assert!(value.as_f64() <= rule.as_f64(), "{path} is too large"),
             other => panic!("{path}: the check does not know the keyword {other}"),
         }
@@ -188,6 +192,54 @@ pub fn refused(message: &ReceivedMessage, error_code: AcknowledgementErrorCode) 
         "ack",
         json!({ "message_id": message.id, "result": "refused", "error_code": error_code.as_str() }),
     )
+}
+
+/// An `action_request` of `game_actions`
+pub fn action_request(
+    request_id: &MessageId,
+    action_name: &str,
+    hold_milliseconds: Option<u32>,
+    time_to_live_milliseconds: u32,
+) -> Message {
+    create_down_message(
+        "action_request",
+        json!({
+            "request_id": request_id.as_str(),
+            "capability_id": "game_actions",
+            "capability_version": 1,
+            "action_name": action_name,
+            "hold_milliseconds": hold_milliseconds,
+            "time_to_live_milliseconds": time_to_live_milliseconds,
+        }),
+    )
+}
+
+/// Checks the content of an `action_result` like `actionResultContentSchema`
+/// of SAM, and gives the result and the reason
+pub fn read_action_result(message: &ReceivedMessage) -> (String, String, Option<String>) {
+    assert_eq!(message.message_type, "action_result");
+    let content = message.content.as_object().expect("an object");
+    assert_eq!(content.len(), 3, "only the fields of the schema");
+    let request_id = content["request_id"].as_str().expect("a request id");
+    assert!(MessageId::parse(request_id).is_ok());
+    let result = content["result"].as_str().expect("a result").to_owned();
+    assert!(["applied", "refused", "expired", "failed"].contains(&result.as_str()));
+    let reason = match &content["reason"] {
+        Value::Null => None,
+        Value::String(reason) => {
+            assert!(
+                (1..=64).contains(&reason.len())
+                    && reason.bytes().all(|byte| byte.is_ascii_lowercase()
+                        || byte.is_ascii_digit()
+                        || byte == b'_'),
+                "{reason} is not a valid reason"
+            );
+            Some(reason.clone())
+        }
+        other => panic!("{other} is not a valid reason"),
+    };
+    assert_eq!(result == "applied", reason.is_none());
+    (request_id.to_owned(), result, reason)
 }
 
 pub fn feed_entry_keys(
