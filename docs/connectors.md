@@ -43,14 +43,14 @@ The owner and the citizens with a grant of the owner can trigger the actions of 
 
 - The part "Aktionen" of the sub-tab "Game Telemetry" has the switch "Aktionen aus SAM erlauben". It is off by default. Its value is in the file of the local access layer (`game_actions_turned_on_at`, the time when the owner turned it on). A failed write of the file turns it off.
 - In the game, the setting "Game Telemetry Actions" must also be on.
-- The runtime applies the actions of the catalog only (`game_actions` of `shared/definitions/catalog.json`, 191 actions, also `v_self_destruct`). It applies one action after the other, with a maximum of 16 waiting requests.
+- The list of the actions belongs to SAM (`game_actions` of its catalog, also `v_self_destruct`). The runtime does not check the name of an action against a list: it sends each name of 1 to 128 characters to the game, and the game refuses a name that it does not know (`unknown_action`). Thus a new action of the game needs no new version of the program.
+- The runtime applies one action after the other, with a maximum of 16 waiting requests.
 - The runtime checks each request in this sequence. The first check that fails gives the result:
 
   | Check | Result | Reason |
   | - | - | - |
   | The time to live ended since the arrival of the request. The runtime measures only the time on this computer. | `expired` | `time_to_live_ended` |
   | The switch "Aktionen aus SAM erlauben" is off. | `refused` | `actions_off` |
-  | The action is not in the catalog. | `refused` | `not_in_catalog` |
   | The program has no passphrase. | `failed` | `passphrase_missing` |
   | The game refused the passphrase. | `failed` | `passphrase_wrong` |
   | The connector is not connected to the game. | `failed` | `game_not_connected` |

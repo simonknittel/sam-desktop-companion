@@ -1964,10 +1964,11 @@ fn read_action_log(computer: &TestComputer) -> Vec<Value> {
         .collect()
 }
 
-/// The runtime applies an action of SAM only while the switch is on, and
-/// only an action of its catalog. A request that the relay service sends
-/// again gets the same result, and a request that waits too long expires.
-/// Each request goes into the action log.
+/// The runtime applies an action of SAM only while the switch is on. It
+/// also sends a name to the game that the shared catalog does not have: only
+/// the game refuses it. A request that the relay service sends again gets
+/// the same result, and a request that waits too long expires. Each request
+/// goes into the action log.
 #[tokio::test]
 async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
     let relay = FakeRelay::start().await;
@@ -2024,11 +2025,13 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         action_result("failed", Some("rate_limited"))
     );
 
+    // `UNKNOWN_ACTION` of the game
+    game.change_state(|state| state.trigger_status = 2);
     let unknown = MessageId::generate();
     relay.request_action(&unknown, "v_new_action", None, 10_000);
     assert_eq!(
         relay.wait_for_action_result(&unknown).await,
-        action_result("refused", Some("not_in_catalog"))
+        action_result("failed", Some("unknown_action"))
     );
 
     // The same request again: the same result, without a second trigger
@@ -2064,6 +2067,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         [
             ("v_lights_on".to_owned(), None),
             ("v_invoke_ping".to_owned(), Some(500)),
+            ("v_new_action".to_owned(), None),
             ("v_lights_off".to_owned(), None),
         ]
     );
@@ -2086,7 +2090,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
             ("v_lights_on", "refused", Some("actions_off")),
             ("v_lights_on", "applied", None),
             ("v_invoke_ping", "failed", Some("rate_limited")),
-            ("v_new_action", "refused", Some("not_in_catalog")),
+            ("v_new_action", "failed", Some("unknown_action")),
             ("v_lights_off", "applied", None),
             ("v_lights_on", "expired", Some("time_to_live_ended")),
         ]

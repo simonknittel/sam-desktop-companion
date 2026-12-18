@@ -19,7 +19,7 @@ mod values;
 
 pub use definitions::{
     ActionLimits, CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits,
-    GameActionDefinition, GrpcFrameLimits, RelayLimits, SharedDefinitions,
+    GrpcFrameLimits, RelayLimits, SharedDefinitions,
 };
 pub use enums::{
     AcknowledgementErrorCode, ActionResult, CapabilityId, ConnectorId, RelayCloseReason,

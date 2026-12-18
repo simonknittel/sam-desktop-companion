@@ -201,18 +201,9 @@ fn the_enums_agree_with_the_shared_definitions() {
         schema_values(UP_MESSAGE_SCHEMA, "result"),
     );
 
-    // The compiled list of the game actions is the enum of the schema of SAM
-    let definitions = SharedDefinitions::load().expect("the definitions load");
-    let action_names: BTreeSet<String> = definitions
-        .game_actions()
-        .iter()
-        .map(|action| action.name.clone())
-        .collect();
-    assert_eq!(action_names.len(), definitions.game_actions().len());
-    assert_eq!(
-        action_names,
-        schema_values(DOWN_MESSAGE_SCHEMA, "action_name")
-    );
+    // The parse accepts each name of the schema of SAM
+    let action_names = schema_values(DOWN_MESSAGE_SCHEMA, "action_name");
+    assert!(!action_names.is_empty());
     assert!(
         action_names
             .iter()
@@ -426,7 +417,7 @@ fn parses_the_action_requests_like_the_schema() {
         parse_down_message(&action_request(content).to_string(), &definitions)
     };
     assert!(with("hold_milliseconds", Value::Null).is_ok());
-    // A newer SAM can know more actions: the runtime refuses the name
+    // A newer SAM can know more actions: the game checks the name
     assert!(with("action_name", json!("v_new_action")).is_ok());
     for (key, value) in [
         ("capability_id", json!("log_entries")),

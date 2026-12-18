@@ -1375,8 +1375,9 @@ impl RuntimeTask {
     }
 
     /// The checks of an action request before its call, in this order: the
-    /// time to live, the switch, the catalog, the passphrase and the
-    /// connection to the game. None: the call can start.
+    /// time to live, the switch, the passphrase and the connection to the
+    /// game. None: the call can start. Only the game checks the name of the
+    /// action: the list of the actions belongs to SAM.
     fn check_action(
         &self,
         request: &ReceivedActionRequest,
@@ -1389,9 +1390,6 @@ impl RuntimeTask {
         }
         if !lock(&self.layer).are_game_actions_on() {
             return Some((ActionResult::Refused, "actions_off"));
-        }
-        if self.definitions.game_action(&content.action_name).is_none() {
-            return Some((ActionResult::Refused, "not_in_catalog"));
         }
         if self.passphrase.borrow().is_none() {
             return Some((ActionResult::Failed, "passphrase_missing"));
@@ -1546,8 +1544,10 @@ impl RuntimeTask {
             }
         }
 
+        // The debug format escapes a line break: the protocol limits only the
+        // length of the name
         tracing::info!(
-            action_name = %request.content.action_name,
+            action_name = ?request.content.action_name,
             %result,
             "the runtime completed an action request"
         );

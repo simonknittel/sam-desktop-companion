@@ -26,10 +26,10 @@ use super::values::{FeedEntryKey, MessageId, ValueNotValidError, utf16_length};
 /// reads before it knows the type
 const MAXIMUM_MESSAGE_TYPE_LENGTH: usize = 64;
 
-/// Far above the longest name of `game_actions` (approximately 40
+/// Far above the longest name of `game_actions` (approximately 60
 /// characters). The schema of SAM has the names of its catalog as an enum,
-/// but this program accepts each name, and the runtime refuses a name that
-/// its own catalog does not have.
+/// but this program accepts each name up to this length: a new action of the
+/// game needs no new version of the program.
 pub(super) const MAXIMUM_ACTION_NAME_LENGTH: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

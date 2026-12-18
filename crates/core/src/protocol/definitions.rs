@@ -1,12 +1,14 @@
 //! The shared definitions of SAM in `shared/definitions/`: the close codes,
 //! the rules to connect again, the catalog, the limits of the frame batches
-//! of the gRPC connector, the game actions and the limits of the relay
-//! service.
+//! of the gRPC connector, the limits of the action requests and the limits
+//! of the relay service.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
-//! not use them. A test makes sure that the enums of this module agree with
-//! the copy of the definitions.
+//! not use them. It also ignores the names of the game actions
+//! (`game_actions` of the catalog): the list belongs to SAM, and the game
+//! refuses a name that it does not know. A test makes sure that the enums of
+//! this module agree with the copy of the definitions.
 
 use serde::Deserialize;
 
@@ -52,7 +54,6 @@ struct CatalogFile {
     relay_limits: RelayLimits,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
-    game_actions: Vec<GameActionDefinition>,
 }
 
 #[derive(Deserialize)]
@@ -123,20 +124,6 @@ pub struct ActionLimits {
     pub maximum_hold_milliseconds: u32,
 }
 
-/// One action of `game_actions` of the catalog: an action of
-/// `ListTriggerableActions` of the gRPC interface of the game. The list is
-/// compiled into the program: SAM cannot change it at runtime.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct GameActionDefinition {
-    /// The name that `TriggerGameAction` of the game takes, for example
-    /// `v_lights_on`
-    pub name: String,
-    /// The category of the game, for example `lights_controller`
-    pub category: String,
-    /// The action accepts a hold time
-    pub holdable: bool,
-}
-
 /// The limits of the frame batches of the gRPC connector (`grpc_frames`)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcFrameLimits {
@@ -192,7 +179,6 @@ pub struct SharedDefinitions {
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
     game_action_limits: ActionLimits,
-    game_actions: Vec<GameActionDefinition>,
 }
 
 fn parse_file<File: for<'de> Deserialize<'de>>(
@@ -369,7 +355,6 @@ impl SharedDefinitions {
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
             desktop_companion_open_url: catalog.desktop_companion_open_url,
             game_action_limits,
-            game_actions: catalog.game_actions,
         })
     }
 
@@ -431,16 +416,5 @@ impl SharedDefinitions {
     /// The limits of an `action_request` of `game_actions`
     pub fn game_action_limits(&self) -> &ActionLimits {
         &self.game_action_limits
-    }
-
-    /// The actions of the game that the program applies, in the order of
-    /// the catalog
-    pub fn game_actions(&self) -> &[GameActionDefinition] {
-        &self.game_actions
-    }
-
-    /// None for a name that is not in the catalog of this program
-    pub fn game_action(&self, name: &str) -> Option<&GameActionDefinition> {
-        self.game_actions.iter().find(|action| action.name == name)
     }
 }

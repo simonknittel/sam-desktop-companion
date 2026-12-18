@@ -374,9 +374,9 @@ pub struct ActionRequestContent {
     /// `game_actions`, the only action capability of the catalog
     pub capability_id: CapabilityId,
     pub capability_version: u32,
-    /// A name of `game_actions` of the catalog of SAM. The parse accepts
-    /// also a name that the catalog of this program does not have: a newer
-    /// SAM can know more actions. The runtime refuses such a name.
+    /// A name of `game_actions` of the catalog of SAM. The parse limits only
+    /// its length: a newer SAM can know more actions, and the game refuses a
+    /// name that it does not know.
     pub action_name: String,
     /// None, or the hold time of a holdable action
     pub hold_milliseconds: Option<u32>,
