@@ -135,7 +135,7 @@ impl MainWindow {
         v_flex()
             .gap_3()
             .child(secondary_text(
-                "Dieser Connector liest Live-Daten über die Game Telemetry von Star Citizen und lädt sie hoch, wenn du das erlaubst.",
+                "Dieser Connector liest Live-Daten über die Game Telemetry von Star Citizen und lädt sie ins SAM hoch.",
             ))
             .child(self.render_part(
                 Part::GrpcGuide,

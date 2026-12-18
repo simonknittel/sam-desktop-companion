@@ -79,7 +79,7 @@ impl MainWindow {
             || {
                 let mut content = vec![
                     secondary_text(
-                        "Aktiviere in Star Citizen unter „Optionen“ › „Comms, FOIP, VR & Head Tracking“ ganz unten „Game Telemetry“. Ein Klick auf „Game Telemetry Passphrase“ kopiert die Passphrase. Füge sie hier ein und speichere sie.",
+                        "Aktiviere in Star Citizen unter „Options“ › „Comms, FOIP, VR & Head Tracking“ ganz unten „Game Telemetry“. Ein Klick auf „Game Telemetry Passphrase“ kopiert die Passphrase. Füge sie hier ein und speichere sie.",
                     )
                     .into_any_element(),
                     self.render_passphrase_field(cx),
@@ -197,7 +197,7 @@ impl MainWindow {
                     v_flex()
                         .gap_1()
                         .child(secondary_text(
-                            "Damit können du und alle, denen du in SAM Zugriff gibst, Aktionen in deinem Spiel auslösen – vom Licht bis zur Selbstzerstörung.",
+                            "Damit können du und alle, denen du in SAM Zugriff gibst, Aktionen in deinem Spiel auslösen.",
                         ))
                         .child(secondary_text(
                             "In Star Citizen muss dafür auch „Game Telemetry Actions“ aktiviert sein.",
