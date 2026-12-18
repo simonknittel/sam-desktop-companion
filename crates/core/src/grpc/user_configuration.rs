@@ -29,6 +29,10 @@ pub(crate) const DEFAULT_GAME_GRPC_PORT: u16 = 2942;
 
 const SERVER_PORT_KEY: &str = "grpc.client.server.port";
 
+/// The game accepts only the ports from 1024 to 65535
+/// (`grpc.client.server.port` of the official documentation)
+const MINIMUM_PORT: u16 = 1024;
+
 const COMMENT_PREFIXES: [&[u8]; 4] = [b";", b"--", b"//", b"#"];
 
 /// Little endian and big endian. The program reads only UTF-8.
@@ -90,13 +94,13 @@ fn unquoted(value: &[u8]) -> &[u8] {
         .unwrap_or(value)
 }
 
-/// None for a value that is not a number from 1 to 65535
+/// None for a value that is not a number from 1024 to 65535
 fn to_port(value: &[u8]) -> Option<u16> {
     std::str::from_utf8(unquoted(value))
         .ok()?
         .parse::<u16>()
         .ok()
-        .filter(|&port| port != 0)
+        .filter(|&port| port >= MINIMUM_PORT)
 }
 
 /// The value of the last line of the port. The outer None is for a file that
@@ -162,6 +166,8 @@ mod tests {
         assert_eq!(port(file), Some(2944));
         assert_eq!(port(b""), None);
         assert_eq!(port(b"grpc.client.server.port = 0"), None);
+        assert_eq!(port(b"grpc.client.server.port = 1023"), None);
+        assert_eq!(port(b"grpc.client.server.port = 1024"), Some(1024));
         assert_eq!(port(b"grpc.client.server.port = 65536"), None);
         assert_eq!(port(b"grpc.client.server.port ="), None);
         // A different key in the style of the console
