@@ -8,6 +8,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use common::{FakeTokenSource, ReceivedMessage};
@@ -21,9 +22,9 @@ use companion_core::protocol::{
     ActionResultReason, ActionRule, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
     CHANNEL_PROTOCOL_VERSION, CapabilityId, CapabilityRule, ConnectionToken, ConnectorId,
     ConnectorRule, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysRequestContent, GameContext, GrpcFrame, HelloContent, IsoDateTime,
-    LocalAccessLayerSummary, LogEntry, MessageId, RelayCloseReason, RuntimeId, RuntimeKind,
-    RuntimeVersion, SharedDefinitions,
+    FeedEntryKeysRequestContent, GameContext, HelloContent, IsoDateTime, LocalAccessLayerSummary,
+    LogEntry, MessageId, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
+    SharedDefinitions,
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -126,19 +127,43 @@ fn create_log_entries(
     }
 }
 
-fn create_grpc_frame(byte: u8) -> ObservedGrpcFrame {
-    ObservedGrpcFrame {
-        game: Arc::new(GameContext {
+/// One call of `TelemetryStream`
+struct TestStream(Arc<GameContext>);
+
+impl TestStream {
+    fn new() -> Self {
+        Self(Arc::new(GameContext {
             game_environment: Some("LIVE".to_owned()),
             game_build: Some("10523456".to_owned()),
             game_version: None,
-        }),
-        frame: GrpcFrame {
-            observed_at: IsoDateTime::parse("2026-11-29T09:52:10.250Z").expect("a valid time"),
-            bytes: vec![byte].into(),
-        },
-        received_at: Instant::now(),
+        }))
     }
+
+    async fn send_frame(&self, channel: &TestChannel, byte: u8) {
+        self.send_frame_of(channel, byte, Instant::now()).await;
+    }
+
+    async fn send_frame_of(&self, channel: &TestChannel, byte: u8, received_at: Instant) {
+        channel
+            .client
+            .observe_grpc_frame(ObservedGrpcFrame {
+                game: Arc::clone(&self.0),
+                bytes: vec![byte].into(),
+                received_at,
+            })
+            .await
+            .expect("the channel runs");
+    }
+}
+
+/// The number of the first frame of a block, and the bytes of the frames
+fn read_block(message: &ReceivedMessage) -> (u64, Vec<u8>) {
+    assert_eq!(message.message_type, "grpc_frame_block");
+    let first_sequence = message.content["first_sequence"]
+        .as_u64()
+        .expect("a number");
+    let frames = common::frames_of_block(&message.content);
+    (first_sequence, frames.concat())
 }
 
 fn get_line_numbers(message: &ReceivedMessage) -> Vec<u64> {
@@ -164,16 +189,19 @@ fn create_key(character: char) -> FeedEntryKey {
     FeedEntryKey::parse(&character.to_string().repeat(64)).expect("a valid key")
 }
 
-/// The local access layer permits each entry and the frames
-struct PermitAll;
+/// The local access layer permits each entry, and the frames while their
+/// switch is on
+struct TestPermissions {
+    is_grpc_upload_on: AtomicBool,
+}
 
-impl PermittedUploads for PermitAll {
+impl PermittedUploads for TestPermissions {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry> {
         entries
     }
 
     fn permits_grpc_upload(&self) -> bool {
-        true
+        self.is_grpc_upload_on.load(Ordering::SeqCst)
     }
 }
 
@@ -288,6 +316,7 @@ struct TestChannel {
     client: ChannelClient,
     events: ChannelEvents,
     state: watch::Receiver<ChannelState>,
+    permissions: Arc<TestPermissions>,
 }
 
 impl TestChannel {
@@ -297,13 +326,16 @@ impl TestChannel {
         timings.first_reconnect_delay = FIRST_RECONNECT_DELAY;
         change_timings(&mut timings);
 
+        let permissions = Arc::new(TestPermissions {
+            is_grpc_upload_on: AtomicBool::new(true),
+        });
         let configuration = ChannelConfiguration {
             definitions: Arc::clone(&definitions),
             runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
             runtime_version: RuntimeVersion::parse(RUNTIME_VERSION).expect("a valid version"),
             announcement: create_announcement(&definitions),
             timings,
-            permitted_uploads: Arc::new(PermitAll),
+            permitted_uploads: Arc::clone(&permissions) as Arc<dyn PermittedUploads>,
         };
         let token_source = FakeTokenSource::new(relay.relay_url.clone());
         let (client, events) =
@@ -314,7 +346,34 @@ impl TestChannel {
             state: client.state(),
             client,
             events,
+            permissions,
         }
+    }
+
+    /// The game stops: the announcement has no gRPC connector any more
+    async fn stop_game(&self) -> AnnounceContent {
+        let mut announcement = create_announcement(&self.definitions);
+        announcement
+            .connectors
+            .retain(|connector| connector.id != ConnectorId::Grpc);
+        self.client
+            .update_announcement(announcement.clone())
+            .await
+            .expect("the channel runs");
+        announcement
+    }
+
+    /// Like the switch of the gRPC connector in the window
+    async fn set_grpc_upload_permitted(&self, is_permitted: bool) {
+        self.permissions
+            .is_grpc_upload_on
+            .store(is_permitted, Ordering::SeqCst);
+        self.client
+            .update_announcement(create_announcement(&self.definitions))
+            .await
+            .expect("the channel runs");
+        // The channel asks for the permission when it handles the announcement
+        tokio::time::sleep(SETTLE_TIME).await;
     }
 
     async fn wait_for_state(
@@ -501,23 +560,21 @@ async fn sends_a_batch_without_an_ack_again_after_a_reconnect() {
     );
 }
 
-/// A batch of frames that the relay service refused with a temporary error
-/// goes up again after the delay. The frames do not wait for the next
-/// connection.
+/// A block that the relay service refused with a temporary error goes up
+/// again after the delay, before the newer frames. Also after a lost
+/// connection: the frames wait for the next connection.
 #[tokio::test]
-async fn sends_the_grpc_frames_again_after_a_temporary_refusal_but_not_after_a_lost_connection() {
+async fn sends_the_grpc_frames_again_after_a_refusal_and_after_a_lost_connection() {
     let retry_delay = Duration::from_millis(300);
     let mut relay = FakeRelay::start(load_definitions()).await;
     let mut channel = TestChannel::spawn(&relay, |timings| timings.retry_delay = retry_delay);
+    let stream = TestStream::new();
 
     let mut connection = channel.connect(&mut relay).await;
-    channel
-        .client
-        .observe_grpc_frame(create_grpc_frame(1))
-        .await
-        .expect("the channel runs");
+    stream.send_frame(&channel, 1).await;
     let upload = connection.receive().await;
-    assert_eq!(upload.message_type, "grpc_frames");
+    assert_eq!(read_block(&upload), (0, vec![1]));
+    stream.send_frame(&channel, 2).await;
     let sent_at = Instant::now();
     connection
         .send(common::refused(
@@ -528,24 +585,49 @@ async fn sends_the_grpc_frames_again_after_a_temporary_refusal_but_not_after_a_l
 
     let resend = connection.receive().await;
     assert_ne!(resend.id, upload.id);
-    assert_eq!(resend.content, upload.content);
     assert!(sent_at.elapsed() >= retry_delay.mul_f32(0.9));
+    let mut expected_content = upload.content.clone();
+    for time in ["sent_at", "started_at", "observed_until"] {
+        expected_content[time] = resend.content[time].clone();
+    }
+    assert_eq!(resend.content, expected_content);
 
     // A lost connection without a reason, before the `ack`
     drop(connection);
+    channel
+        .wait_for_state(|state| state.status != ChannelStatus::Connected)
+        .await;
+    stream.send_frame(&channel, 3).await;
     let mut second_connection = relay.next_connection().await;
     second_connection.welcome().await;
-    second_connection.assert_no_message(SETTLE_TIME).await;
+    for expected_block in [(0, vec![1]), (1, vec![2, 3])] {
+        let block = second_connection.receive().await;
+        assert_eq!(read_block(&block), expected_block);
+        assert_eq!(block.content["stream_id"], upload.content["stream_id"]);
+        second_connection.acknowledge(&block, None).await;
+    }
+
+    // After a sign-out, nothing of the time before goes up
+    stream.send_frame(&channel, 4).await;
+    channel.client.disconnect().await.expect("the channel runs");
+    stream.send_frame(&channel, 5).await;
+    let mut third_connection = channel.connect(&mut relay).await;
+    third_connection.assert_no_message(SETTLE_TIME).await;
+    stream.send_frame(&channel, 6).await;
+    let block = third_connection.receive().await;
+    assert_eq!(read_block(&block), (0, vec![6]));
+    assert_ne!(block.content["stream_id"], upload.content["stream_id"]);
 }
 
-/// After a batch of frames that the relay service refused as not valid,
-/// for example of a connector version that a later SAM refuses, no frame
-/// goes up until the next connection. The relay service counts each refusal
-/// as an error and closes the connection after some errors.
+/// After a block that the relay service refused as not valid, for example
+/// of a connector version that a later SAM refuses, no frame goes up until
+/// the next connection. The relay service counts each refusal as an error
+/// and closes the connection after some errors.
 #[tokio::test]
-async fn stops_the_grpc_frames_until_the_next_connection_after_a_batch_that_is_not_valid() {
+async fn stops_the_grpc_frames_until_the_next_connection_after_a_block_that_is_not_valid() {
     let mut relay = FakeRelay::start(load_definitions()).await;
     let mut channel = TestChannel::spawn(&relay, |_| {});
+    let stream = TestStream::new();
     let upload_interval = Duration::from_millis(
         channel
             .definitions
@@ -554,26 +636,18 @@ async fn stops_the_grpc_frames_until_the_next_connection_after_a_batch_that_is_n
     );
 
     let mut connection = channel.connect(&mut relay).await;
-    channel
-        .client
-        .observe_grpc_frame(create_grpc_frame(1))
-        .await
-        .expect("the channel runs");
+    stream.send_frame(&channel, 1).await;
     let upload = connection.receive().await;
-    assert_eq!(upload.message_type, "grpc_frames");
+    assert_eq!(read_block(&upload), (0, vec![1]));
     connection
         .send(common::refused(
             &upload,
             AcknowledgementErrorCode::MessageNotValid,
         ))
         .await;
-    // Then the rate permits the next batch at once
+    // Then the rate permits the next block at once
     tokio::time::sleep(upload_interval).await;
-    channel
-        .client
-        .observe_grpc_frame(create_grpc_frame(2))
-        .await
-        .expect("the channel runs");
+    stream.send_frame(&channel, 2).await;
     connection.assert_no_message(SETTLE_TIME).await;
 
     // A lost connection without a reason
@@ -583,13 +657,87 @@ async fn stops_the_grpc_frames_until_the_next_connection_after_a_batch_that_is_n
     channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
         .await;
-    channel
-        .client
-        .observe_grpc_frame(create_grpc_frame(3))
-        .await
-        .expect("the channel runs");
+    stream.send_frame(&channel, 3).await;
     let upload = second_connection.receive().await;
-    assert_eq!(upload.message_type, "grpc_frames");
+    assert_eq!(read_block(&upload), (0, vec![3]));
+}
+
+/// The last frames before the end of the game go up. The relay service
+/// refuses the frames of a connector that is not in the announcement, thus
+/// the connector leaves the announcement after them.
+#[tokio::test]
+async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+    stream.send_frame(&channel, 1).await;
+    let upload = connection.receive().await;
+    stream.send_frame(&channel, 2).await;
+
+    let announcement = channel.stop_game().await;
+    // The game stops, and then the connection ends
+    connection.assert_no_message(SETTLE_TIME).await;
+    drop(connection);
+
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    let resend = second_connection.receive().await;
+    assert_eq!(read_block(&resend), read_block(&upload));
+    second_connection.acknowledge(&resend, None).await;
+    let last_block = second_connection.receive().await;
+    assert_eq!(read_block(&last_block), (1, vec![2]));
+    second_connection.acknowledge(&last_block, None).await;
+    let last_announcement = second_connection.receive().await;
+    last_announcement.assert_content("announce", announcement);
+}
+
+/// The frames that are older than the buffer do not go up, and the connector
+/// leaves the announcement also without them
+#[tokio::test]
+async fn the_grpc_connector_leaves_the_announcement_when_the_last_frames_are_too_old() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let buffer = Duration::from_millis(channel.definitions.grpc_frame_limits().buffer_milliseconds);
+    let Some(old_time) = Instant::now().checked_sub(buffer + Duration::from_secs(60)) else {
+        // Windows started less than 11 minutes ago
+        return;
+    };
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+    stream.send_frame(&channel, 1).await;
+    let upload = connection.receive().await;
+    stream.send_frame_of(&channel, 2, old_time).await;
+
+    let announcement = channel.stop_game().await;
+    connection.assert_no_message(SETTLE_TIME).await;
+    connection.acknowledge(&upload, None).await;
+    let last_announcement = connection.receive().await;
+    last_announcement.assert_content("announce", announcement);
+}
+
+/// The frames from the time without a connection stay on the computer when
+/// the owner turns off the upload before the next connection
+#[tokio::test]
+async fn removes_the_waiting_grpc_frames_when_the_owner_turns_off_the_upload() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let stream = TestStream::new();
+    let connection = channel.connect(&mut relay).await;
+    drop(connection);
+    channel
+        .wait_for_state(|state| state.status != ChannelStatus::Connected)
+        .await;
+    stream.send_frame(&channel, 1).await;
+
+    channel.set_grpc_upload_permitted(false).await;
+    channel.set_grpc_upload_permitted(true).await;
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    second_connection.assert_no_message(SETTLE_TIME).await;
+    stream.send_frame(&channel, 2).await;
+    let block = second_connection.receive().await;
+    assert_eq!(read_block(&block), (0, vec![2]));
 }
 
 #[tokio::test]

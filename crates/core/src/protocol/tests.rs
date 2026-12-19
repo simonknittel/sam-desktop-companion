@@ -31,6 +31,10 @@ const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.jso
 const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
 const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
 
+/// The frames up to protocol 6. SAM still accepts them from an older
+/// program, but this program does not send them.
+const OLD_UP_MESSAGE_TYPE: &str = "grpc_frames";
+
 #[derive(Deserialize)]
 struct Cases {
     cases: Vec<Case>,
@@ -50,6 +54,9 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
 
     for case in cases.cases {
+        if case.message["type"] == OLD_UP_MESSAGE_TYPE {
+            continue;
+        }
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
             "up" => parse_up_message(&text, &definitions, &rules())
@@ -144,9 +151,11 @@ fn the_enums_agree_with_the_shared_definitions() {
     let protocol: Value = serde_json::from_str(PROTOCOL).expect("protocol.json is JSON");
     let catalog: Value = serde_json::from_str(CATALOG).expect("catalog.json is JSON");
 
+    let mut up_message_types = message_types(UP_MESSAGE_SCHEMA);
+    assert!(up_message_types.remove(OLD_UP_MESSAGE_TYPE));
     assert_eq!(
         texts(UpMessageType::ALL.iter().map(|value| value.as_str())),
-        message_types(UP_MESSAGE_SCHEMA),
+        up_message_types,
     );
     assert_eq!(
         texts(DownMessageType::ALL.iter().map(|value| value.as_str())),
@@ -236,20 +245,20 @@ fn assert_value_check(property: &Value, check: &Value, name: &str) {
 }
 
 /// The parser of the tests checks the game values of a log entry and of a
-/// frame batch with the checks of the header rule of the log files
+/// frame block with the checks of the header rule of the log files
 #[test]
 fn the_check_of_the_header_values_agrees_with_the_schema() {
     let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
     let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
     let entry = log_entry_schema(&schema);
-    let frame_batch = content_properties(&schema, "grpc_frames");
+    let frame_block = content_properties(&schema, "grpc_frame_block");
     let fields = header["fields"].as_array().expect("a list");
     assert_eq!(fields.len(), 2);
 
     for field in fields {
         let name = field["field"].as_str().expect("a text");
         assert_value_check(&entry["properties"][name], field, name);
-        assert_value_check(&frame_batch[name], field, name);
+        assert_value_check(&frame_block[name], field, name);
         assert!(
             entry["required"]
                 .as_array()
@@ -259,7 +268,7 @@ fn the_check_of_the_header_values_agrees_with_the_schema() {
         );
     }
     assert_value_check(
-        &frame_batch["game_version"],
+        &frame_block["game_version"],
         &header["game_version"],
         "game_version",
     );
@@ -366,11 +375,14 @@ fn the_limits_agree_with_the_json_schema() {
     );
 
     let limits = definitions.grpc_frame_limits();
-    let frames = &content_properties(&schema, "grpc_frames")["frames"];
-    assert_eq!(frames["maxItems"], limits.maximum_frames_per_batch);
+    let frame_block = content_properties(&schema, "grpc_frame_block");
     assert_eq!(
-        frames["items"]["properties"]["bytes"]["maxLength"],
-        limits.maximum_frame_bytes.div_ceil(3) * 4
+        frame_block["frame_count"]["maximum"],
+        limits.maximum_frames_per_block
+    );
+    assert_eq!(
+        frame_block["frames"]["maxLength"],
+        limits.maximum_block_bytes.div_ceil(3) * 4
     );
 }
 

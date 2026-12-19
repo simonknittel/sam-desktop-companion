@@ -187,8 +187,8 @@ struct RelayRecord {
     key_requests: Vec<KeyRequest>,
     /// The content of each `announce`
     announcements: Vec<Value>,
-    /// The content of each `grpc_frames` message
-    frame_batches: Vec<Value>,
+    /// The content of each `grpc_frame_block` message
+    frame_blocks: Vec<Value>,
     /// Each `action_result` message
     action_results: Vec<ReceivedMessage>,
     /// The messages that the next connection sends, for example the action
@@ -204,17 +204,11 @@ struct RelayRecord {
 }
 
 impl RelayRecord {
-    /// The frames of all batches in their order
+    /// The frames of all blocks in their order
     fn uploaded_frames(&self) -> Vec<Bytes> {
-        self.frame_batches
+        self.frame_blocks
             .iter()
-            .flat_map(|batch| batch["frames"].as_array().expect("a list of the frames"))
-            .map(|frame| {
-                base64::engine::general_purpose::STANDARD
-                    .decode(frame["bytes"].as_str().expect("the bytes"))
-                    .expect("the bytes in Base64")
-                    .into()
-            })
+            .flat_map(common::frames_of_block)
             .collect()
     }
 
@@ -443,8 +437,8 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
             record.send_modify(|record| record.announcements.push(message.content.clone()));
             Some(common::accepted(message, None))
         }
-        "grpc_frames" => {
-            record.send_modify(|record| record.frame_batches.push(message.content.clone()));
+        "grpc_frame_block" => {
+            record.send_modify(|record| record.frame_blocks.push(message.content.clone()));
             Some(common::accepted(message, None))
         }
         "action_result" => {
@@ -1494,18 +1488,18 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
     runtime.handle.quit().await;
 }
 
-/// The game of each batch, and the version of the connector
-fn assert_game_of_batches(record: &RelayRecord, game: [Option<&str>; 3]) {
+/// The game of each block, and the version of the connector
+fn assert_game_of_blocks(record: &RelayRecord, game: [Option<&str>; 3]) {
     let [environment, build, version] = game.map(|value| value.map_or(Value::Null, Value::from));
-    for batch in &record.frame_batches {
-        assert_eq!(batch["connector_id"], "grpc");
+    for block in &record.frame_blocks {
+        assert_eq!(block["connector_id"], "grpc");
         assert_eq!(
-            batch["connector_version"],
+            block["connector_version"],
             DEFINITIONS.connector(ConnectorId::Grpc).version
         );
-        assert_eq!(batch["game_environment"], environment);
-        assert_eq!(batch["game_build"], build);
-        assert_eq!(batch["game_version"], version);
+        assert_eq!(block["game_environment"], environment);
+        assert_eq!(block["game_build"], build);
+        assert_eq!(block["game_version"], version);
     }
 }
 
@@ -1553,7 +1547,7 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
         false
     ));
     tokio::time::sleep(SETTLE_TIME).await;
-    assert!(relay.record().frame_batches.is_empty());
+    assert!(relay.record().frame_blocks.is_empty());
 
     // The current frame goes up once, its repeats do not go up
     runtime.send(RuntimeCommand::SetGrpcUpload { is_on: true });
@@ -1566,7 +1560,7 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
         })
         .await;
     relay
-        .wait_for(|record| !record.frame_batches.is_empty())
+        .wait_for(|record| !record.frame_blocks.is_empty())
         .await;
     // Longer than the upload interval
     tokio::time::sleep(SETTLE_TIME * 3).await;
@@ -1601,9 +1595,9 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
                 .is_some_and(|announcement| announces_grpc_upload(announcement, false))
         })
         .await;
-    let batch_count = relay.record().frame_batches.len();
+    let block_count = relay.record().frame_blocks.len();
     tokio::time::sleep(SETTLE_TIME * 3).await;
-    assert_eq!(relay.record().frame_batches.len(), batch_count);
+    assert_eq!(relay.record().frame_blocks.len(), block_count);
 
     // The game stops
     drop(game);
@@ -1617,7 +1611,7 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
     runtime.handle.quit().await;
 }
 
-/// The relay service refuses a batch with a frame above the limit. Thus the
+/// The relay service refuses a block with a frame above the limit. Thus the
 /// frame stays on the computer, and the other frames go up.
 #[tokio::test]
 async fn a_frame_above_the_limit_does_not_go_up() {
@@ -1707,7 +1701,7 @@ async fn the_connector_connects_again_after_a_restart_of_the_game() {
     )
     .await;
     relay
-        .wait_for(|record| !record.frame_batches.is_empty())
+        .wait_for(|record| !record.frame_blocks.is_empty())
         .await;
 
     drop(game);
@@ -1824,9 +1818,9 @@ async fn the_grpc_connector_runs_without_the_installation_folder() {
         InstallationFolderState::NotSelected
     );
     relay
-        .wait_for(|record| !record.frame_batches.is_empty())
+        .wait_for(|record| !record.frame_blocks.is_empty())
         .await;
-    assert_game_of_batches(&relay.record(), [None, None, None]);
+    assert_game_of_blocks(&relay.record(), [None, None, None]);
     let announced_connectors = |record: &RelayRecord| -> Vec<String> {
         record.announcements.last().expect("an announcement")["connectors"]
             .as_array()
@@ -1947,9 +1941,9 @@ async fn the_connector_takes_the_port_and_the_game_of_the_newest_game_log() {
         .await;
 
     relay
-        .wait_for(|record| !record.frame_batches.is_empty())
+        .wait_for(|record| !record.frame_blocks.is_empty())
         .await;
-    assert_game_of_batches(
+    assert_game_of_blocks(
         &relay.record(),
         [Some("LIVE"), Some(GAME_BUILD), Some(GAME_VERSION)],
     );
@@ -2170,7 +2164,7 @@ async fn a_missing_or_refused_passphrase_stops_the_calls_until_a_new_passphrase(
     );
     tokio::time::sleep(SETTLE_TIME).await;
     assert_eq!(game.refused_call_count(), 1);
-    assert!(relay.record().frame_batches.is_empty());
+    assert!(relay.record().frame_blocks.is_empty());
 
     runtime.send(RuntimeCommand::SetGameTelemetryPassphrase(parse(
         PASSPHRASE,

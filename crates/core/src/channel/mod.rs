@@ -14,7 +14,7 @@
 //! events of the uploads from an `mpsc` channel.
 
 mod action_results;
-mod grpc_frame_queue;
+mod grpc_block_queue;
 mod rate_limiter;
 mod sent_batches;
 mod socket;
@@ -25,14 +25,15 @@ mod upload_queue;
 use std::future::Future;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use crate::protocol::{
     AcknowledgementErrorCode, ActionRequestContent, ActionResultContent, AnnounceContent,
-    ConnectionToken, FeedEntriesContent, FeedEntryKey, GameContext, GrpcFrame, IsoDateTime,
-    LogEntry, RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
+    ConnectionToken, FeedEntriesContent, FeedEntryKey, GameContext, IsoDateTime, LogEntry,
+    RelayCloseReason, RuntimeId, RuntimeVersion, SharedDefinitions,
 };
 
 pub use socket::RelayUrl;
@@ -86,20 +87,37 @@ pub trait PermittedUploads: Send + Sync + 'static {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry>;
 
     /// The frames of the gRPC connector leave the machine now. The channel
-    /// asks when a frame arrives, before each send of a batch and after each
+    /// asks when a frame arrives, before each send of a block and after each
     /// change of the announcement, and removes the waiting frames when the
     /// answer is no.
     fn permits_grpc_upload(&self) -> bool;
 }
 
-/// One frame of the gRPC connector with its game
-#[derive(Clone, Debug)]
+/// One message of `TelemetryStream` of the gRPC interface of the game
+#[derive(Clone)]
 pub struct ObservedGrpcFrame {
-    /// The same `Arc` for all frames of one connection
+    /// The same `Arc` for all frames of one call of `TelemetryStream`. The
+    /// channel detects a new call with it.
     pub game: Arc<GameContext>,
-    pub frame: GrpcFrame,
-    /// The stale time of the states starts here
+    /// The message without a change and without the 5 bytes of the framing
+    /// of gRPC
+    pub bytes: Bytes,
+    /// The time of the arrival. The connector does not decode the frames,
+    /// thus not the time of the game in their header (`game_time_unix_ms`).
     pub received_at: Instant,
+}
+
+/// Without the bytes: they contain all data of the game, also the wallet
+/// balance
+impl std::fmt::Debug for ObservedGrpcFrame {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ObservedGrpcFrame")
+            .field("game", &self.game)
+            .field("received_at", &self.received_at)
+            .field("byte_length", &self.bytes.len())
+            .finish_non_exhaustive()
+    }
 }
 
 pub struct ChannelConfiguration {

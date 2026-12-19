@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::Utc;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -15,15 +16,15 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, ActionRequestContent, ActionResultContent,
-    AnnounceContent, CapabilityId, ConnectionToken, ConnectorId, DownMessageBody,
-    FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
-    FeedEntryKeysRequestContent, GrpcFramesContent, HeartbeatContent, HelloContent, MessageId,
-    RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
-    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
+    AnnounceContent, AnnouncedConnector, CapabilityId, ConnectionToken, ConnectorId,
+    DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
+    FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, MessageId, RelayCloseReason,
+    RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage,
+    UpMessageBody, parse_down_message,
 };
 
 use super::action_results::{ActionResultQueue, KeptResult};
-use super::grpc_frame_queue::GrpcFrameQueue;
+use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
 use super::rate_limiter::RateLimiter;
 use super::socket::{
     OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
@@ -84,8 +85,8 @@ struct Connection {
     pending_announcement: Option<(MessageId, AnnounceContent)>,
     /// The client sends batches only for the parts of this announcement
     acknowledged_announcement: Option<AnnounceContent>,
-    /// The relay service refused a frame batch as not valid (see
-    /// `handle_refused_grpc_frames()`)
+    /// The relay service refused a frame block as not valid (see
+    /// `handle_refused_grpc_block()`)
     is_grpc_upload_stopped: bool,
     /// Quick changes of the connectors or of the local access layer do not
     /// send more `announce` messages than the relay service accepts
@@ -270,7 +271,7 @@ pub(super) struct ChannelTask<Source> {
     /// `log_entries` is the only feed capability of the catalog
     upload_interval: Duration,
     upload_rate_limiter: RateLimiter,
-    grpc_frames: GrpcFrameQueue,
+    grpc_blocks: GrpcBlockQueue,
     grpc_upload_interval: Duration,
     grpc_rate_limiter: RateLimiter,
     key_request_rate_limiter: RateLimiter,
@@ -319,7 +320,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             upload_interval,
             relay_limits.upload_burst_batches.saturating_sub(1),
         );
-        // No burst: the frames of one interval go up in one batch
+        // No burst: the frames of one interval go up in one block
         let grpc_upload_interval = Duration::from_millis(
             definitions
                 .grpc_frame_limits()
@@ -336,7 +337,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         Self {
             queue: UploadQueue::new(Arc::clone(&definitions)),
-            grpc_frames: GrpcFrameQueue::new(definitions.grpc_frame_limits()),
+            grpc_blocks: GrpcBlockQueue::new(definitions.grpc_frame_limits()),
             definitions,
             token_source: Arc::new(token_source),
             tls_configuration: Arc::new(TlsConfiguration::default()),
@@ -438,7 +439,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             match timer {
                 Timer::Reconnect => self.start_attempt(),
                 Timer::Upload => self.send_waiting_batches(),
-                Timer::GrpcUpload => self.send_grpc_frames(),
+                Timer::GrpcUpload => self.send_grpc_blocks(),
                 Timer::KeyRequest => self.send_key_request_page(),
                 Timer::ActionResult => self.send_action_results(),
                 Timer::Handshake => self.end_connection(None),
@@ -461,7 +462,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.update_announcement(announcement)
             }
             ChannelCommand::SendFeedEntries(content) => self.send_feed_entries(content),
-            ChannelCommand::ObserveGrpcFrame(frame) => self.observe_grpc_frame(frame),
+            ChannelCommand::ObserveGrpcFrame(frame) => self.observe_grpc_frame(&frame),
             ChannelCommand::RequestFeedEntryKeys { query, answer } => {
                 self.request_feed_entry_keys(query, answer)
             }
@@ -525,11 +526,15 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn update_announcement(&mut self, announcement: AnnounceContent) {
-        let is_changed = announcement != self.announcement;
+        let previous_announcement = self.current_announcement();
         self.announcement = announcement;
+        if !self.is_grpc_connector_in(&self.announcement) {
+            // The game stopped: no more frame comes into the block
+            self.grpc_blocks.close_open_block();
+        }
         self.apply_access_change();
 
-        if is_changed
+        if self.current_announcement() != previous_announcement
             && self
                 .connection
                 .as_ref()
@@ -566,13 +571,35 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             && !self.state.is_program_turned_off()
     }
 
-    /// Like `is_upload_permitted()`, with the local access layer at this time.
-    /// The relay service refuses the frames of a connector that is not in
-    /// the announcement.
-    fn is_grpc_upload_permitted(&self) -> bool {
-        self.announcement.is_connector_announced(
+    fn is_grpc_connector_in(&self, announcement: &AnnounceContent) -> bool {
+        announcement.is_connector_announced(
             ConnectorId::Grpc,
             self.definitions.connector(ConnectorId::Grpc).version,
+        )
+    }
+
+    /// The announcement that the relay service gets. It keeps the gRPC
+    /// connector after the game stopped until the last frames went up: the
+    /// relay service refuses the blocks of a connector that is not in the
+    /// announcement.
+    fn current_announcement(&self) -> AnnounceContent {
+        let mut announcement = self.announcement.clone();
+        if self.grpc_blocks.has_blocks() && !self.is_grpc_connector_in(&announcement) {
+            let connector = self.definitions.connector(ConnectorId::Grpc);
+            announcement.connectors.push(AnnouncedConnector {
+                id: connector.id,
+                version: connector.version,
+                capabilities: Vec::new(),
+            });
+        }
+        announcement
+    }
+
+    /// Like `is_upload_permitted()`, with the local access layer at this time
+    fn is_grpc_upload_permitted(&self) -> bool {
+        !matches!(
+            self.state.status,
+            ChannelStatus::Idle | ChannelStatus::Ended
         ) && !self.state.is_program_turned_off()
             && self.permitted_uploads.permits_grpc_upload()
             && !self
@@ -581,61 +608,85 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .is_some_and(|connection| connection.is_grpc_upload_stopped)
     }
 
-    /// Without a connection, no frame waits: a frame from the time without a
-    /// connection never goes up
-    fn observe_grpc_frame(&mut self, frame: ObservedGrpcFrame) {
-        if self.state.status != ChannelStatus::Connected || !self.is_grpc_upload_permitted() {
+    /// Without a connection, the frames wait in memory for the time of the
+    /// buffer
+    fn observe_grpc_frame(&mut self, frame: &ObservedGrpcFrame) {
+        if !self.is_grpc_upload_permitted() {
             return;
         }
-        self.grpc_frames.push(frame);
-        self.send_grpc_frames();
+        self.grpc_blocks.push(frame);
+        self.send_grpc_blocks();
     }
 
-    /// Removes the waiting frames when the upload is not permitted now. Else
-    /// sends the waiting frames as one batch when the acknowledged
-    /// announcement contains the connector. While the rate does not permit
-    /// it, the timer sends the batch later.
-    fn send_grpc_frames(&mut self) {
+    /// Removes the waiting blocks when the upload is not permitted now. Else
+    /// sends the oldest block when the acknowledged announcement contains the
+    /// connector, and the block before it has its `ack`. While the rate does
+    /// not permit it, the timer sends the block later.
+    fn send_grpc_blocks(&mut self) {
         self.grpc_upload_at = None;
         if !self.is_grpc_upload_permitted() {
-            self.grpc_frames.clear();
+            self.grpc_blocks.clear();
+        }
+        if !self.grpc_blocks.has_blocks() {
+            self.announce_after_last_grpc_block();
             return;
         }
 
-        let connector_version = self.definitions.connector(ConnectorId::Grpc).version;
-        let Some(connection) = self.connection.as_ref().filter(|connection| {
-            connection
-                .acknowledged_announcement
-                .as_ref()
-                .is_some_and(|announcement| {
-                    announcement.is_connector_announced(ConnectorId::Grpc, connector_version)
-                })
-        }) else {
+        let Some(block_at) = self.grpc_blocks.next_block_at() else {
             return;
         };
-        if !self.grpc_frames.has_waiting() {
+        let can_send = self
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.acknowledged_announcement.as_ref())
+            .is_some_and(|announcement| self.is_grpc_connector_in(announcement));
+        if !can_send {
             return;
         }
 
         let now = Instant::now();
-        if let Some(batch_at) = self.grpc_rate_limiter.next_allowed_after(now) {
-            self.grpc_upload_at = Some(batch_at);
+        let send_at = self
+            .grpc_rate_limiter
+            .next_allowed_after(now)
+            .map_or(block_at, |allowed_at| allowed_at.max(block_at));
+        if send_at > now {
+            self.grpc_upload_at = Some(send_at);
             return;
         }
-        let frames = self.grpc_frames.take_waiting(now);
-        let Some(game) = frames.first().map(|frame| (*frame.game).clone()) else {
+        let Some(block) = self.grpc_blocks.take_next(now) else {
+            // All blocks were older than the buffer
+            self.announce_after_last_grpc_block();
+            return;
+        };
+        let connector = self.definitions.connector(ConnectorId::Grpc);
+        let Some(content) = block.to_content(connector, now, Utc::now()) else {
+            tracing::warn!("the clock of the computer has a time that SAM cannot read");
+            self.announce_after_last_grpc_block();
             return;
         };
 
         self.grpc_rate_limiter.record(now);
-        let message = UpMessage::new(UpMessageBody::GrpcFrames(GrpcFramesContent {
-            connector_id: ConnectorId::Grpc,
-            connector_version,
-            game,
-            frames: frames.iter().map(|frame| frame.frame.clone()).collect(),
-        }));
-        connection.send(&message);
-        self.grpc_frames.mark_sent(message.id, frames);
+        let message = UpMessage::new(UpMessageBody::GrpcFrameBlock(content));
+        if let Some(connection) = self.connection.as_ref() {
+            connection.send(&message);
+        }
+        self.grpc_blocks.mark_sent(message.id, block);
+    }
+
+    /// The relay service can have an announcement that kept the gRPC connector
+    /// for the last blocks (see `current_announcement()`)
+    fn announce_after_last_grpc_block(&mut self) {
+        let announcement = self.current_announcement();
+        let is_different = self.connection.as_ref().is_some_and(|connection| {
+            connection.announce_retry_at.is_none()
+                && connection
+                    .acknowledged_announcement
+                    .as_ref()
+                    .is_some_and(|acknowledged| *acknowledged != announcement)
+        });
+        if is_different {
+            self.send_announcement();
+        }
     }
 
     /// The rule for a refused message. `rate_interval` is the interval of
@@ -660,14 +711,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.send_announcement();
     }
 
-    /// After a batch that is not valid, no frame goes up until the next
+    /// After a block that is not valid, no frame goes up until the next
     /// connection (see "gRPC connector" of `docs/connectors.md`)
-    fn handle_refused_grpc_frames(
+    fn handle_refused_grpc_block(
         &mut self,
-        frames: Vec<ObservedGrpcFrame>,
+        block: GrpcFrameBlock,
         error_code: AcknowledgementErrorCode,
     ) {
-        let frame_count = frames.len();
+        let frame_count = block.frame_count();
         match self.retry_rule(error_code, self.grpc_upload_interval) {
             Retry::Drop => {
                 tracing::warn!(
@@ -678,11 +729,17 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 if let Some(connection) = self.connection.as_mut() {
                     connection.is_grpc_upload_stopped = true;
                 }
-                self.grpc_frames.clear();
+                self.send_grpc_blocks();
                 return;
             }
-            Retry::Reannounce => self.announce_again(),
-            Retry::Pause(pause) => self.grpc_rate_limiter.pause(Instant::now(), pause),
+            Retry::Reannounce => {
+                self.grpc_blocks.return_to_front(block);
+                self.announce_again();
+            }
+            Retry::Pause(pause) => {
+                self.grpc_blocks.return_to_front(block);
+                self.grpc_rate_limiter.pause(Instant::now(), pause);
+            }
         }
 
         tracing::warn!(
@@ -690,8 +747,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             frame_count,
             "the relay service refused gRPC frames with a temporary error"
         );
-        self.grpc_frames.return_to_front(frames);
-        self.send_grpc_frames();
+        self.send_grpc_blocks();
     }
 
     /// Removes the entries of a taken batch that the local access layer does
@@ -730,7 +786,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         self.queue.restore_waiting(permitted_batches);
         self.send_waiting_batches();
-        self.send_grpc_frames();
+        self.send_grpc_blocks();
     }
 
     fn request_token(&self) -> TokenRequest {
@@ -1000,6 +1056,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// service does not count them as errors of its rate limit.
     fn send_announcement(&mut self) {
         let now = Instant::now();
+        let announcement = self.current_announcement();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1013,13 +1070,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         connection.announce_retry_at = None;
         connection.announce_rate_limiter.record(now);
-        let message = UpMessage::new(UpMessageBody::Announce(self.announcement.clone()));
-        connection.pending_announcement = Some((message.id.clone(), self.announcement.clone()));
+        let message = UpMessage::new(UpMessageBody::Announce(announcement.clone()));
+        connection.pending_announcement = Some((message.id.clone(), announcement));
         connection.send(&message);
     }
 
     fn handle_acknowledgement(&mut self, content: AcknowledgementContent) {
         let now = Instant::now();
+        let current_announcement = self.current_announcement();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1060,13 +1118,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         {
             match error_code {
                 None => {
-                    let is_current = announcement == self.announcement;
+                    let is_current = announcement == current_announcement;
                     connection.acknowledged_announcement = Some(announcement);
                     if !is_current {
                         self.send_announcement();
                     }
                     self.send_waiting_batches();
-                    self.send_grpc_frames();
+                    self.send_grpc_blocks();
                     if self.action_result_at.is_none() {
                         self.send_action_results();
                     }
@@ -1088,9 +1146,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        if let Some(frames) = self.grpc_frames.take_sent(&message_id) {
-            if let Some(error_code) = error_code {
-                self.handle_refused_grpc_frames(frames, error_code);
+        if let Some(block) = self.grpc_blocks.take_sent(&message_id) {
+            match error_code {
+                Some(error_code) => self.handle_refused_grpc_block(block, error_code),
+                None => self.send_grpc_blocks(),
             }
             return;
         }
@@ -1351,6 +1410,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         for batch in self.queue.take_waiting() {
             self.report_dropped(batch.entries.len());
         }
+        self.grpc_blocks.clear();
     }
 
     /// Ends the connection without a change of the status. The action
@@ -1367,7 +1427,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         // thus a resend is safe. The local access layer applies again before
         // it.
         self.queue.return_sent();
-        self.grpc_frames.clear();
+        self.grpc_blocks.return_sent();
         for request in &mut self.key_requests {
             request.pending_message_id = None;
         }

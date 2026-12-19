@@ -82,7 +82,8 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
-        GrpcFrames = "grpc_frames",
+        /// Protocol 7: the frames of the gRPC connector
+        GrpcFrameBlock = "grpc_frame_block",
         /// Protocol 6: the result of an `action_request`
         ActionResult = "action_result",
     }

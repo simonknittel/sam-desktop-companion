@@ -13,16 +13,16 @@ use super::enums::{
     RuntimeKind, UpMessageType,
 };
 use super::values::{
-    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
-    RuntimeVersion,
+    ActionResultReason, ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId,
+    RuntimeId, RuntimeVersion,
 };
 
 /// The protocol version of the messages of this program. It is a part of
 /// this program, not of the shared definitions: a newer relay service does
 /// not change the messages that this program can read. Version 6 adds the
 /// actions: `action_rules` in `announce`, `action_request` and
-/// `action_result`.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 6;
+/// `action_result`. Version 7 adds `grpc_frame_block`.
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 7;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {
@@ -197,44 +197,50 @@ pub struct GameContext {
     pub game_version: Option<String>,
 }
 
-/// One message of `TelemetryStream` of the gRPC interface of the game
+/// The content of `grpc_frame_block` (protocol 7): the frames of the gRPC
+/// connector in the order of their arrival, all of one call of
+/// `TelemetryStream`. A block without frames tells that the game still sends
+/// the last frame of the block before it.
 #[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct GrpcFrame {
-    /// The time when the connector received the frame. The connector does
-    /// not decode the frames, thus not the time of the game in their header
-    /// (`game_time_unix_ms`).
-    pub observed_at: IsoDateTime,
-    /// The message without a change and without the 5 bytes of the framing
-    /// of gRPC
+pub struct GrpcFrameBlockContent {
+    pub connector_id: ConnectorId,
+    pub connector_version: u32,
+    #[serde(flatten)]
+    pub game: GameContext,
+    pub stream_id: GrpcStreamId,
+    /// The number of the first frame in its stream, from 0. For a block
+    /// without frames, the number of the next frame.
+    pub first_sequence: u64,
+    pub frame_count: usize,
+    /// The time of the first frame. For a block without frames, the time of
+    /// the first repeat.
+    pub started_at: IsoDateTime,
+    /// The time of the last frame, also of a repeat
+    pub observed_until: IsoDateTime,
+    /// SAM corrects a wrong clock of the computer with it
+    pub sent_at: IsoDateTime,
+    /// The compressed frames. Empty without frames.
     #[serde(serialize_with = "serialize_base64")]
-    pub bytes: Bytes,
+    pub frames: Bytes,
 }
 
 fn serialize_base64<S: Serializer>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&STANDARD.encode(bytes))
 }
 
-/// Without the bytes: they contain all data of the game, also the wallet
+/// Without the frames: they contain all data of the game, also the wallet
 /// balance
-impl std::fmt::Debug for GrpcFrame {
+impl std::fmt::Debug for GrpcFrameBlockContent {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("GrpcFrame")
-            .field("observed_at", &self.observed_at)
-            .field("byte_length", &self.bytes.len())
-            .finish()
+            .debug_struct("GrpcFrameBlockContent")
+            .field("game", &self.game)
+            .field("stream_id", &self.stream_id)
+            .field("first_sequence", &self.first_sequence)
+            .field("frame_count", &self.frame_count)
+            .field("byte_length", &self.frames.len())
+            .finish_non_exhaustive()
     }
-}
-
-/// The content of `grpc_frames`: the frames in the order of their arrival,
-/// all of one game
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct GrpcFramesContent {
-    pub connector_id: ConnectorId,
-    pub connector_version: u32,
-    #[serde(flatten)]
-    pub game: GameContext,
-    pub frames: Vec<GrpcFrame>,
 }
 
 /// The answer of the runtime to an `action_request` (protocol 6). The relay
@@ -258,7 +264,7 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
-    GrpcFrames(GrpcFramesContent),
+    GrpcFrameBlock(GrpcFrameBlockContent),
     ActionResult(ActionResultContent),
 }
 
@@ -271,7 +277,7 @@ impl UpMessageBody {
             Self::TokenRenewal(_) => UpMessageType::TokenRenewal,
             Self::FeedEntries(_) => UpMessageType::FeedEntries,
             Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
-            Self::GrpcFrames(_) => UpMessageType::GrpcFrames,
+            Self::GrpcFrameBlock(_) => UpMessageType::GrpcFrameBlock,
             Self::ActionResult(_) => UpMessageType::ActionResult,
         }
     }

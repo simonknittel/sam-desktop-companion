@@ -7,6 +7,9 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bytes::Bytes;
 use companion_core::channel::{
     ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl,
 };
@@ -271,4 +274,30 @@ pub async fn close(
         reason: "".into(),
     };
     let _ = socket.close(Some(frame)).await;
+}
+
+/// Above the bytes of each block of the tests
+const MAXIMUM_UNPACKED_BLOCK_BYTES: usize = 4_000_000;
+
+/// The frames of the content of a `grpc_frame_block`, as SAM reads them
+pub fn frames_of_block(content: &Value) -> Vec<Bytes> {
+    let compressed = STANDARD
+        .decode(content["frames"].as_str().expect("the frames"))
+        .expect("the frames in Base64");
+    let mut packed = if compressed.is_empty() {
+        Bytes::new()
+    } else {
+        zstd::bulk::decompress(&compressed, MAXIMUM_UNPACKED_BLOCK_BYTES)
+            .expect("a valid block")
+            .into()
+    };
+
+    let mut frames = Vec::new();
+    while !packed.is_empty() {
+        let header = packed.split_to(8);
+        let length = u32::from_le_bytes(header[4..].try_into().expect("4 bytes"));
+        frames.push(packed.split_to(usize::try_from(length).expect("a length")));
+    }
+    assert_eq!(content["frame_count"], frames.len());
+    frames
 }
