@@ -17,7 +17,7 @@ The continuous integration builds the Windows program with `scripts/build-releas
 | The code | The commit |
 | The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
 | Rust | `rust-toolchain.toml` |
-| The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
+| The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` and `zstd` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
 
 These do not change the program file: the folder of the repository, the user name, `CARGO_HOME`, `RUSTUP_HOME`, the time, `core.autocrlf` of Git, the PowerShell version (Windows PowerShell 5.1 or PowerShell 7), and the Visual Studio version (only the versions of the toolset and of the SDK are important).
