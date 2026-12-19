@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
@@ -24,13 +24,9 @@ const FRAME_HEADER_BYTES: usize = 8;
 /// in this time. The queue removes old blocks as a whole.
 const MAXIMUM_BLOCK_DURATION: Duration = Duration::from_secs(60);
 
-/// The buffer of 10 minutes has approximately 40 blocks. The limit bounds the
-/// memory when the game sends far more data.
-const MAXIMUM_WAITING_BLOCK_COUNT: usize = 100;
-
-/// Above this difference between the clock of the computer and the time that
-/// passed, the clock changed, or the computer slept
-const MAXIMUM_CLOCK_CHANGE: Duration = Duration::from_secs(1);
+/// The buffer of 10 minutes has 120 blocks when the game sends 60 frames each
+/// second. The limit bounds the memory when the game sends far more data.
+const MAXIMUM_WAITING_BLOCK_COUNT: usize = 150;
 
 /// The frames that did not go up since the last log
 #[derive(Default)]
@@ -58,8 +54,7 @@ struct OpenBlock {
     first_sequence: u64,
     frame_count: usize,
     packed_frames: Vec<u8>,
-    /// The time of the first frame. The other times count from it.
-    started_at: DateTime<Utc>,
+    /// The times of the frames count from it
     first_received_at: Instant,
     last_received_at: Instant,
 }
@@ -70,7 +65,6 @@ impl OpenBlock {
             first_sequence,
             frame_count: 0,
             packed_frames: Vec::new(),
-            started_at: frame.observed_at,
             first_received_at: frame.received_at,
             last_received_at: frame.received_at,
         }
@@ -87,17 +81,11 @@ impl OpenBlock {
         let pause = frame
             .received_at
             .saturating_duration_since(self.last_received_at);
-        let clock_change = (frame.observed_at - self.started_at)
-            - TimeDelta::from_std(duration).unwrap_or(TimeDelta::MAX);
 
         self.frame_count < limits.maximum_frames_per_block
             && zstd::zstd_safe::compress_bound(packed_bytes) <= limits.maximum_block_bytes
             && duration < MAXIMUM_BLOCK_DURATION
             && pause <= Duration::from_millis(limits.stale_after_milliseconds)
-            && clock_change
-                .abs()
-                .to_std()
-                .is_ok_and(|change| change <= MAXIMUM_CLOCK_CHANGE)
     }
 
     fn add(&mut self, frame: &ObservedGrpcFrame) {
@@ -120,9 +108,8 @@ pub(crate) struct GrpcFrameBlock {
     game: Arc<GameContext>,
     first_sequence: u64,
     frame_count: usize,
-    started_at: DateTime<Utc>,
-    observed_until: DateTime<Utc>,
     first_received_at: Instant,
+    last_received_at: Instant,
     frames: Bytes,
 }
 
@@ -131,12 +118,20 @@ impl GrpcFrameBlock {
         self.frame_count
     }
 
-    /// None when the clock of the computer has a year without 4 digits
+    /// The times count back from the time of the upload. Thus a correction
+    /// of the clock of the computer does not change the distance between
+    /// them, and SAM can correct all of them with `sent_at`.
+    ///
+    /// None when the clock of the computer has a year without 4 digits.
     pub(crate) fn to_content(
         &self,
         connector: &ConnectorDefinition,
+        now: Instant,
         sent_at: DateTime<Utc>,
     ) -> Option<GrpcFrameBlockContent> {
+        let to_clock_time = |time: Instant| {
+            IsoDateTime::from_date_time(sent_at - now.saturating_duration_since(time))
+        };
         Some(GrpcFrameBlockContent {
             connector_id: connector.id,
             connector_version: connector.version,
@@ -144,8 +139,8 @@ impl GrpcFrameBlock {
             stream_id: self.stream_id.clone(),
             first_sequence: self.first_sequence,
             frame_count: self.frame_count,
-            started_at: IsoDateTime::from_date_time(self.started_at)?,
-            observed_until: IsoDateTime::from_date_time(self.observed_until)?,
+            started_at: to_clock_time(self.first_received_at)?,
+            observed_until: to_clock_time(self.last_received_at)?,
             sent_at: IsoDateTime::from_date_time(sent_at)?,
             frames: self.frames.clone(),
         })
@@ -189,6 +184,7 @@ impl GrpcBlockQueue {
     pub(crate) fn push(&mut self, frame: &ObservedGrpcFrame) {
         if frame.bytes.len() > self.limits.maximum_frame_bytes {
             self.dropped.too_large += 1;
+            self.skip_frame();
             return;
         }
 
@@ -241,6 +237,15 @@ impl GrpcBlockQueue {
         stream.last_frame_bytes = Some(frame.bytes.clone());
     }
 
+    /// The gap in the numbers tells SAM that a frame is missing
+    fn skip_frame(&mut self) {
+        self.close_open_block();
+        self.forget_last_frame();
+        if let Some(stream) = self.stream.as_mut() {
+            stream.next_sequence += 1;
+        }
+    }
+
     /// A new frame starts a block with frames. The block without frames
     /// before it goes up only when it is as long as the interval. A shorter
     /// one tells nothing new: SAM accepts a pause of this time.
@@ -278,7 +283,8 @@ impl GrpcBlockQueue {
             Bytes::new()
         } else {
             match zstd::bulk::compress(&block.packed_frames, zstd::DEFAULT_COMPRESSION_LEVEL) {
-                Ok(frames) => frames.into(),
+                // The vector has the capacity of the uncompressed frames
+                Ok(frames) => frames.into_boxed_slice().into(),
                 Err(_) => {
                     self.dropped.not_compressed += block.frame_count as u64;
                     self.forget_last_frame();
@@ -287,15 +293,13 @@ impl GrpcBlockQueue {
             }
         };
 
-        let duration = block.duration_until(block.last_received_at);
         self.waiting_blocks.push_back(GrpcFrameBlock {
             stream_id: stream.id.clone(),
             game: Arc::clone(&stream.game),
             first_sequence: block.first_sequence,
             frame_count: block.frame_count,
-            started_at: block.started_at,
-            observed_until: block.started_at + duration,
             first_received_at: block.first_received_at,
+            last_received_at: block.last_received_at,
             frames,
         });
     }
@@ -362,9 +366,12 @@ impl GrpcBlockQueue {
             .map(|(_, block)| block)
     }
 
-    /// Puts a refused block back, to send it again
+    /// Puts a refused block back, to send it again. The next frame goes into
+    /// a block, also when it is a repeat: SAM reads the current values from
+    /// it when it lost its memory, for example after a restart.
     pub(crate) fn return_to_front(&mut self, block: GrpcFrameBlock) {
         self.waiting_blocks.push_front(block);
+        self.forget_last_frame();
     }
 
     /// At the end of a connection. SAM stores each frame once, thus a resend
@@ -373,6 +380,7 @@ impl GrpcBlockQueue {
         if let Some((_, block)) = self.sent_block.take() {
             self.return_to_front(block);
         }
+        self.forget_last_frame();
     }
 
     /// While the upload is not permitted, no frame waits. The next frame
@@ -423,7 +431,7 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::protocol::SharedDefinitions;
+    use crate::protocol::{ConnectorId, SharedDefinitions};
 
     const BLOCK_CASES: &str =
         include_str!("../../../../shared/fixtures/grpc-frame-blocks/cases.json");
@@ -434,7 +442,6 @@ mod tests {
     /// A game whose frames arrive at the given times
     struct TestGame {
         game: Arc<GameContext>,
-        started_at: DateTime<Utc>,
         first_received_at: Instant,
     }
 
@@ -442,7 +449,6 @@ mod tests {
         fn new() -> Self {
             Self {
                 game: Arc::new(GameContext::default()),
-                started_at: "2026-11-29T09:52:10.250Z".parse().unwrap(),
                 first_received_at: Instant::now(),
             }
         }
@@ -454,7 +460,6 @@ mod tests {
         fn frame(&self, milliseconds: u64, bytes: impl Into<Bytes>) -> ObservedGrpcFrame {
             ObservedGrpcFrame {
                 game: Arc::clone(&self.game),
-                observed_at: self.started_at + Duration::from_millis(milliseconds),
                 bytes: bytes.into(),
                 received_at: self.at(milliseconds),
             }
@@ -467,8 +472,8 @@ mod tests {
     struct ReadBlock {
         first_sequence: u64,
         /// After the start of the game
-        started_at: i64,
-        duration: i64,
+        started_at: u128,
+        duration: u128,
         frames: Vec<(u32, u8)>,
     }
 
@@ -497,8 +502,8 @@ mod tests {
         assert_eq!(frames.len(), block.frame_count);
         ReadBlock {
             first_sequence: block.first_sequence,
-            started_at: (block.started_at - game.started_at).num_milliseconds(),
-            duration: (block.observed_until - block.started_at).num_milliseconds(),
+            started_at: (block.first_received_at - game.first_received_at).as_millis(),
+            duration: (block.last_received_at - block.first_received_at).as_millis(),
             frames: frames
                 .into_iter()
                 .map(|(offset, bytes)| (offset, bytes[0]))
@@ -581,7 +586,7 @@ mod tests {
             ReadBlock {
                 first_sequence: 3,
                 started_at: 250,
-                duration: i64::try_from(interval).unwrap(),
+                duration: u128::from(interval),
                 frames: Vec::new(),
             }
         );
@@ -654,15 +659,16 @@ mod tests {
         queue.mark_sent(MessageId::generate(), block);
         queue.push(&game.frame(50, vec![2]));
 
-        // A lost connection
+        // A lost connection. The next block also has a repeated frame,
+        // because SAM can have restarted.
         queue.return_sent();
-        queue.push(&game.frame(100, vec![3]));
+        queue.push(&game.frame(100, vec![2]));
         let blocks = take_all(&mut queue, game.at(100));
         assert_eq!(blocks.len(), 2);
         assert_eq!(read(&game, &blocks[0]).first_sequence, 0);
         assert_eq!(read(&game, &blocks[0]).frames, [(0, 1)]);
         assert_eq!(read(&game, &blocks[1]).first_sequence, 1);
-        assert_eq!(read(&game, &blocks[1]).frames, [(0, 2), (50, 3)]);
+        assert_eq!(read(&game, &blocks[1]).frames, [(0, 2), (50, 2)]);
         assert_eq!(blocks[0].stream_id, blocks[1].stream_id);
 
         // After the owner turned off the upload, nothing of the time before
@@ -686,25 +692,27 @@ mod tests {
         assert_eq!(read(&restarted_game, &new_blocks[1]).frames, [(0, 5)]);
     }
 
-    /// The times in a block count from its start. Thus a new time of the
-    /// clock needs a new block.
+    /// The clock of the computer can change while a block waits
     #[test]
-    fn a_change_of_the_clock_starts_a_new_block() {
+    fn the_times_of_a_block_count_back_from_its_upload() {
+        let definitions = SharedDefinitions::load().unwrap();
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits());
+        let mut queue = GrpcBlockQueue::new(definitions.grpc_frame_limits());
         queue.push(&game.frame(0, vec![1]));
-        for milliseconds in [50, 100] {
-            let mut frame = game.frame(milliseconds, vec![2]);
-            frame.observed_at -= TimeDelta::hours(1);
-            queue.push(&frame);
-        }
+        queue.push(&game.frame(250, vec![2]));
 
-        let blocks = take_all(&mut queue, game.at(100));
-        assert_eq!(blocks.len(), 2);
-        let block = read(&game, &blocks[1]);
-        assert_eq!(block.started_at, 50 - 3_600_000);
-        assert_eq!(block.duration, 50);
-        assert_eq!(block.frames, [(0, 2)]);
+        let block = queue.take_next(game.at(60_000)).unwrap();
+        let content = block
+            .to_content(
+                definitions.connector(ConnectorId::Grpc),
+                game.at(60_000),
+                "2026-11-29T09:53:10.500Z".parse().unwrap(),
+            )
+            .unwrap();
+        let content = serde_json::to_value(content).unwrap();
+        assert_eq!(content["started_at"], "2026-11-29T09:52:10.500Z");
+        assert_eq!(content["observed_until"], "2026-11-29T09:52:10.750Z");
+        assert_eq!(content["sent_at"], "2026-11-29T09:53:10.500Z");
     }
 
     /// Bytes that zstd cannot make smaller
@@ -719,8 +727,11 @@ mod tests {
             queue.push(&game.frame(milliseconds, bytes));
         }
         queue.push(&game.frame(200, vec![1; limits.maximum_frame_bytes + 1]));
+        queue.push(&game.frame(201, vec![1]));
 
-        let blocks = take_all(&mut queue, game.at(200));
+        let mut blocks = take_all(&mut queue, game.at(201));
+        // A frame above the limit leaves a gap in the numbers
+        assert_eq!(blocks.pop().unwrap().first_sequence, 201);
         assert_eq!(
             blocks
                 .iter()

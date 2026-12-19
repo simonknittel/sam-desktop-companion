@@ -654,12 +654,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
         let Some(block) = self.grpc_blocks.take_next(now) else {
+            // All blocks were older than the buffer
+            self.announce_after_last_grpc_block();
             return;
         };
-        let Some(content) =
-            block.to_content(self.definitions.connector(ConnectorId::Grpc), Utc::now())
-        else {
+        let connector = self.definitions.connector(ConnectorId::Grpc);
+        let Some(content) = block.to_content(connector, now, Utc::now()) else {
             tracing::warn!("the clock of the computer has a time that SAM cannot read");
+            self.announce_after_last_grpc_block();
             return;
         };
 
@@ -730,8 +732,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 self.send_grpc_blocks();
                 return;
             }
-            Retry::Reannounce => self.announce_again(),
-            Retry::Pause(pause) => self.grpc_rate_limiter.pause(Instant::now(), pause),
+            Retry::Reannounce => {
+                self.grpc_blocks.return_to_front(block);
+                self.announce_again();
+            }
+            Retry::Pause(pause) => {
+                self.grpc_blocks.return_to_front(block);
+                self.grpc_rate_limiter.pause(Instant::now(), pause);
+            }
         }
 
         tracing::warn!(
@@ -739,7 +747,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             frame_count,
             "the relay service refused gRPC frames with a temporary error"
         );
-        self.grpc_blocks.return_to_front(block);
         self.send_grpc_blocks();
     }
 

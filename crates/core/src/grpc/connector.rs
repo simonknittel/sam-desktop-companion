@@ -8,7 +8,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Utc;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
@@ -301,7 +300,6 @@ async fn read_stream(
         // The game sends the next data only after the client releases the
         // window of the flow control
         let _ = stream.body.flow_control().release_capacity(chunk.len());
-        let observed_at = Utc::now();
         let received_at = Instant::now();
         decoder.push(&chunk);
 
@@ -325,7 +323,6 @@ async fn read_stream(
             }
             let frame = ObservedGrpcFrame {
                 game: Arc::clone(&context),
-                observed_at,
                 bytes: message,
                 received_at,
             };

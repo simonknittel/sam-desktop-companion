@@ -26,7 +26,6 @@ use std::future::Future;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
@@ -100,14 +99,11 @@ pub struct ObservedGrpcFrame {
     /// The same `Arc` for all frames of one call of `TelemetryStream`. The
     /// channel detects a new call with it.
     pub game: Arc<GameContext>,
-    /// The time of the arrival on the clock of the computer. The connector
-    /// does not decode the frames, thus not the time of the game in their
-    /// header (`game_time_unix_ms`).
-    pub observed_at: DateTime<Utc>,
     /// The message without a change and without the 5 bytes of the framing
     /// of gRPC
     pub bytes: Bytes,
-    /// The same time as `observed_at`, on a clock that never changes
+    /// The time of the arrival. The connector does not decode the frames,
+    /// thus not the time of the game in their header (`game_time_unix_ms`).
     pub received_at: Instant,
 }
 
@@ -118,7 +114,7 @@ impl std::fmt::Debug for ObservedGrpcFrame {
         formatter
             .debug_struct("ObservedGrpcFrame")
             .field("game", &self.game)
-            .field("observed_at", &self.observed_at)
+            .field("received_at", &self.received_at)
             .field("byte_length", &self.bytes.len())
             .finish_non_exhaustive()
     }
