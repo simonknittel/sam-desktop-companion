@@ -1,5 +1,5 @@
 //! The shared definitions of SAM in `shared/definitions/`: the close codes,
-//! the rules to connect again, the catalog, the limits of the frame batches
+//! the rules to connect again, the catalog, the limits of the frame blocks
 //! of the gRPC connector, the limits of the action requests and the limits
 //! of the relay service.
 //!
@@ -83,7 +83,7 @@ struct StateEntry {
     stale_after_milliseconds: u64,
 }
 
-/// The limits of the frame batches are only in the entry of the gRPC
+/// The limits of the frame blocks are only in the entry of the gRPC
 /// connector
 #[derive(Deserialize)]
 struct ConnectorEntry {
@@ -91,8 +91,11 @@ struct ConnectorEntry {
     version: u32,
     capability_ids: Vec<String>,
     minimum_upload_interval_milliseconds: Option<u64>,
-    maximum_frames_per_batch: Option<usize>,
     maximum_frame_bytes: Option<usize>,
+    maximum_frames_per_block: Option<usize>,
+    maximum_block_bytes: Option<usize>,
+    unchanged_interval_milliseconds: Option<u64>,
+    buffer_milliseconds: Option<u64>,
 }
 
 /// The values of `catalog.json` for one capability that each kind has
@@ -124,17 +127,22 @@ pub struct ActionLimits {
     pub maximum_hold_milliseconds: u32,
 }
 
-/// The limits of the frame batches of the gRPC connector (`grpc_frames`)
+/// The limits of the frame blocks of the gRPC connector (`grpc_frame_block`)
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrpcFrameLimits {
-    /// The relay service accepts a maximum of one batch in this interval,
+    /// The relay service accepts a maximum of one block in this interval,
     /// with a burst of `RelayLimits::upload_burst_batches`
     pub minimum_upload_interval_milliseconds: u64,
-    pub maximum_frames_per_batch: usize,
-    /// The bytes of one frame before Base64
     pub maximum_frame_bytes: usize,
+    pub maximum_frames_per_block: usize,
+    /// The bytes of one block after the compression and before Base64
+    pub maximum_block_bytes: usize,
+    /// The time between two blocks while the game sends only the same frame
+    pub unchanged_interval_milliseconds: u64,
+    /// The age of the oldest frame that waits for a connection
+    pub buffer_milliseconds: u64,
     /// The shortest stale time of the states of the connector. The relay
-    /// service moves the time of an older frame to this limit.
+    /// service sees a longer pause between two frames as a gap.
     pub stale_after_milliseconds: u64,
 }
 
@@ -248,12 +256,21 @@ fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, Defi
         minimum_upload_interval_milliseconds: connector
             .minimum_upload_interval_milliseconds
             .ok_or(missing("minimum upload interval"))?,
-        maximum_frames_per_batch: connector
-            .maximum_frames_per_batch
-            .ok_or(missing("maximum of frames in a batch"))?,
         maximum_frame_bytes: connector
             .maximum_frame_bytes
             .ok_or(missing("maximum of bytes in a frame"))?,
+        maximum_frames_per_block: connector
+            .maximum_frames_per_block
+            .ok_or(missing("maximum of frames in a block"))?,
+        maximum_block_bytes: connector
+            .maximum_block_bytes
+            .ok_or(missing("maximum of bytes in a block"))?,
+        unchanged_interval_milliseconds: connector
+            .unchanged_interval_milliseconds
+            .ok_or(missing("interval of an unchanged game"))?,
+        buffer_milliseconds: connector
+            .buffer_milliseconds
+            .ok_or(missing("time of the buffer"))?,
         stale_after_milliseconds,
     })
 }

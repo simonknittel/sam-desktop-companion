@@ -12,7 +12,7 @@ use super::enums::{ActionResult, CapabilityId, ConnectorId, RuntimeKind, UpMessa
 use super::messages::{
     ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
     CapabilityRule, ConnectorRule, FeedEntriesContent, FeedEntriesSource,
-    FeedEntryKeysRequestContent, GameContext, GrpcFrame, GrpcFramesContent, HeartbeatContent,
+    FeedEntryKeysRequestContent, GameContext, GrpcFrameBlockContent, HeartbeatContent,
     HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 use super::parse::{
@@ -21,8 +21,8 @@ use super::parse::{
     text_with_length,
 };
 use super::values::{
-    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
-    RuntimeVersion,
+    ActionResultReason, ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId,
+    RuntimeId, RuntimeVersion,
 };
 use crate::log_file::{HeaderField, LogFileRules, ValueCheck};
 
@@ -276,36 +276,37 @@ fn parse_feed_entry_keys_request(
 }
 
 /// Base64 with the padding, of a maximum of `maximum_frame_bytes`
-fn parse_grpc_frame(value: &Value, definitions: &SharedDefinitions) -> FieldResult<GrpcFrame> {
-    let frame = object(value)?;
-    let bytes = STANDARD
-        .decode(text(field(frame, "bytes")?)?)
-        .map_err(|_| FieldNotValid)?;
-    if bytes.len() > definitions.grpc_frame_limits().maximum_frame_bytes {
-        return Err(FieldNotValid);
-    }
-
-    Ok(GrpcFrame {
-        observed_at: checked_text(field(frame, "observed_at")?, IsoDateTime::parse)?,
-        bytes: bytes.into(),
-    })
+/// `z.int().min(0)`
+fn sequence(value: &Value) -> FieldResult<u64> {
+    value.as_u64().ok_or(FieldNotValid)
 }
 
 /// The connector is `z.literal("grpc")`
-fn parse_grpc_frames(
+fn parse_grpc_frame_block(
     content: &Map<String, Value>,
     definitions: &SharedDefinitions,
     rules: &LogFileRules,
-) -> FieldResult<GrpcFramesContent> {
+) -> FieldResult<GrpcFrameBlockContent> {
     let connector_id = protocol_enum(
         field(content, "connector_id")?,
         ConnectorId::from_protocol_value,
     )?;
-    if connector_id != ConnectorId::Grpc {
+    let limits = definitions.grpc_frame_limits();
+    let frame_count =
+        usize::try_from(int32(field(content, "frame_count")?, 0)?).map_err(|_| FieldNotValid)?;
+    let frames = STANDARD
+        .decode(text(field(content, "frames")?)?)
+        .map_err(|_| FieldNotValid)?;
+    if connector_id != ConnectorId::Grpc
+        || frame_count > limits.maximum_frames_per_block
+        || frames.len() > limits.maximum_block_bytes
+        || frames.is_empty() != (frame_count == 0)
+    {
         return Err(FieldNotValid);
     }
 
-    Ok(GrpcFramesContent {
+    let time = |name| checked_text(field(content, name)?, IsoDateTime::parse);
+    Ok(GrpcFrameBlockContent {
         connector_id,
         connector_version: int32(field(content, "connector_version")?, 1)?,
         game: GameContext {
@@ -317,14 +318,13 @@ fn parse_grpc_frames(
                 rules.header_rule.game_version_check(),
             )?,
         },
-        frames: each(
-            array(
-                field(content, "frames")?,
-                1,
-                definitions.grpc_frame_limits().maximum_frames_per_batch,
-            )?,
-            |frame| parse_grpc_frame(frame, definitions),
-        )?,
+        stream_id: checked_text(field(content, "stream_id")?, GrpcStreamId::parse)?,
+        first_sequence: sequence(field(content, "first_sequence")?)?,
+        frame_count,
+        started_at: time("started_at")?,
+        observed_until: time("observed_until")?,
+        sent_at: time("sent_at")?,
+        frames: frames.into(),
     })
 }
 
@@ -347,8 +347,8 @@ fn parse_up_body(
         UpMessageType::FeedEntryKeysRequest => {
             UpMessageBody::FeedEntryKeysRequest(parse_feed_entry_keys_request(content)?)
         }
-        UpMessageType::GrpcFrames => {
-            UpMessageBody::GrpcFrames(parse_grpc_frames(content, definitions, rules)?)
+        UpMessageType::GrpcFrameBlock => {
+            UpMessageBody::GrpcFrameBlock(parse_grpc_frame_block(content, definitions, rules)?)
         }
         UpMessageType::ActionResult => UpMessageBody::ActionResult(parse_action_result(content)?),
     })

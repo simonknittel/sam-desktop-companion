@@ -229,6 +229,21 @@ impl RuntimeId {
 }
 
 checked_text!(
+    /// The id of one call of `TelemetryStream` of the game
+    #[derive(Debug)]
+    GrpcStreamId,
+    "stream id",
+    is_uuid
+);
+
+impl GrpcStreamId {
+    /// A new random UUID (version 4) in lowercase letters
+    pub fn generate() -> Self {
+        Self(Uuid::new_v4().to_string())
+    }
+}
+
+checked_text!(
     /// The version of the program, for example `1.2.3` or the short hash of a
     /// commit
     #[derive(Debug)]

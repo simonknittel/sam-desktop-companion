@@ -26,18 +26,18 @@ pub use enums::{
     RuntimeKind,
 };
 pub(crate) use messages::{
-    AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, GrpcFramesContent,
+    AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, GrpcFrameBlockContent,
     HeartbeatContent, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 pub use messages::{
     ActionRequestContent, ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability,
     AnnouncedConnector, CHANNEL_PROTOCOL_VERSION, CapabilityRule, ConnectorRule,
-    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, GrpcFrame,
-    HelloContent, LocalAccessLayerSummary, LogEntry,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKeysRequestContent, GameContext, HelloContent,
+    LocalAccessLayerSummary, LogEntry,
 };
 pub(crate) use parse::parse_down_message;
 pub use values::{
-    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
-    RuntimeVersion, ValueNotValidError,
+    ActionResultReason, ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId,
+    RuntimeId, RuntimeVersion, ValueNotValidError,
 };
 pub(crate) use values::{is_lowercase_hexadecimal_digit, utf16_length};

@@ -21,7 +21,6 @@ use super::game_detection::{DetectedGame, GameFinder};
 use super::passphrase::GameTelemetryPassphrase;
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
 use crate::channel::ObservedGrpcFrame;
-use crate::protocol::{GrpcFrame, IsoDateTime};
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
 
@@ -302,9 +301,7 @@ async fn read_stream(
         // The game sends the next data only after the client releases the
         // window of the flow control
         let _ = stream.body.flow_control().release_capacity(chunk.len());
-        // The connector does not decode the frames, thus not the time of the
-        // game in their header (`game_time_unix_ms`)
-        let observed_at = IsoDateTime::from_date_time(Utc::now());
+        let observed_at = Utc::now();
         let received_at = Instant::now();
         decoder.push(&chunk);
 
@@ -326,15 +323,10 @@ async fn read_stream(
                     current.connected_address = Some(game.address);
                 });
             }
-            let Some(observed_at) = observed_at.clone() else {
-                continue;
-            };
             let frame = ObservedGrpcFrame {
                 game: Arc::clone(&context),
-                frame: GrpcFrame {
-                    observed_at,
-                    bytes: message,
-                },
+                observed_at,
+                bytes: message,
                 received_at,
             };
             if output.frames.send(frame).await.is_err() {
@@ -392,6 +384,6 @@ mod tests {
             .await
             .expect("a frame within 10 seconds")
             .expect("the connector runs");
-        assert!(!frame.frame.bytes.is_empty());
+        assert!(!frame.bytes.is_empty());
     }
 }
