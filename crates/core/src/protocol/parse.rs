@@ -18,7 +18,7 @@ use super::definitions::SharedDefinitions;
 use super::enums::{AcknowledgementErrorCode, CapabilityId, DownMessageType, RelayCloseReason};
 use super::messages::{
     AcknowledgementContent, ActionRequestContent, CloseReasonContent, DownMessage, DownMessageBody,
-    FeedEntryKeysContent, WelcomeContent,
+    FeedEntryKeysContent, LiveLaneContent, WelcomeContent,
 };
 use super::values::{FeedEntryKey, MessageId, ValueNotValidError, utf16_length};
 
@@ -31,6 +31,10 @@ const MAXIMUM_MESSAGE_TYPE_LENGTH: usize = 64;
 /// but this program accepts each name up to this length: a new action of the
 /// game needs no new version of the program.
 pub(super) const MAXIMUM_ACTION_NAME_LENGTH: usize = 128;
+
+/// The limits of the interval of the live lane
+pub(super) const MINIMUM_LIVE_INTERVAL_MILLISECONDS: u32 = 100;
+pub(super) const MAXIMUM_LIVE_INTERVAL_MILLISECONDS: u32 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum MessageParseError {
@@ -309,6 +313,18 @@ fn parse_action_request(
     })
 }
 
+fn parse_live_lane(content: &Map<String, Value>) -> FieldResult<LiveLaneContent> {
+    Ok(LiveLaneContent {
+        interval_milliseconds: nullable(content, "interval_milliseconds", |value| {
+            int32_in_range(
+                value,
+                MINIMUM_LIVE_INTERVAL_MILLISECONDS,
+                MAXIMUM_LIVE_INTERVAL_MILLISECONDS,
+            )
+        })?,
+    })
+}
+
 fn parse_down_body(
     message_type: DownMessageType,
     content: &Map<String, Value>,
@@ -327,6 +343,7 @@ fn parse_down_body(
         DownMessageType::ActionRequest => {
             DownMessageBody::ActionRequest(parse_action_request(content, definitions)?)
         }
+        DownMessageType::LiveLane => DownMessageBody::LiveLane(parse_live_lane(content)?),
     })
 }
 

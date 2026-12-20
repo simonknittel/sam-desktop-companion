@@ -74,7 +74,8 @@ macro_rules! protocol_enum {
 }
 
 protocol_enum! {
-    /// The messages from a runtime to the relay service
+    /// The text messages from a runtime to the relay service. The frames of
+    /// the gRPC connector go up in binary messages (`binary_messages.rs`).
     pub enum UpMessageType {
         Hello = "hello",
         Announce = "announce",
@@ -82,8 +83,6 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
-        /// Protocol 7: the frames of the gRPC connector
-        GrpcFrameBlock = "grpc_frame_block",
         /// Protocol 6: the result of an `action_request`
         ActionResult = "action_result",
     }
@@ -99,6 +98,8 @@ protocol_enum! {
         FeedEntryKeys = "feed_entry_keys",
         /// Protocol 6: a request to apply a game action
         ActionRequest = "action_request",
+        /// Protocol 8: turns the live lane of the gRPC connector on or off
+        LiveLane = "live_lane",
     }
 }
 

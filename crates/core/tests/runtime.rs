@@ -50,6 +50,10 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(10);
 const READ_INTERVAL: Duration = Duration::from_millis(50);
 const SETTLE_TIME: Duration = Duration::from_millis(500);
 
+/// Shorter than in the protocol, but not shorter than the minimum interval of
+/// the uploads: else the waiting blocks repeat a frame
+const HISTORY_BLOCK_DURATION: Duration = Duration::from_secs(1);
+
 /// One key on each page, thus each check of the relay service has more than
 /// one page
 const KEY_PAGE_SIZE: usize = 1;
@@ -187,8 +191,8 @@ struct RelayRecord {
     key_requests: Vec<KeyRequest>,
     /// The content of each `announce`
     announcements: Vec<Value>,
-    /// The content of each `grpc_frame_block` message
-    frame_blocks: Vec<Value>,
+    /// Each `grpc_frame_block` message
+    frame_blocks: Vec<ReceivedMessage>,
     /// Each `action_result` message
     action_results: Vec<ReceivedMessage>,
     /// The messages that the next connection sends, for example the action
@@ -208,7 +212,7 @@ impl RelayRecord {
     fn uploaded_frames(&self) -> Vec<Bytes> {
         self.frame_blocks
             .iter()
-            .flat_map(common::frames_of_block)
+            .flat_map(|block| block.frames.iter().cloned())
             .collect()
     }
 
@@ -390,12 +394,13 @@ async fn serve_connection(
                 return;
             }
         };
-        let text = match message {
-            Some(Ok(Message::Text(text))) => text,
-            Some(Ok(_)) => continue,
-            None | Some(Err(_)) => return,
+        let Some(Ok(message)) = message else {
+            return;
         };
-        if let Some(answer) = answer(&record, &ReceivedMessage::parse(text.as_str())) {
+        let Some(message) = ReceivedMessage::read(&message) else {
+            continue;
+        };
+        if let Some(answer) = answer(&record, &message) {
             // The runtime can close the connection first
             let _ = socket.send(answer).await;
         }
@@ -438,7 +443,7 @@ fn answer(record: &watch::Sender<RelayRecord>, message: &ReceivedMessage) -> Opt
             Some(common::accepted(message, None))
         }
         "grpc_frame_block" => {
-            record.send_modify(|record| record.frame_blocks.push(message.content.clone()));
+            record.send_modify(|record| record.frame_blocks.push(message.clone()));
             Some(common::accepted(message, None))
         }
         "action_result" => {
@@ -1037,11 +1042,12 @@ impl TestComputer {
         grpc_timings: GrpcTimings,
         passphrase: Option<&str>,
     ) -> TestRuntime {
-        let mut timings = RuntimeTimings::new(DEFINITIONS.relay_limits());
+        let mut timings = RuntimeTimings::new(&DEFINITIONS);
         timings.read_interval = READ_INTERVAL;
         timings.channel.key_page_timeout = Duration::from_secs(5);
         timings.channel.first_reconnect_delay = Duration::from_millis(100);
         timings.channel.maximum_reconnect_delay = Duration::from_millis(200);
+        timings.channel.grpc_history_block_duration = HISTORY_BLOCK_DURATION;
         timings.grpc = grpc_timings;
 
         let handle = RuntimeHandle::spawn(
@@ -1491,7 +1497,7 @@ async fn an_unreadable_backup_hides_neither_the_other_log_files_nor_their_older_
 /// The game of each block, and the version of the connector
 fn assert_game_of_blocks(record: &RelayRecord, game: [Option<&str>; 3]) {
     let [environment, build, version] = game.map(|value| value.map_or(Value::Null, Value::from));
-    for block in &record.frame_blocks {
+    for block in record.frame_blocks.iter().map(|block| &block.content) {
         assert_eq!(block["connector_id"], "grpc");
         assert_eq!(
             block["connector_version"],

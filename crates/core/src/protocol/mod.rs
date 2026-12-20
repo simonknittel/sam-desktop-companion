@@ -1,5 +1,6 @@
 //! The protocol between a runtime and the relay service of the Remote Control
-//! Program: one JSON object in each text frame of one WebSocket connection.
+//! Program: one JSON object in each text frame of one WebSocket connection,
+//! and the frames of the gRPC connector in binary frames.
 //! The source is `protocol.ts` of SAM, and the documentation is
 //! [Protocol](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#protocol).
 //!
@@ -7,6 +8,7 @@
 //! Schema that Zod exports. The tests of `tests.rs` compare them with
 //! the shared definitions and the shared test data.
 
+mod binary_messages;
 mod definitions;
 mod enums;
 mod messages;
@@ -17,6 +19,9 @@ mod tests;
 mod up_parse;
 mod values;
 
+pub(crate) use binary_messages::{
+    BinaryUpMessage, GrpcFrameBlockDescription, GrpcLiveFramesDescription,
+};
 pub use definitions::{
     ActionLimits, CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits,
     GrpcFrameLimits, RelayLimits, SharedDefinitions,
@@ -26,8 +31,8 @@ pub use enums::{
     RuntimeKind,
 };
 pub(crate) use messages::{
-    AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, GrpcFrameBlockContent,
-    HeartbeatContent, TokenRenewalContent, UpMessage, UpMessageBody,
+    AcknowledgementContent, DownMessageBody, FeedEntryKeysContent, HeartbeatContent,
+    LiveLaneContent, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 pub use messages::{
     ActionRequestContent, ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability,

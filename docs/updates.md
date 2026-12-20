@@ -72,9 +72,9 @@ A failed check shows no message, and the next check tries again. The diagnostics
 | Place | Content |
 | - | - |
 | A note at the top of the window, above the onboarding and the tabs | "Version X ist verfügbar." with "Jetzt aktualisieren" and "Was ist neu?" (opens `notes_url`). A Linux program outside of an AppImage shows "Herunterladen" instead of "Jetzt aktualisieren": it opens the download page. |
-| The note of the close reason "update necessary" | The button "Jetzt aktualisieren" (or "Herunterladen", see above). Then the window does not show the other note of the offer. Before a check finds the release, the note has "Zur Download-Seite". |
+| The note of the close reason "update necessary" | The buttons "Jetzt aktualisieren" (or "Herunterladen", see above) and "Was ist neu?". Then the window does not show the other note of the offer. Before a check finds the release, the note has "Zur Download-Seite". |
 | The menu of the tray icon | "Auf Version X aktualisieren" opens the window and installs the update. A Linux program outside of an AppImage shows "Version X herunterladen": it opens the download page. |
-| A notification of the operating system | Only when a check finds a new version while the program runs only in the tray, and only once for each version: the settings keep the version (`update_notification_version`). The notification has no answer. On Windows, a click opens the window. |
+| A notification of the operating system | Only when a check finds a new version while the program runs only in the tray, and only once for each version: the settings keep the version (`update_notification_version`). The notification has no answer. On Windows, a click opens the window. After "update necessary", a different notification comes instead (see [Desktop integration](./desktop-integration.md#run-in-the-background)). |
 | The section "Updates" of the tab "Einstellungen" | The version of the program, the button "Nach Updates suchen" and the result of the last check. |
 
 The download page is `https://github.com/simonknittel/sam-desktop-companion/releases/latest`.

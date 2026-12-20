@@ -246,8 +246,8 @@ impl SocketWriter {
 
     /// After a failed write, the messages go nowhere. The heartbeat of the
     /// channel then ends the connection.
-    pub(crate) fn send(&self, text: String) {
-        let _ = self.messages.send(Message::text(text));
+    pub(crate) fn send(&self, message: Message) {
+        let _ = self.messages.send(message);
     }
 }
 

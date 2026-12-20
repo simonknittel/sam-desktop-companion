@@ -833,6 +833,20 @@ impl Companion {
         .detach();
     }
 
+    /// Tells the owner that nothing goes up until the update. The relay
+    /// service refuses a version only once for each run of the runtime. On
+    /// Windows, a click opens the window with the button of the update.
+    pub fn notify_update_necessary(&self, cx: &mut Context<Self>) {
+        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let shown = self.show_notification(Notification::UpdateNecessary, open_url, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(error) = shown.await {
+                tracing::warn!(%error, "the notification of the necessary update did not show");
+            }
+        })
+        .detach();
+    }
+
     fn show_notification(
         &self,
         notification: Notification,

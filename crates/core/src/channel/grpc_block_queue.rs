@@ -1,7 +1,6 @@
-//! The frames of the gRPC connector as blocks: the open block, the blocks
-//! that wait for the connection, and the block that waits for its `ack`. The
-//! rules are in "gRPC connector" of `docs/connectors.md`. The format of a
-//! block is in `grpcFrameBlock.ts` of SAM.
+//! The history lane of the gRPC connector: the open block, the blocks that
+//! wait for the connection, and the block that waits for its `ack`. The rules
+//! are in "gRPC connector" of `docs/connectors.md`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -12,19 +11,13 @@ use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
+use super::packed_frames::{PackedFrames, fits_compressed, packed_length, to_clock_time};
 use crate::protocol::{
-    ConnectorDefinition, GameContext, GrpcFrameBlockContent, GrpcFrameLimits, GrpcStreamId,
-    IsoDateTime, MessageId,
+    BinaryUpMessage, ConnectorDefinition, GameContext, GrpcFrameBlockDescription, GrpcFrameLimits,
+    GrpcStreamId, MessageId,
 };
 
-/// The time of the frame and the number of its bytes, before each frame
-const FRAME_HEADER_BYTES: usize = 8;
-
-/// Without a connection, a game that repeats the same frame gives one block
-/// in this time. The queue removes old blocks as a whole.
-const MAXIMUM_BLOCK_DURATION: Duration = Duration::from_secs(60);
-
-/// The buffer of 10 minutes has 120 blocks when the game sends 60 frames each
+/// The buffer of 10 minutes has 60 blocks when the game sends 60 frames each
 /// second. The limit bounds the memory when the game sends far more data.
 const MAXIMUM_WAITING_BLOCK_COUNT: usize = 150;
 
@@ -52,10 +45,9 @@ struct Stream {
 /// game still sends the last frame of the block before it.
 struct OpenBlock {
     first_sequence: u64,
-    frame_count: usize,
-    packed_frames: Vec<u8>,
-    /// The times of the frames count from it
-    first_received_at: Instant,
+    /// Starts at the first frame after the block before it, also when this
+    /// frame is a repeat
+    frames: PackedFrames,
     last_received_at: Instant,
 }
 
@@ -63,42 +55,9 @@ impl OpenBlock {
     fn new(first_sequence: u64, frame: &ObservedGrpcFrame) -> Self {
         Self {
             first_sequence,
-            frame_count: 0,
-            packed_frames: Vec::new(),
-            first_received_at: frame.received_at,
+            frames: PackedFrames::new(frame.received_at),
             last_received_at: frame.received_at,
         }
-    }
-
-    fn duration_until(&self, time: Instant) -> Duration {
-        time.saturating_duration_since(self.first_received_at)
-    }
-
-    /// False when the frame must start a new block
-    fn has_space_for(&self, frame: &ObservedGrpcFrame, limits: &GrpcFrameLimits) -> bool {
-        let packed_bytes = self.packed_frames.len() + FRAME_HEADER_BYTES + frame.bytes.len();
-        let duration = self.duration_until(frame.received_at);
-        let pause = frame
-            .received_at
-            .saturating_duration_since(self.last_received_at);
-
-        self.frame_count < limits.maximum_frames_per_block
-            && zstd::zstd_safe::compress_bound(packed_bytes) <= limits.maximum_block_bytes
-            && duration < MAXIMUM_BLOCK_DURATION
-            && pause <= Duration::from_millis(limits.stale_after_milliseconds)
-    }
-
-    fn add(&mut self, frame: &ObservedGrpcFrame) {
-        // The limits of a block are far below the maximum of both numbers
-        let offset_milliseconds =
-            u32::try_from(self.duration_until(frame.received_at).as_millis()).unwrap_or(u32::MAX);
-        let byte_count = u32::try_from(frame.bytes.len()).unwrap_or(u32::MAX);
-        self.packed_frames
-            .extend_from_slice(&offset_milliseconds.to_le_bytes());
-        self.packed_frames
-            .extend_from_slice(&byte_count.to_le_bytes());
-        self.packed_frames.extend_from_slice(&frame.bytes);
-        self.frame_count += 1;
     }
 }
 
@@ -118,37 +77,37 @@ impl GrpcFrameBlock {
         self.frame_count
     }
 
-    /// The times count back from the time of the upload. Thus a correction
-    /// of the clock of the computer does not change the distance between
-    /// them, and SAM can correct all of them with `sent_at`.
-    ///
-    /// None when the clock of the computer has a year without 4 digits.
-    pub(crate) fn to_content(
+    /// None when the clock of the computer has a year without 4 digits
+    pub(crate) fn to_message(
         &self,
+        id: MessageId,
         connector: &ConnectorDefinition,
         now: Instant,
         sent_at: DateTime<Utc>,
-    ) -> Option<GrpcFrameBlockContent> {
-        let to_clock_time = |time: Instant| {
-            IsoDateTime::from_date_time(sent_at - now.saturating_duration_since(time))
-        };
-        Some(GrpcFrameBlockContent {
+    ) -> Option<BinaryUpMessage> {
+        let content = GrpcFrameBlockDescription {
             connector_id: connector.id,
             connector_version: connector.version,
             game: (*self.game).clone(),
             stream_id: self.stream_id.clone(),
             first_sequence: self.first_sequence,
             frame_count: self.frame_count,
-            started_at: to_clock_time(self.first_received_at)?,
-            observed_until: to_clock_time(self.last_received_at)?,
-            sent_at: IsoDateTime::from_date_time(sent_at)?,
-            frames: self.frames.clone(),
-        })
+            started_at: to_clock_time(self.first_received_at, now, sent_at)?,
+            observed_until: to_clock_time(self.last_received_at, now, sent_at)?,
+            sent_at: to_clock_time(now, now, sent_at)?,
+        };
+        Some(BinaryUpMessage::grpc_frame_block(
+            id,
+            content,
+            self.frames.clone(),
+        ))
     }
 }
 
 pub(crate) struct GrpcBlockQueue {
     limits: GrpcFrameLimits,
+    /// The length of a block
+    block_duration: Duration,
     stream: Option<Stream>,
     open_block: Option<OpenBlock>,
     /// The oldest block first
@@ -164,9 +123,10 @@ pub(crate) struct GrpcBlockQueue {
 }
 
 impl GrpcBlockQueue {
-    pub(crate) fn new(limits: &GrpcFrameLimits) -> Self {
+    pub(crate) fn new(limits: &GrpcFrameLimits, block_duration: Duration) -> Self {
         Self {
             limits: limits.clone(),
+            block_duration,
             stream: None,
             open_block: None,
             waiting_blocks: VecDeque::new(),
@@ -196,7 +156,7 @@ impl GrpcBlockQueue {
         let has_space = self
             .open_block
             .as_ref()
-            .is_none_or(|block| block.has_space_for(frame, &self.limits));
+            .is_none_or(|block| self.has_space_in(block, frame));
         if !is_same_stream || !has_space {
             self.close_open_block();
             // SAM can read each block without the block before it, because
@@ -213,14 +173,6 @@ impl GrpcBlockQueue {
             });
         }
 
-        let is_repeat = self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| stream.last_frame_bytes.as_ref() == Some(&frame.bytes));
-        if !is_repeat {
-            self.end_unchanged_block(frame.received_at);
-        }
-
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
@@ -228,13 +180,31 @@ impl GrpcBlockQueue {
             .open_block
             .get_or_insert_with(|| OpenBlock::new(stream.next_sequence, frame));
         block.last_received_at = frame.received_at;
-        if is_repeat {
+        if stream.last_frame_bytes.as_ref() == Some(&frame.bytes) {
             self.repeated_count += 1;
             return;
         }
-        block.add(frame);
+        block.frames.add(frame);
         stream.next_sequence += 1;
         stream.last_frame_bytes = Some(frame.bytes.clone());
+    }
+
+    /// False when the frame must start a new block
+    fn has_space_in(&self, block: &OpenBlock, frame: &ObservedGrpcFrame) -> bool {
+        let packed_bytes = block.frames.byte_count() + packed_length(frame);
+        let pause = frame
+            .received_at
+            .saturating_duration_since(block.last_received_at);
+
+        block.frames.frame_count() < self.limits.maximum_frames_per_block
+            && fits_compressed(packed_bytes, self.limits.maximum_block_bytes)
+            && frame.received_at < self.end_of(block)
+            && pause <= Duration::from_millis(self.limits.stale_after_milliseconds)
+    }
+
+    /// The time when the open block goes up
+    fn end_of(&self, block: &OpenBlock) -> Instant {
+        block.frames.started_at() + self.block_duration
     }
 
     /// The gap in the numbers tells SAM that a frame is missing
@@ -244,28 +214,6 @@ impl GrpcBlockQueue {
         if let Some(stream) = self.stream.as_mut() {
             stream.next_sequence += 1;
         }
-    }
-
-    /// A new frame starts a block with frames. The block without frames
-    /// before it goes up only when it is as long as the interval. A shorter
-    /// one tells nothing new: SAM accepts a pause of this time.
-    fn end_unchanged_block(&mut self, now: Instant) {
-        let Some(block) = self
-            .open_block
-            .as_ref()
-            .filter(|block| block.frame_count == 0)
-        else {
-            return;
-        };
-        if block.duration_until(now) < self.unchanged_interval() {
-            self.open_block = None;
-        } else {
-            self.close_open_block();
-        }
-    }
-
-    fn unchanged_interval(&self) -> Duration {
-        Duration::from_millis(self.limits.unchanged_interval_milliseconds)
     }
 
     fn forget_last_frame(&mut self) {
@@ -279,26 +227,19 @@ impl GrpcBlockQueue {
         let (Some(block), Some(stream)) = (self.open_block.take(), self.stream.as_ref()) else {
             return;
         };
-        let frames = if block.frame_count == 0 {
-            Bytes::new()
-        } else {
-            match zstd::bulk::compress(&block.packed_frames, zstd::DEFAULT_COMPRESSION_LEVEL) {
-                // The vector has the capacity of the uncompressed frames
-                Ok(frames) => frames.into_boxed_slice().into(),
-                Err(_) => {
-                    self.dropped.not_compressed += block.frame_count as u64;
-                    self.forget_last_frame();
-                    return;
-                }
-            }
+        let frame_count = block.frames.frame_count();
+        let Ok(frames) = block.frames.compress() else {
+            self.dropped.not_compressed += frame_count as u64;
+            self.forget_last_frame();
+            return;
         };
 
         self.waiting_blocks.push_back(GrpcFrameBlock {
             stream_id: stream.id.clone(),
             game: Arc::clone(&stream.game),
             first_sequence: block.first_sequence,
-            frame_count: block.frame_count,
-            first_received_at: block.first_received_at,
+            frame_count,
+            first_received_at: block.frames.started_at(),
             last_received_at: block.last_received_at,
             frames,
         });
@@ -320,7 +261,11 @@ impl GrpcBlockQueue {
             .waiting_blocks
             .iter()
             .map(|block| block.frame_count)
-            .chain(self.open_block.as_ref().map(|block| block.frame_count))
+            .chain(
+                self.open_block
+                    .as_ref()
+                    .map(|block| block.frames.frame_count()),
+            )
             .any(|frame_count| frame_count > 0);
         if removed_frame_count > 0 && !has_later_frames {
             // SAM does not get the last frame
@@ -336,13 +281,7 @@ impl GrpcBlockQueue {
         if let Some(block) = self.waiting_blocks.front() {
             return Some(block.first_received_at);
         }
-        self.open_block.as_ref().map(|block| {
-            if block.frame_count > 0 {
-                block.first_received_at
-            } else {
-                block.first_received_at + self.unchanged_interval()
-            }
-        })
+        self.open_block.as_ref().map(|block| self.end_of(block))
     }
 
     /// The oldest block. Closes the open block when no other block waits.
@@ -392,7 +331,10 @@ impl GrpcBlockQueue {
             .chain(self.sent_block.take().map(|(_, block)| block))
             .map(|block| block.frame_count)
             .sum();
-        let open_count = self.open_block.take().map_or(0, |block| block.frame_count);
+        let open_count = self
+            .open_block
+            .take()
+            .map_or(0, |block| block.frames.frame_count());
         self.dropped.not_permitted += (waiting_count + open_count) as u64;
         self.stream = None;
         self.log_dropped();
@@ -426,45 +368,9 @@ impl GrpcBlockQueue {
 
 #[cfg(test)]
 mod tests {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-    use serde_json::Value;
-
+    use super::super::packed_frames::test_support::{TestGame, unpack};
     use super::*;
     use crate::protocol::{ConnectorId, SharedDefinitions};
-
-    const BLOCK_CASES: &str =
-        include_str!("../../../../shared/fixtures/grpc-frame-blocks/cases.json");
-
-    /// Above the bytes of each block of the tests
-    const MAXIMUM_UNPACKED_BYTES: usize = 4_000_000;
-
-    /// A game whose frames arrive at the given times
-    struct TestGame {
-        game: Arc<GameContext>,
-        first_received_at: Instant,
-    }
-
-    impl TestGame {
-        fn new() -> Self {
-            Self {
-                game: Arc::new(GameContext::default()),
-                first_received_at: Instant::now(),
-            }
-        }
-
-        fn at(&self, milliseconds: u64) -> Instant {
-            self.first_received_at + Duration::from_millis(milliseconds)
-        }
-
-        fn frame(&self, milliseconds: u64, bytes: impl Into<Bytes>) -> ObservedGrpcFrame {
-            ObservedGrpcFrame {
-                game: Arc::clone(&self.game),
-                bytes: bytes.into(),
-                received_at: self.at(milliseconds),
-            }
-        }
-    }
 
     /// The content of a block, with the time of each frame after the start of
     /// the block and its first byte
@@ -477,32 +383,12 @@ mod tests {
         frames: Vec<(u32, u8)>,
     }
 
-    fn unpack(mut packed: &[u8]) -> Vec<(u32, Vec<u8>)> {
-        let mut frames = Vec::new();
-        while !packed.is_empty() {
-            let (header, rest) = packed.split_at(FRAME_HEADER_BYTES);
-            let (offset, length) = header.split_at(4);
-            let length = u32::from_le_bytes(length.try_into().unwrap());
-            let (bytes, rest) = rest.split_at(usize::try_from(length).unwrap());
-            frames.push((
-                u32::from_le_bytes(offset.try_into().unwrap()),
-                bytes.to_vec(),
-            ));
-            packed = rest;
-        }
-        frames
-    }
-
     fn read(game: &TestGame, block: &GrpcFrameBlock) -> ReadBlock {
-        let frames = if block.frames.is_empty() {
-            Vec::new()
-        } else {
-            unpack(&zstd::bulk::decompress(&block.frames, MAXIMUM_UNPACKED_BYTES).unwrap())
-        };
+        let frames = unpack(&block.frames);
         assert_eq!(frames.len(), block.frame_count);
         ReadBlock {
             first_sequence: block.first_sequence,
-            started_at: (block.first_received_at - game.first_received_at).as_millis(),
+            started_at: (block.first_received_at - game.at(0)).as_millis(),
             duration: (block.last_received_at - block.first_received_at).as_millis(),
             frames: frames
                 .into_iter()
@@ -518,54 +404,39 @@ mod tests {
             .clone()
     }
 
+    fn block_queue(limits: &GrpcFrameLimits) -> GrpcBlockQueue {
+        GrpcBlockQueue::new(
+            limits,
+            Duration::from_millis(limits.history_block_milliseconds),
+        )
+    }
+
     /// All blocks, as after a reconnect
     fn take_all(queue: &mut GrpcBlockQueue, now: Instant) -> Vec<GrpcFrameBlock> {
         std::iter::from_fn(|| queue.take_next(now)).collect()
     }
 
-    #[test]
-    fn packs_the_frames_like_the_shared_test_data() {
-        let cases: Value = serde_json::from_str(BLOCK_CASES).unwrap();
-        for case in cases["cases"].as_array().unwrap() {
-            let decode = |value: &Value| STANDARD.decode(value.as_str().unwrap()).unwrap();
-            let packed = decode(&case["packed"]);
-            let game = TestGame::new();
-            let mut block = OpenBlock::new(0, &game.frame(0, vec![0]));
-            for frame in case["frames"].as_array().unwrap() {
-                let milliseconds = frame["offset_milliseconds"].as_u64().unwrap();
-                block.add(&game.frame(milliseconds, decode(&frame["bytes"])));
-            }
-
-            assert_eq!(block.packed_frames, packed, "{}", case["description"]);
-            assert_eq!(
-                zstd::bulk::decompress(&decode(&case["block"]), MAXIMUM_UNPACKED_BYTES).unwrap(),
-                packed,
-                "{}",
-                case["description"]
-            );
-        }
-    }
-
-    /// The live upload: the new frames go up at once, and the repeats give a
-    /// block without frames after the interval
+    /// The blocks with a connection: a block goes up at the end of its time,
+    /// also when it has only repeats
     #[test]
     fn a_game_that_repeats_its_frame_gives_a_block_without_frames() {
         let limits = limits();
-        let interval = limits.unchanged_interval_milliseconds;
+        let block_end = limits.history_block_milliseconds;
+        assert!(block_end < limits.stale_after_milliseconds);
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits);
+        let mut queue = block_queue(&limits);
 
-        for (milliseconds, byte) in [(0, 1), (50, 1), (100, 2), (150, 1), (200, 1)] {
+        for (milliseconds, byte) in [(0, 1), (50, 1), (100, 2), (150, 1), (block_end - 50, 1)] {
             queue.push(&game.frame(milliseconds, vec![byte]));
         }
-        assert!(queue.next_block_at().unwrap() <= game.at(0));
-        let block = queue.take_next(game.at(200)).unwrap();
+        assert_eq!(queue.next_block_at(), Some(game.at(block_end)));
+        let block = queue.take_next(game.at(block_end)).unwrap();
         assert_eq!(
             read(&game, &block),
             ReadBlock {
                 first_sequence: 0,
                 started_at: 0,
-                duration: 200,
+                duration: u128::from(block_end) - 50,
                 frames: vec![(0, 1), (100, 2), (150, 1)],
             }
         );
@@ -573,30 +444,33 @@ mod tests {
         // Only one block at a time waits for its `ack`
         let message_id = MessageId::generate();
         queue.mark_sent(message_id.clone(), block);
-        queue.push(&game.frame(250, vec![1]));
+        queue.push(&game.frame(block_end, vec![1]));
         assert_eq!(queue.next_block_at(), None);
         assert!(queue.take_sent(&MessageId::generate()).is_none());
         assert!(queue.take_sent(&message_id).is_some());
 
-        assert_eq!(queue.next_block_at(), Some(game.at(250 + interval)));
-        queue.push(&game.frame(250 + interval, vec![1]));
-        let block = queue.take_next(game.at(250 + interval)).unwrap();
+        let unchanged_end = 2 * block_end;
+        assert_eq!(queue.next_block_at(), Some(game.at(unchanged_end)));
+        queue.push(&game.frame(unchanged_end - 50, vec![1]));
+        let block = queue.take_next(game.at(unchanged_end)).unwrap();
         assert_eq!(
             read(&game, &block),
             ReadBlock {
                 first_sequence: 3,
-                started_at: 250,
-                duration: u128::from(interval),
+                started_at: u128::from(block_end),
+                duration: u128::from(block_end) - 50,
                 frames: Vec::new(),
             }
         );
 
-        // A new frame soon after the repeats starts its own block
-        queue.push(&game.frame(interval + 300, vec![1]));
-        queue.push(&game.frame(interval + 350, vec![2]));
-        let block = queue.take_next(game.at(interval + 350)).unwrap();
+        // A new frame goes into the block of the repeats before it
+        queue.push(&game.frame(unchanged_end, vec![1]));
+        queue.push(&game.frame(unchanged_end + 100, vec![2]));
+        let next_block_at = unchanged_end + block_end;
+        assert_eq!(queue.next_block_at(), Some(game.at(next_block_at)));
+        let block = queue.take_next(game.at(next_block_at)).unwrap();
         assert_eq!(read(&game, &block).first_sequence, 3);
-        assert_eq!(read(&game, &block).frames, [(0, 2)]);
+        assert_eq!(read(&game, &block).frames, [(100, 2)]);
         assert!(!queue.has_blocks());
     }
 
@@ -606,7 +480,7 @@ mod tests {
         let limits = limits();
         let buffer = limits.buffer_milliseconds;
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits);
+        let mut queue = block_queue(&limits);
         let end = buffer + 120_000;
 
         let mut sent_frame = 0_u32;
@@ -626,7 +500,8 @@ mod tests {
         }
         assert_eq!(expected_sequence, u64::from(sent_frame));
         let kept_milliseconds = end - first_sequence * 50;
-        assert!(kept_milliseconds <= buffer && kept_milliseconds > buffer - 20_000);
+        let block_end = limits.history_block_milliseconds;
+        assert!(kept_milliseconds <= buffer && kept_milliseconds >= buffer - block_end);
     }
 
     /// The game stays in the main menu during a long time without a
@@ -636,7 +511,7 @@ mod tests {
     fn each_block_of_a_long_interruption_has_the_current_frame() {
         let limits = limits();
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits);
+        let mut queue = block_queue(&limits);
         let end = limits.buffer_milliseconds + 120_000;
         for milliseconds in (0..end).step_by(1_000) {
             queue.push(&game.frame(milliseconds, vec![1]));
@@ -644,7 +519,8 @@ mod tests {
 
         let blocks = take_all(&mut queue, game.at(end));
         assert!(blocks[0].first_sequence > 0);
-        assert!(blocks.len() <= 11);
+        let maximum_count = limits.buffer_milliseconds / limits.history_block_milliseconds + 1;
+        assert!(blocks.len() as u64 <= maximum_count);
         for block in &blocks {
             assert_eq!(read(&game, block).frames, [(0, 1)]);
         }
@@ -653,7 +529,7 @@ mod tests {
     #[test]
     fn a_resend_has_the_same_numbers_and_goes_before_the_newer_frames() {
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits());
+        let mut queue = block_queue(&limits());
         queue.push(&game.frame(0, vec![1]));
         let block = queue.take_next(game.at(0)).unwrap();
         queue.mark_sent(MessageId::generate(), block);
@@ -697,19 +573,21 @@ mod tests {
     fn the_times_of_a_block_count_back_from_its_upload() {
         let definitions = SharedDefinitions::load().unwrap();
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(definitions.grpc_frame_limits());
+        let mut queue = block_queue(definitions.grpc_frame_limits());
         queue.push(&game.frame(0, vec![1]));
         queue.push(&game.frame(250, vec![2]));
 
         let block = queue.take_next(game.at(60_000)).unwrap();
-        let content = block
-            .to_content(
+        let message = block
+            .to_message(
+                MessageId::generate(),
                 definitions.connector(ConnectorId::Grpc),
                 game.at(60_000),
                 "2026-11-29T09:53:10.500Z".parse().unwrap(),
             )
             .unwrap();
-        let content = serde_json::to_value(content).unwrap();
+        let header = serde_json::to_value(message.header).unwrap();
+        let content = &header["content"];
         assert_eq!(content["started_at"], "2026-11-29T09:52:10.500Z");
         assert_eq!(content["observed_until"], "2026-11-29T09:52:10.750Z");
         assert_eq!(content["sent_at"], "2026-11-29T09:53:10.500Z");
@@ -720,7 +598,7 @@ mod tests {
     fn a_block_stays_below_the_limit_of_its_bytes() {
         let limits = limits();
         let game = TestGame::new();
-        let mut queue = GrpcBlockQueue::new(&limits);
+        let mut queue = block_queue(&limits);
         for milliseconds in 0..200 {
             let mut bytes = vec![0; limits.maximum_frame_bytes];
             getrandom::fill(&mut bytes).unwrap();

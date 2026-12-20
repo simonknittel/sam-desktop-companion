@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::protocol::RelayLimits;
+use crate::protocol::{RelayLimits, SharedDefinitions};
 
 /// `CHANNEL_CLIENT_LIMITS` of the browser runtime
 /// (`packages/remote-control-program-runtime/src/channel/channelLimits.ts` of
@@ -41,6 +41,11 @@ mod relay_service {
 
     pub const ANNOUNCE_BURST_SIZE: u32 = 5;
 }
+
+/// The longest wait for the `ack` of the last frame blocks, before the channel
+/// closes its connection. It is shorter than the time that the program waits
+/// for the runtime at a quit (`QUIT_TIMEOUT` of `companion.rs`).
+pub(super) const LAST_GRPC_BLOCKS_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(super) use browser_runtime::TOKEN_REQUEST_TIMEOUT;
 pub(super) use relay_service::{ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL};
@@ -82,10 +87,13 @@ pub struct ChannelTimings {
     /// answer of the page before) to the answer, also while the channel
     /// waits for the rate or for a reconnect
     pub key_page_timeout: Duration,
+    /// The length of a frame block of the gRPC connector
+    pub grpc_history_block_duration: Duration,
 }
 
 impl ChannelTimings {
-    pub fn new(relay_limits: &RelayLimits) -> Self {
+    pub fn new(definitions: &SharedDefinitions) -> Self {
+        let relay_limits = definitions.relay_limits();
         Self {
             token_renewal_interval: Duration::from_millis(
                 relay_limits.token_renewal_interval_milliseconds,
@@ -100,6 +108,9 @@ impl ChannelTimings {
             first_reconnect_delay: browser_runtime::FIRST_RECONNECT_DELAY,
             maximum_reconnect_delay: browser_runtime::MAXIMUM_RECONNECT_DELAY,
             key_page_timeout: browser_runtime::KEY_PAGE_TIMEOUT,
+            grpc_history_block_duration: Duration::from_millis(
+                definitions.grpc_frame_limits().history_block_milliseconds,
+            ),
         }
     }
 

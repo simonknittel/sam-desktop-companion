@@ -1,23 +1,24 @@
-//! Reads the text of one WebSocket message of a runtime with the same
-//! result as the Zod schema of `protocol.ts` (`parseUpMessage`), with the
+//! Reads one WebSocket message of a runtime with the same result as the Zod
+//! schemas of SAM (`parseUpMessage` and `parseBinaryUpMessage`), with the
 //! rules of `parse.rs`. Only the tests need it: they check the messages of
 //! the shared test data.
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 
+use super::binary_messages::{
+    BinaryUpMessage, BinaryUpMessageHeader, GrpcFrameBlockDescription, GrpcLiveFramesDescription,
+};
 use super::definitions::SharedDefinitions;
 use super::enums::{ActionResult, CapabilityId, ConnectorId, RuntimeKind, UpMessageType};
 use super::messages::{
     ActionResultContent, ActionRule, AnnounceContent, AnnouncedCapability, AnnouncedConnector,
     CapabilityRule, ConnectorRule, FeedEntriesContent, FeedEntriesSource,
-    FeedEntryKeysRequestContent, GameContext, GrpcFrameBlockContent, HeartbeatContent,
-    HelloContent, LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
+    FeedEntryKeysRequestContent, GameContext, HeartbeatContent, HelloContent,
+    LocalAccessLayerSummary, LogEntry, TokenRenewalContent, UpMessage, UpMessageBody,
 };
 use super::parse::{
     FieldNotValid, FieldResult, MessageParseError, array, checked_text, each, field, int32,
-    integer_value, nullable, object, optional, parse_envelope, protocol_enum, text,
+    int32_in_range, integer_value, nullable, object, optional, parse_envelope, protocol_enum, text,
     text_with_length,
 };
 use super::values::{
@@ -25,6 +26,9 @@ use super::values::{
     RuntimeId, RuntimeVersion,
 };
 use crate::log_file::{HeaderField, LogFileRules, ValueCheck};
+
+/// The limit of the header of a binary message
+pub(super) const MAXIMUM_BINARY_HEADER_BYTES: usize = 4_096;
 
 /// Far above the catalog. The limits bound the work for one message.
 pub(super) const MAXIMUM_ANNOUNCED_CONNECTORS: usize = 16;
@@ -275,59 +279,6 @@ fn parse_feed_entry_keys_request(
     })
 }
 
-/// Base64 with the padding, of a maximum of `maximum_frame_bytes`
-/// `z.int().min(0)`
-fn sequence(value: &Value) -> FieldResult<u64> {
-    value.as_u64().ok_or(FieldNotValid)
-}
-
-/// The connector is `z.literal("grpc")`
-fn parse_grpc_frame_block(
-    content: &Map<String, Value>,
-    definitions: &SharedDefinitions,
-    rules: &LogFileRules,
-) -> FieldResult<GrpcFrameBlockContent> {
-    let connector_id = protocol_enum(
-        field(content, "connector_id")?,
-        ConnectorId::from_protocol_value,
-    )?;
-    let limits = definitions.grpc_frame_limits();
-    let frame_count =
-        usize::try_from(int32(field(content, "frame_count")?, 0)?).map_err(|_| FieldNotValid)?;
-    let frames = STANDARD
-        .decode(text(field(content, "frames")?)?)
-        .map_err(|_| FieldNotValid)?;
-    if connector_id != ConnectorId::Grpc
-        || frame_count > limits.maximum_frames_per_block
-        || frames.len() > limits.maximum_block_bytes
-        || frames.is_empty() != (frame_count == 0)
-    {
-        return Err(FieldNotValid);
-    }
-
-    let time = |name| checked_text(field(content, name)?, IsoDateTime::parse);
-    Ok(GrpcFrameBlockContent {
-        connector_id,
-        connector_version: int32(field(content, "connector_version")?, 1)?,
-        game: GameContext {
-            game_environment: header_value(content, HeaderField::GameEnvironment, rules)?,
-            game_build: header_value(content, HeaderField::GameBuild, rules)?,
-            game_version: checked_value(
-                content,
-                "game_version",
-                rules.header_rule.game_version_check(),
-            )?,
-        },
-        stream_id: checked_text(field(content, "stream_id")?, GrpcStreamId::parse)?,
-        first_sequence: sequence(field(content, "first_sequence")?)?,
-        frame_count,
-        started_at: time("started_at")?,
-        observed_until: time("observed_until")?,
-        sent_at: time("sent_at")?,
-        frames: frames.into(),
-    })
-}
-
 fn parse_up_body(
     message_type: UpMessageType,
     content: &Map<String, Value>,
@@ -346,9 +297,6 @@ fn parse_up_body(
         }
         UpMessageType::FeedEntryKeysRequest => {
             UpMessageBody::FeedEntryKeysRequest(parse_feed_entry_keys_request(content)?)
-        }
-        UpMessageType::GrpcFrameBlock => {
-            UpMessageBody::GrpcFrameBlock(parse_grpc_frame_block(content, definitions, rules)?)
         }
         UpMessageType::ActionResult => UpMessageBody::ActionResult(parse_action_result(content)?),
     })
@@ -372,5 +320,118 @@ pub(crate) fn parse_up_message(
         id: envelope.id,
         protocol_version: envelope.protocol_version,
         body,
+    })
+}
+
+/// `z.int().min(0)`
+fn sequence(value: &Value) -> FieldResult<u64> {
+    value.as_u64().ok_or(FieldNotValid)
+}
+
+fn time(content: &Map<String, Value>, name: &str) -> FieldResult<IsoDateTime> {
+    checked_text(field(content, name)?, IsoDateTime::parse)
+}
+
+/// `z.int32().min(minimum).max(maximum)`
+fn frame_count(content: &Map<String, Value>, minimum: u32, maximum: usize) -> FieldResult<usize> {
+    let maximum = u32::try_from(maximum).map_err(|_| FieldNotValid)?;
+    let count = int32_in_range(field(content, "frame_count")?, minimum, maximum)?;
+    usize::try_from(count).map_err(|_| FieldNotValid)
+}
+
+/// `grpcFrameContextSchema`
+fn parse_grpc_frame_context(
+    content: &Map<String, Value>,
+    rules: &LogFileRules,
+) -> FieldResult<(u32, GameContext)> {
+    // `z.literal("grpc")`
+    if field(content, "connector_id")? != ConnectorId::Grpc.as_str() {
+        return Err(FieldNotValid);
+    }
+    let game = GameContext {
+        game_environment: header_value(content, HeaderField::GameEnvironment, rules)?,
+        game_build: header_value(content, HeaderField::GameBuild, rules)?,
+        game_version: checked_value(
+            content,
+            "game_version",
+            rules.header_rule.game_version_check(),
+        )?,
+    };
+    Ok((int32(field(content, "connector_version")?, 1)?, game))
+}
+
+fn parse_binary_header(
+    header: &Map<String, Value>,
+    definitions: &SharedDefinitions,
+    rules: &LogFileRules,
+) -> FieldResult<(BinaryUpMessageHeader, usize)> {
+    let limits = definitions.grpc_frame_limits();
+    let content = object(field(header, "content")?)?;
+    let (connector_version, game) = parse_grpc_frame_context(content, rules)?;
+
+    match text(field(header, "type")?)? {
+        "grpc_frame_block" => {
+            let frame_count = frame_count(content, 0, limits.maximum_frames_per_block)?;
+            let header = BinaryUpMessageHeader::GrpcFrameBlock {
+                id: checked_text(field(header, "id")?, MessageId::parse)?,
+                protocol_version: int32(field(header, "protocol_version")?, 1)?,
+                content: GrpcFrameBlockDescription {
+                    connector_id: ConnectorId::Grpc,
+                    connector_version,
+                    game,
+                    stream_id: checked_text(field(content, "stream_id")?, GrpcStreamId::parse)?,
+                    first_sequence: sequence(field(content, "first_sequence")?)?,
+                    frame_count,
+                    started_at: time(content, "started_at")?,
+                    observed_until: time(content, "observed_until")?,
+                    sent_at: time(content, "sent_at")?,
+                },
+            };
+            Ok((header, frame_count))
+        }
+        "grpc_live_frames" => {
+            let frame_count = frame_count(content, 1, limits.maximum_frames_per_live_message)?;
+            let header = BinaryUpMessageHeader::GrpcLiveFrames {
+                content: GrpcLiveFramesDescription {
+                    connector_id: ConnectorId::Grpc,
+                    connector_version,
+                    game,
+                    frame_count,
+                    started_at: time(content, "started_at")?,
+                    sent_at: time(content, "sent_at")?,
+                },
+            };
+            Ok((header, frame_count))
+        }
+        _ => Err(FieldNotValid),
+    }
+}
+
+/// Reads one binary WebSocket message of a runtime
+pub(super) fn parse_binary_up_message(
+    message: &[u8],
+    definitions: &SharedDefinitions,
+    rules: &LogFileRules,
+) -> FieldResult<BinaryUpMessage> {
+    let (header_length, rest) = message.split_first_chunk::<4>().ok_or(FieldNotValid)?;
+    let header_length =
+        usize::try_from(u32::from_le_bytes(*header_length)).map_err(|_| FieldNotValid)?;
+    if header_length > MAXIMUM_BINARY_HEADER_BYTES {
+        return Err(FieldNotValid);
+    }
+    let (header, frames) = rest.split_at_checked(header_length).ok_or(FieldNotValid)?;
+
+    let header: Value = serde_json::from_slice(header).map_err(|_| FieldNotValid)?;
+    let (header, frame_count) = parse_binary_header(object(&header)?, definitions, rules)?;
+    // A message has bytes exactly when it has frames
+    if frames.len() > definitions.grpc_frame_limits().maximum_block_bytes
+        || frames.is_empty() != (frame_count == 0)
+    {
+        return Err(FieldNotValid);
+    }
+
+    Ok(BinaryUpMessage {
+        header,
+        frames: frames.to_vec().into(),
     })
 }

@@ -424,7 +424,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     let layer = Arc::new(Mutex::new(layer));
     let timings = configuration
         .timings
-        .unwrap_or_else(|| RuntimeTimings::new(definitions.relay_limits()));
+        .unwrap_or_else(|| RuntimeTimings::new(&definitions));
     let folder_state = configuration
         .installation_folder
         .map_or(InstallationFolderState::NotSelected, check_folder_state);

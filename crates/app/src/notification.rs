@@ -1,4 +1,5 @@
-//! The notifications of the operating system while the window is closed.
+//! The notifications of the operating system while the owner does not see the
+//! window.
 //!
 //! - Windows: a toast through WinRT. A program without a package needs an
 //!   AppUserModelID with a display name and an icon in the registry of the
@@ -18,6 +19,8 @@ use std::path::Path;
 use companion_core::settings::SamAddress;
 use companion_core::update::ReleaseVersion;
 
+use crate::texts::UPDATE_NECESSARY_TEXT;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notification {
     /// The first run in the background: the window closed, or the program
@@ -30,6 +33,9 @@ pub enum Notification {
     /// A new version is available while the window is closed. A click opens
     /// the window with the offer (Windows).
     UpdateAvailable(ReleaseVersion),
+    /// The relay service refused this version of the program. A click opens
+    /// the window with the button of the update (Windows).
+    UpdateNecessary,
 }
 
 impl Notification {
@@ -40,6 +46,7 @@ impl Notification {
             Self::UpdateAvailable(version) => {
                 format!("Version {version} des SAM Desktop Companion ist verfügbar.").into()
             }
+            Self::UpdateNecessary => UPDATE_NECESSARY_TEXT.into(),
         }
     }
 
@@ -59,6 +66,9 @@ impl Notification {
             }
             Self::UpdateAvailable(_) => {
                 "Öffne das Fenster über das Symbol im Infobereich, um das Update zu installieren."
+            }
+            Self::UpdateNecessary => {
+                "Öffne den SAM Desktop Companion, um das Update zu installieren."
             }
         }
     }

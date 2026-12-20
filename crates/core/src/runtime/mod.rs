@@ -61,7 +61,7 @@ use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
 use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
-use crate::protocol::{DefinitionsError, RelayLimits, RuntimeId, RuntimeVersion};
+use crate::protocol::{DefinitionsError, RuntimeId, RuntimeVersion, SharedDefinitions};
 
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
@@ -96,10 +96,10 @@ pub struct RuntimeTimings {
 }
 
 impl RuntimeTimings {
-    pub fn new(relay_limits: &RelayLimits) -> Self {
+    pub fn new(definitions: &SharedDefinitions) -> Self {
         Self {
             read_interval: LOG_FOLDER_READ_INTERVAL,
-            channel: ChannelTimings::new(relay_limits),
+            channel: ChannelTimings::new(definitions),
             grpc: GrpcTimings::new(),
         }
     }

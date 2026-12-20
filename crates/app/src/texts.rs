@@ -56,6 +56,10 @@ pub fn shown_close_reason(channel: &ChannelState) -> Option<ChannelCloseReason> 
         .flatten()
 }
 
+/// The note in the window, and the title of the notification of the operating
+/// system
+pub const UPDATE_NECESSARY_TEXT: &str = "Update für den SAM Desktop Companion erforderlich";
+
 /// Why the app or the relay refused or closed the connection
 pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str) {
     match reason {
@@ -64,10 +68,7 @@ pub fn close_reason_note(reason: ChannelCloseReason) -> (NoteTone, &'static str)
                 NoteTone::Info,
                 "Die Anmeldung beim Relay ist abgelaufen. Die Verbindung wird neu aufgebaut.",
             ),
-            RelayCloseReason::UpdateNecessary => (
-                NoteTone::Warning,
-                "Diese Version des Desktop Companion ist zu alt. Hole dir eine neue Version, um wieder hochzuladen.",
-            ),
+            RelayCloseReason::UpdateNecessary => (NoteTone::Warning, UPDATE_NECESSARY_TEXT),
             RelayCloseReason::ProtocolVersionTooNew => (
                 NoteTone::Error,
                 "Das Relay unterstützt diese Version des Desktop Companion noch nicht. Versuche es später erneut.",

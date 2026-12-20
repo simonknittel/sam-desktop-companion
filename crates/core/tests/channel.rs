@@ -48,6 +48,13 @@ const SETTLE_TIME: Duration = Duration::from_millis(300);
 /// without a wait for the rate
 const KEY_PAGE_TIMEOUT: Duration = Duration::from_millis(600);
 
+/// Much shorter than in the protocol, thus a frame goes up soon
+const SHORT_HISTORY_BLOCK_DURATION: Duration = Duration::from_millis(50);
+
+/// Longer than each test. Thus a block goes up only for a different reason
+/// than its length.
+const LONG_HISTORY_BLOCK_DURATION: Duration = Duration::from_secs(60);
+
 const RUNTIME_ID: &str = "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10";
 const RUNTIME_VERSION: &str = "1.0.0";
 
@@ -162,8 +169,13 @@ fn read_block(message: &ReceivedMessage) -> (u64, Vec<u8>) {
     let first_sequence = message.content["first_sequence"]
         .as_u64()
         .expect("a number");
-    let frames = common::frames_of_block(&message.content);
-    (first_sequence, frames.concat())
+    (first_sequence, message.frames.concat())
+}
+
+/// The bytes of the frames of a message of the live lane
+fn read_live_frames(message: &ReceivedMessage) -> Vec<u8> {
+    assert_eq!(message.message_type, "grpc_live_frames");
+    message.frames.concat()
 }
 
 fn get_line_numbers(message: &ReceivedMessage) -> Vec<u64> {
@@ -269,17 +281,25 @@ impl FakeRelayConnection {
                 .expect("a message in time")
                 .expect("an open connection")
                 .expect("a message");
-            if let Message::Text(text) = message {
-                return ReceivedMessage::parse(text.as_str());
+            if let Some(message) = ReceivedMessage::read(&message) {
+                return message;
             }
         }
     }
 
+    /// Like `receive()`, it answers the pings
     async fn assert_no_message(&mut self, duration: Duration) {
-        assert!(
-            timeout(duration, self.socket.next()).await.is_err(),
-            "the client sent a message"
-        );
+        let end = Instant::now() + duration;
+        while let Ok(message) = timeout_at(end, self.socket.next()).await {
+            let message = message.expect("an open connection").expect("a message");
+            if let Some(message) = ReceivedMessage::read(&message) {
+                panic!("the client sent a message: {message:?}");
+            }
+        }
+    }
+
+    async fn set_live_lane(&mut self, interval_milliseconds: Option<u32>) {
+        self.send(common::live_lane(interval_milliseconds)).await;
     }
 
     async fn send(&mut self, message: Message) {
@@ -322,8 +342,9 @@ struct TestChannel {
 impl TestChannel {
     fn spawn(relay: &FakeRelay, change_timings: impl FnOnce(&mut ChannelTimings)) -> Self {
         let definitions = Arc::clone(&relay.definitions);
-        let mut timings = ChannelTimings::new(definitions.relay_limits());
+        let mut timings = ChannelTimings::new(&definitions);
         timings.first_reconnect_delay = FIRST_RECONNECT_DELAY;
+        timings.grpc_history_block_duration = SHORT_HISTORY_BLOCK_DURATION;
         change_timings(&mut timings);
 
         let permissions = Arc::new(TestPermissions {
@@ -600,17 +621,23 @@ async fn sends_the_grpc_frames_again_after_a_refusal_and_after_a_lost_connection
     stream.send_frame(&channel, 3).await;
     let mut second_connection = relay.next_connection().await;
     second_connection.welcome().await;
-    for expected_block in [(0, vec![1]), (1, vec![2, 3])] {
+    for expected_block in [(0, vec![1]), (1, vec![2]), (2, vec![3])] {
         let block = second_connection.receive().await;
         assert_eq!(read_block(&block), expected_block);
         assert_eq!(block.content["stream_id"], upload.content["stream_id"]);
         second_connection.acknowledge(&block, None).await;
     }
 
-    // After a sign-out, nothing of the time before goes up
+    // The last frame before a sign-out goes up at once, also soon after the
+    // block before it. After the sign-out, nothing of the time before goes up.
     stream.send_frame(&channel, 4).await;
     channel.client.disconnect().await.expect("the channel runs");
     stream.send_frame(&channel, 5).await;
+    let last_block = timeout(SETTLE_TIME, second_connection.receive())
+        .await
+        .expect("the last block in time");
+    assert_eq!(read_block(&last_block), (3, vec![4]));
+    second_connection.acknowledge(&last_block, None).await;
     let mut third_connection = channel.connect(&mut relay).await;
     third_connection.assert_no_message(SETTLE_TIME).await;
     stream.send_frame(&channel, 6).await;
@@ -662,18 +689,21 @@ async fn stops_the_grpc_frames_until_the_next_connection_after_a_block_that_is_n
     assert_eq!(read_block(&upload), (0, vec![3]));
 }
 
-/// The last frames before the end of the game go up. The relay service
+/// The last frames before the end of the game go up at once. The relay service
 /// refuses the frames of a connector that is not in the announcement, thus
 /// the connector leaves the announcement after them.
 #[tokio::test]
 async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |_| {});
-    let stream = TestStream::new();
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.grpc_history_block_duration = LONG_HISTORY_BLOCK_DURATION;
+    });
     let mut connection = channel.connect(&mut relay).await;
-    stream.send_frame(&channel, 1).await;
+    TestStream::new().send_frame(&channel, 1).await;
+    // A new stream of the game ends the block of the stream before it
+    TestStream::new().send_frame(&channel, 2).await;
     let upload = connection.receive().await;
-    stream.send_frame(&channel, 2).await;
+    assert_eq!(read_block(&upload), (0, vec![1]));
 
     let announcement = channel.stop_game().await;
     // The game stops, and then the connection ends
@@ -686,10 +716,34 @@ async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     assert_eq!(read_block(&resend), read_block(&upload));
     second_connection.acknowledge(&resend, None).await;
     let last_block = second_connection.receive().await;
-    assert_eq!(read_block(&last_block), (1, vec![2]));
+    assert_eq!(read_block(&last_block), (0, vec![2]));
+    assert_ne!(last_block.content["stream_id"], resend.content["stream_id"]);
     second_connection.acknowledge(&last_block, None).await;
     let last_announcement = second_connection.receive().await;
     last_announcement.assert_content("announce", announcement);
+}
+
+/// At the end of the program, the block of the last seconds goes up. A relay
+/// service that does not answer does not stop the end.
+#[tokio::test]
+async fn the_open_grpc_block_goes_up_before_the_end_of_the_channel() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.grpc_history_block_duration = LONG_HISTORY_BLOCK_DURATION;
+    });
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+    stream.send_frame(&channel, 1).await;
+    stream.send_frame(&channel, 2).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+
+    drop(channel);
+    let block = connection.receive().await;
+    assert_eq!(read_block(&block), (0, vec![1, 2]));
+    let end = timeout(Duration::from_secs(2), connection.socket.next())
+        .await
+        .expect("the end of the connection in time");
+    assert!(matches!(end, Some(Ok(Message::Close(_)))));
 }
 
 /// The frames that are older than the buffer do not go up, and the connector
@@ -738,6 +792,185 @@ async fn removes_the_waiting_grpc_frames_when_the_owner_turns_off_the_upload() {
     stream.send_frame(&channel, 2).await;
     let block = second_connection.receive().await;
     assert_eq!(read_block(&block), (0, vec![2]));
+}
+
+/// The start, the change of the interval and the stop
+#[tokio::test]
+async fn the_live_lane_sends_the_changed_frames_at_the_interval_of_the_relay_service() {
+    let interval = Duration::from_millis(400);
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.grpc_history_block_duration = LONG_HISTORY_BLOCK_DURATION;
+    });
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+
+    // Without a viewer, nothing goes up before the end of the block. The
+    // start sends the last frame at once, also when it is old.
+    stream.send_frame(&channel, 1).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+    connection.set_live_lane(Some(400)).await;
+    let message = timeout(interval / 2, connection.receive())
+        .await
+        .expect("a message at once");
+    assert_eq!(read_live_frames(&message), [1]);
+
+    // A repeat gives no message. The first changed frame after a quiet phase
+    // goes up at once, and the next ones together after the interval.
+    stream.send_frame(&channel, 1).await;
+    connection.assert_no_message(interval * 5 / 4).await;
+    let changed_at = Instant::now();
+    stream.send_frame(&channel, 2).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [2]);
+    assert!(changed_at.elapsed() < interval / 2);
+    for byte in [3, 3, 4] {
+        stream.send_frame(&channel, byte).await;
+    }
+    assert_eq!(read_live_frames(&connection.receive().await), [3, 4]);
+    assert!(changed_at.elapsed() >= interval.mul_f32(0.9));
+
+    // A new interval applies at once
+    connection.set_live_lane(Some(10_000)).await;
+    stream.send_frame(&channel, 5).await;
+    connection.assert_no_message(interval * 5 / 4).await;
+    connection.set_live_lane(Some(100)).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [5]);
+
+    connection.set_live_lane(None).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+    stream.send_frame(&channel, 6).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+
+    // The end of the connection also turns the lane off
+    connection.set_live_lane(Some(100)).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [6]);
+    drop(connection);
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    stream.send_frame(&channel, 7).await;
+    second_connection.assert_no_message(SETTLE_TIME).await;
+    second_connection.set_live_lane(Some(100)).await;
+    assert_eq!(read_live_frames(&second_connection.receive().await), [7]);
+
+    // Without a running game, there is no current value
+    second_connection.set_live_lane(None).await;
+    channel.stop_game().await;
+    let last_block = second_connection.receive().await;
+    assert_eq!(read_block(&last_block), (0, vec![1, 2, 3, 4, 5, 6, 7]));
+    second_connection.set_live_lane(Some(100)).await;
+    second_connection.assert_no_message(SETTLE_TIME).await;
+}
+
+/// While the relay service does not read, only one live message is on its
+/// way. Thus the other messages do not wait behind old live messages, and the
+/// next live message has the newest frames.
+#[tokio::test]
+async fn a_slow_connection_gets_only_the_newest_live_frames() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.grpc_history_block_duration = LONG_HISTORY_BLOCK_DURATION;
+    });
+    let maximum_frames = channel
+        .definitions
+        .grpc_frame_limits()
+        .maximum_frames_per_live_message;
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+    connection.set_live_lane(Some(100)).await;
+    stream.send_frame(&channel, 1).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [1]);
+
+    let last_byte = 1 + u8::try_from(maximum_frames).expect("a small limit") + 10;
+    for byte in 2..=last_byte {
+        stream.send_frame(&channel, byte).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let result = create_action_result(&MessageId::generate(), "rate_limited");
+    channel
+        .client
+        .send_action_result(result.clone())
+        .await
+        .expect("the channel runs");
+    tokio::time::sleep(SETTLE_TIME).await;
+
+    let upload = connection.receive().await;
+    upload.assert_content("action_result", &result);
+    let newest_bytes: Vec<u8> = (12..=last_byte).collect();
+    assert_eq!(newest_bytes.len(), maximum_frames);
+    assert_eq!(read_live_frames(&connection.receive().await), newest_bytes);
+}
+
+/// The blocks of the time without a connection go up one each second, and
+/// the live messages do not wait for them
+#[tokio::test]
+async fn the_live_lane_runs_next_to_the_waiting_blocks_after_a_reconnect() {
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |_| {});
+    let upload_interval = Duration::from_millis(
+        channel
+            .definitions
+            .grpc_frame_limits()
+            .minimum_upload_interval_milliseconds,
+    );
+    let stream = TestStream::new();
+    let connection = channel.connect(&mut relay).await;
+    drop(connection);
+    channel
+        .wait_for_state(|state| state.status != ChannelStatus::Connected)
+        .await;
+    let start = Instant::now();
+    for (byte, delay) in [(1, 0), (2, 100), (3, 200)] {
+        let received_at = start + Duration::from_millis(delay);
+        stream.send_frame_of(&channel, byte, received_at).await;
+    }
+
+    let mut second_connection = relay.next_connection().await;
+    second_connection.welcome().await;
+    let block = second_connection.receive().await;
+    let first_block_at = Instant::now();
+    assert_eq!(read_block(&block), (0, vec![1]));
+    second_connection.acknowledge(&block, None).await;
+
+    second_connection.set_live_lane(Some(100)).await;
+    assert_eq!(read_live_frames(&second_connection.receive().await), [3]);
+    stream.send_frame(&channel, 4).await;
+    assert_eq!(read_live_frames(&second_connection.receive().await), [4]);
+    assert!(first_block_at.elapsed() < upload_interval);
+
+    let block = second_connection.receive().await;
+    assert_eq!(read_block(&block), (1, vec![2]));
+    assert!(first_block_at.elapsed() >= upload_interval.mul_f32(0.9));
+}
+
+/// The channel asks the local access layer right before each live message
+#[tokio::test]
+async fn no_live_frame_goes_up_after_the_owner_turned_off_the_upload() {
+    let interval = Duration::from_millis(500);
+    let mut relay = FakeRelay::start(load_definitions()).await;
+    let mut channel = TestChannel::spawn(&relay, |timings| {
+        timings.grpc_history_block_duration = LONG_HISTORY_BLOCK_DURATION;
+    });
+    let stream = TestStream::new();
+    let mut connection = channel.connect(&mut relay).await;
+    connection.set_live_lane(Some(500)).await;
+    stream.send_frame(&channel, 1).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [1]);
+
+    // The frame waits for the interval when the switch turns off
+    stream.send_frame(&channel, 2).await;
+    channel
+        .permissions
+        .is_grpc_upload_on
+        .store(false, Ordering::SeqCst);
+    connection.assert_no_message(interval * 3 / 2).await;
+    stream.send_frame(&channel, 3).await;
+    // The channel asks when it handles the frame
+    connection.assert_no_message(SETTLE_TIME).await;
+
+    channel.set_grpc_upload_permitted(true).await;
+    connection.assert_no_message(SETTLE_TIME).await;
+    stream.send_frame(&channel, 4).await;
+    assert_eq!(read_live_frames(&connection.receive().await), [4]);
 }
 
 #[tokio::test]

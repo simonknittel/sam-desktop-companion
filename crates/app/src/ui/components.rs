@@ -10,9 +10,9 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName};
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, HighlightStyle, Hsla,
-    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, RenderOnce,
+    InteractiveElement as _, InteractiveText, IntoElement, ParentElement as _, Rems, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled, StyledText, UnderlineStyle, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::texts::NoteTone;
@@ -221,6 +221,10 @@ pub fn note(tone: NoteTone, text: impl IntoElement, cx: &App) -> Div {
     note_with_actions(tone, text, Vec::new(), cx)
 }
 
+/// Also the height of the icon of a note, thus the icon is in the center of
+/// the first line
+const NOTE_LINE_HEIGHT: Rems = rems(1.4375);
+
 /// A [`note`] with a row of buttons below the text
 pub fn note_with_actions(
     tone: NoteTone,
@@ -246,9 +250,10 @@ pub fn note_with_actions(
         .bg(color.opacity(0.1))
         .text_sm()
         .child(
-            div()
+            h_flex()
                 .flex_none()
-                .pt(px(2.))
+                .items_center()
+                .h(NOTE_LINE_HEIGHT)
                 .child(Icon::new(icon).size_4().text_color(color)),
         )
         .child(
@@ -256,7 +261,7 @@ pub fn note_with_actions(
                 .flex_1()
                 .min_w_0()
                 .gap_3()
-                .child(div().child(text))
+                .child(div().line_height(NOTE_LINE_HEIGHT).child(text))
                 .when(!actions.is_empty(), |content| {
                     content.child(h_flex().flex_wrap().gap_2().children(actions))
                 }),

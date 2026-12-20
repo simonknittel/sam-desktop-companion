@@ -20,11 +20,18 @@ impl RateLimiter {
     /// `burst_size` is the number of events that can come at the same time
     /// after a pause. A value of 0 acts like 1.
     pub(crate) fn new(interval: Duration, burst_size: u32) -> Self {
-        Self {
+        let mut rate_limiter = Self {
             interval,
-            burst_tolerance: interval.saturating_mul(burst_size.saturating_sub(1)),
+            burst_tolerance: Duration::ZERO,
             theoretical_next_event_at: None,
-        }
+        };
+        rate_limiter.set_burst_size(burst_size);
+        rate_limiter
+    }
+
+    /// The events before the change count
+    pub(crate) fn set_burst_size(&mut self, burst_size: u32) {
+        self.burst_tolerance = self.interval.saturating_mul(burst_size.saturating_sub(1));
     }
 
     /// None when the rate permits an event now, else the earliest time of the
