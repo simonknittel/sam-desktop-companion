@@ -101,10 +101,6 @@ fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
                 "{path}: {value} is not a value of the schema"
             ),
             "minimum" => assert!(value.as_f64() >= rule.as_f64(), "{path} is too small"),
-            // The value of a missing property, for example `action_rules`
-            // of an announcement of protocol 5. The program always sends
-            // the property.
-            "default" => assert!(!value.is_null(), "{path} is null"),
             "maximum" => assert!(value.as_f64() <= rule.as_f64(), "{path} is too large"),
             "const" => assert_eq!(value, rule, "{path} has a different value"),
             // `.nullable()`

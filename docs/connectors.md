@@ -54,7 +54,7 @@ The sub-tab "Game Telemetry" of the tab "Connectors" shows the connector. It is 
 
 ## Game actions
 
-The owner and the citizens with a grant of the owner can trigger the actions of the game from SAM (protocol 6, see [Action lifecycle](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#action-lifecycle) of the concept). The runtime gets each request as an `action_request`, and calls `TriggerGameAction` of the game (see [TriggerGameAction](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/grpc-interface.md#triggergameaction)).
+The owner and the citizens with a grant of the owner can trigger the actions of the game from SAM (see [Action lifecycle](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/README.md#action-lifecycle) of the concept). The runtime gets each request as an `action_request`, and calls `TriggerGameAction` of the game (see [TriggerGameAction](https://github.com/simonknittel/sam/blob/main/docs/architecture/remote-control-program/grpc-interface.md#triggergameaction)).
 
 - The part "Aktionen" of the sub-tab "Game Telemetry" has the switch "Aktionen aus SAM erlauben". It is off by default. Its value is in the file of the local access layer (`game_actions_turned_on_at`, the time when the owner turned it on). A failed write of the file turns it off.
 - In the game, the setting "Game Telemetry Actions" must also be "Yes".

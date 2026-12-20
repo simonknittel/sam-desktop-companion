@@ -83,7 +83,7 @@ protocol_enum! {
         TokenRenewal = "token_renewal",
         FeedEntries = "feed_entries",
         FeedEntryKeysRequest = "feed_entry_keys_request",
-        /// Protocol 6: the result of an `action_request`
+        /// The result of an `action_request`
         ActionResult = "action_result",
     }
 }
@@ -96,9 +96,9 @@ protocol_enum! {
         Acknowledgement = "ack",
         Close = "close",
         FeedEntryKeys = "feed_entry_keys",
-        /// Protocol 6: a request to apply a game action
+        /// A request to apply a game action
         ActionRequest = "action_request",
-        /// Protocol 8: turns the live lane of the gRPC connector on or off
+        /// Turns the live lane of the gRPC connector on or off
         LiveLane = "live_lane",
     }
 }

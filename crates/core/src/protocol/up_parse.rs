@@ -141,14 +141,14 @@ fn parse_announce(content: &Map<String, Value>) -> FieldResult<AnnounceContent> 
                 )?,
                 parse_connector_rule,
             )?,
-            // `.default([])`: an announcement of protocol 5 has no rules
-            action_rules: optional(local_access_layer, "action_rules", |rules| {
-                each(
-                    array(rules, 0, MAXIMUM_ANNOUNCED_CAPABILITIES)?,
-                    parse_action_rule,
-                )
-            })?
-            .unwrap_or_default(),
+            action_rules: each(
+                array(
+                    field(local_access_layer, "action_rules")?,
+                    0,
+                    MAXIMUM_ANNOUNCED_CAPABILITIES,
+                )?,
+                parse_action_rule,
+            )?,
         },
     })
 }

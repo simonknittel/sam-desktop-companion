@@ -30,9 +30,9 @@
 //! store: it gives the passphrase in
 //! [`RuntimeConfiguration::game_telemetry_passphrase`], and sends
 //! `RuntimeCommand::SetGameTelemetryPassphrase` for a new one. The runtime
-//! applies the action requests of SAM (protocol 6) through the gRPC
-//! connector while the switch of the game actions is on, and writes each
-//! request with its result into the local action log (`action_log`).
+//! applies the action requests of SAM through the gRPC connector while the
+//! switch of the game actions is on, and writes each request with its result
+//! into the local action log (`action_log`).
 
 mod action_log;
 mod actions;
