@@ -1,10 +1,13 @@
 # Copies the shared definitions and the shared test data from the latest
 # release tag of SAM (decision 32 of the Remote Control Program). When they
 # are different from main and from the branch sync-shared-definitions, the
-# workflow pushes them to that branch, opens or updates one pull request, and
-# starts the workflow Continuous integration on the branch.
+# workflow pushes them to that branch, and opens or updates one pull request.
 #
-# A push with GITHUB_TOKEN starts no workflow, but a workflow_dispatch does.
+# GitHub makes the runs of a pull request of GITHUB_TOKEN, but they wait for
+# the approval of a user with write access. The workflow does not start
+# Continuous integration itself: the checks of a workflow_dispatch run do not
+# show on the pull request.
+#
 # The job runs only the copy script of main and no Cargo, thus it can have
 # the write permissions.
 
@@ -31,7 +34,6 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
-      actions: write # Required to start the workflow Continuous integration
       contents: write # Required to push the branch
       pull-requests: write # Required to open or update the pull request
 
@@ -87,7 +89,7 @@ jobs:
           git push --force origin "$BRANCH"
 
           title="chore(shared): copy the shared definitions of SAM $TAG"
-          body="Copies the shared definitions and the shared test data of SAM $TAG. The workflow Continuous integration runs on the branch."
+          body="Copies the shared definitions and the shared test data of SAM $TAG. Select **Approve workflows to run** to start the checks, and merge only after they pass."
           state="$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null || true)"
           if [[ "$state" == "OPEN" ]]; then
             gh pr edit "$BRANCH" --title "$title" --body "$body"
@@ -95,9 +97,3 @@ jobs:
             gh pr create --head "$BRANCH" --title "$title" --body "$body"
           fi
           echo "Pushed the shared definitions of SAM $TAG to $BRANCH." >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Start the workflow Continuous integration on the branch
-        if: steps.changes.outputs.push == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh workflow run continuous-integration.yml --ref "$BRANCH"

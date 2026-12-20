@@ -36,6 +36,16 @@ Run the commands in the root of the repository.
 - `scripts/update-third-party-licenses.sh [--check]`: makes the notices of the third-party licenses again. Run it after each change of `Cargo.lock`. See [Third-party licenses](#third-party-licenses).
 - `SAM_GAME_TELEMETRY_PASSPHRASE=<passphrase> cargo test --package companion-core reads_the_frames_of_the_running_game -- --ignored`: reads one frame of the gRPC connector from the running game on the port 2942, also from WSL2, and tells no value of the game. The passphrase is "Game Telemetry Passphrase" of the settings of the game.
 
+## Share the build folder between worktrees
+
+Parallel worktrees can share the compiled dependencies with one `CARGO_TARGET_DIR`. But Cargo gives `companion-core` the same file names in each worktree, thus the worktrees overwrite the builds of each other, and a check can pass with the code of a different worktree. Give each worktree its own number of codegen units in each `cargo` command, for example 251, 252 and 253:
+
+```bash
+CARGO_TARGET_DIR=<shared folder> cargo test --config profile.dev.package.companion-core.codegen-units=251
+```
+
+The number only makes the file names different. The dependencies stay shared.
+
 ## Third-party licenses
 
 `scripts/update-third-party-licenses.sh` makes `THIRD-PARTY-LICENSES.html` with cargo-about (`about.toml` and `about.hbs`). For the content of the file, see [Assets](./docs/architecture.md#assets). The build uses the file of the repository and does not need cargo-about. Do not change the file by hand.
@@ -55,6 +65,6 @@ The file contains only the dependencies of the program, not the build and test d
 - The workflow `Continuous integration` has a Linux job and a Windows job. Both run on each pull request, on `main` and on a manual start.
   - The Linux job checks the format, Clippy (also for the Windows target `x86_64-pc-windows-gnu`), the tests and the notices of the third-party licenses. On a pull request, it also checks the age of the new dependency versions.
   - The Windows job runs the tests and builds the Windows program with `scripts/build-release.ps1`. It keeps the program and its build manifest as the artifact `sam-desktop-companion-windows` for 7 days. The summary of the job shows the SHA-256. The build uses the secret `SAM_DEFAULT_BASE_URL`. A pull request from a fork gets no secrets: then the build uses `https://sam.example.com`, and the job keeps no artifact.
-- The workflow `Sync the shared definitions` runs every day and on a manual start. When the latest release of SAM has different shared definitions or shared test data, it pushes them to the branch `sync-shared-definitions`, opens or updates a pull request, and starts the workflow `Continuous integration` on the branch.
+- The workflow `Sync the shared definitions` runs every day and on a manual start. When the latest release of SAM has different shared definitions or shared test data, it pushes them to the branch `sync-shared-definitions`, and opens or updates a pull request. The checks of this pull request wait for an approval: select "Approve workflows to run" in the pull request, also after each update of the branch.
 - The workflow `Reproducibility` runs only on a manual start. It builds the Windows program twice and the AppImage twice, and stops when the two program files or the two AppImages are different. The workflow `Release` uses the same builds: both call `build-twice.yml`.
 - The workflow `Release` runs only on a manual start on `main`. It builds, compares and signs a release, and makes a draft release. See [Releasing](./docs/releasing.md).
