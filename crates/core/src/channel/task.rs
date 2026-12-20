@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use chrono::Utc;
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -16,23 +17,24 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, ActionRequestContent, ActionResultContent,
-    AnnounceContent, AnnouncedConnector, CapabilityId, ConnectionToken, ConnectorId,
-    DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
-    FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, MessageId, RelayCloseReason,
-    RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage,
-    UpMessageBody, parse_down_message,
+    AnnounceContent, AnnouncedConnector, BinaryUpMessage, CapabilityId, ConnectionToken,
+    ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
+    FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent,
+    LiveLaneContent, MessageId, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
+    SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
 use super::action_results::{ActionResultQueue, KeptResult};
 use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
+use super::live_lane::LiveLane;
 use super::rate_limiter::RateLimiter;
 use super::socket::{
     OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
     open_socket, split_socket,
 };
 use super::timings::{
-    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, TOKEN_REQUEST_TIMEOUT, handshake_timeout,
-    heartbeat_interval, write_timeout,
+    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, LAST_GRPC_BLOCKS_TIMEOUT, TOKEN_REQUEST_TIMEOUT,
+    handshake_timeout, heartbeat_interval, write_timeout,
 };
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
@@ -88,6 +90,10 @@ struct Connection {
     /// The relay service refused a frame block as not valid (see
     /// `handle_refused_grpc_block()`)
     is_grpc_upload_stopped: bool,
+    live_lane: LiveLane,
+    /// A message of the live lane waits until the socket has the messages
+    /// before it
+    is_live_message_waiting: bool,
     /// Quick changes of the connectors or of the local access layer do not
     /// send more `announce` messages than the relay service accepts
     announce_rate_limiter: RateLimiter,
@@ -96,6 +102,7 @@ struct Connection {
     token_renewal_at: Option<Instant>,
     token_expiry_at: Option<Instant>,
     announce_retry_at: Option<Instant>,
+    live_message_at: Option<Instant>,
 }
 
 impl Connection {
@@ -117,21 +124,38 @@ impl Connection {
             pending_announcement: None,
             acknowledged_announcement: None,
             is_grpc_upload_stopped: false,
+            live_lane: LiveLane::default(),
+            is_live_message_waiting: false,
             handshake_deadline: None,
             heartbeat_at: None,
             token_renewal_at: None,
             token_expiry_at: None,
             announce_retry_at: None,
+            live_message_at: None,
+        }
+    }
+
+    fn writer(&self) -> Option<&SocketWriter> {
+        match &self.stage {
+            ConnectionStage::Open { writer, .. } => Some(writer),
+            ConnectionStage::RequestingToken(_) | ConnectionStage::Opening { .. } => None,
         }
     }
 
     fn send(&self, message: &UpMessage) {
-        let ConnectionStage::Open { writer, .. } = &self.stage else {
-            return;
-        };
         // The types of the protocol always serialize
-        if let Ok(text) = serde_json::to_string(message) {
-            writer.send(text);
+        if let Some(writer) = self.writer()
+            && let Ok(text) = serde_json::to_string(message)
+        {
+            writer.send(Message::text(text));
+        }
+    }
+
+    fn send_binary(&self, message: &BinaryUpMessage) {
+        if let Some(writer) = self.writer()
+            && let Ok(bytes) = message.to_bytes()
+        {
+            writer.send(Message::binary(bytes));
         }
     }
 
@@ -185,6 +209,7 @@ enum Timer {
     TokenRenewal,
     TokenExpiry,
     AnnounceRetry,
+    LiveMessage,
 }
 
 enum ConnectionEvent {
@@ -195,6 +220,9 @@ enum ConnectionEvent {
         requested_at: Instant,
         result: Result<ConnectionTokenGrant, ConnectionTokenError>,
     },
+    /// The socket has all messages, and a message of the live lane waited
+    /// for it
+    Written,
 }
 
 enum Event {
@@ -215,12 +243,15 @@ async fn next_connection_event(connection: &mut Option<Connection>) -> Connectio
             ConnectionEvent::Token((&mut request.future).await)
         }
         ConnectionStage::Opening { socket, .. } => ConnectionEvent::Opened(socket.await),
-        ConnectionStage::Open { reader, .. } => {
+        ConnectionStage::Open { reader, writer } => {
             let renewal_request = &mut connection.renewal_request;
             tokio::select! {
                 message = reader.next() => ConnectionEvent::Message(message),
                 (requested_at, result) = wait_for_renewal(renewal_request) => {
                     ConnectionEvent::RenewalToken { requested_at, result }
+                }
+                () = writer.wait_until_written(), if connection.is_live_message_waiting => {
+                    ConnectionEvent::Written
                 }
             }
         }
@@ -272,6 +303,9 @@ pub(super) struct ChannelTask<Source> {
     upload_interval: Duration,
     upload_rate_limiter: RateLimiter,
     grpc_blocks: GrpcBlockQueue,
+    /// The last received frame while the game runs, also a repeat, for the
+    /// start of the live lane
+    last_grpc_frame: Option<ObservedGrpcFrame>,
     grpc_upload_interval: Duration,
     grpc_rate_limiter: RateLimiter,
     key_request_rate_limiter: RateLimiter,
@@ -320,7 +354,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             upload_interval,
             relay_limits.upload_burst_batches.saturating_sub(1),
         );
-        // No burst: the frames of one interval go up in one block
+        // No burst: after a reconnect, the waiting blocks go up one after the
+        // other
         let grpc_upload_interval = Duration::from_millis(
             definitions
                 .grpc_frame_limits()
@@ -337,7 +372,11 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         Self {
             queue: UploadQueue::new(Arc::clone(&definitions)),
-            grpc_blocks: GrpcBlockQueue::new(definitions.grpc_frame_limits()),
+            grpc_blocks: GrpcBlockQueue::new(
+                definitions.grpc_frame_limits(),
+                timings.grpc_history_block_duration,
+            ),
+            last_grpc_frame: None,
             definitions,
             token_source: Arc::new(token_source),
             tls_configuration: Arc::new(TlsConfiguration::default()),
@@ -379,12 +418,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             match event {
                 // All handles of the channel are dropped
                 Event::Command(None) => break,
-                Event::Command(Some(command)) => self.handle_command(command),
+                Event::Command(Some(command)) => self.handle_command(command).await,
                 Event::Connection(event) => self.handle_connection_event(event),
                 Event::Timer => self.run_due_timers(),
             }
         }
 
+        self.send_last_grpc_blocks().await;
         self.close_connection();
         self.fail_key_requests(FeedEntryKeysError::Stopped);
     }
@@ -404,6 +444,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 (Timer::TokenRenewal, &mut connection.token_renewal_at),
                 (Timer::TokenExpiry, &mut connection.token_expiry_at),
                 (Timer::AnnounceRetry, &mut connection.announce_retry_at),
+                (Timer::LiveMessage, &mut connection.live_message_at),
             ]);
         }
         deadlines
@@ -449,15 +490,16 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                     RelayCloseReason::TokenNotValid,
                 ))),
                 Timer::AnnounceRetry => self.send_announcement(),
+                Timer::LiveMessage => self.send_live_message(),
             }
         }
         self.fail_late_key_requests(now);
     }
 
-    fn handle_command(&mut self, command: ChannelCommand) {
+    async fn handle_command(&mut self, command: ChannelCommand) {
         match command {
             ChannelCommand::Connect => self.connect(),
-            ChannelCommand::Disconnect => self.disconnect(),
+            ChannelCommand::Disconnect => self.disconnect().await,
             ChannelCommand::UpdateAnnouncement(announcement) => {
                 self.update_announcement(announcement)
             }
@@ -479,6 +521,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 requested_at,
                 result,
             } => self.handle_renewal_token(requested_at, result),
+            ConnectionEvent::Written => self.send_live_message(),
         }
     }
 
@@ -513,7 +556,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.start_attempt();
     }
 
-    fn disconnect(&mut self) {
+    async fn disconnect(&mut self) {
+        self.send_last_grpc_blocks().await;
         self.reconnect_at = None;
         // Also the batches without an `ack`: `close_connection()` puts them
         // back into the waiting batches
@@ -529,8 +573,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let previous_announcement = self.current_announcement();
         self.announcement = announcement;
         if !self.is_grpc_connector_in(&self.announcement) {
-            // The game stopped: no more frame comes into the block
+            // The game stopped: no more frame comes into the block, and the
+            // block also has the frames of the live lane
             self.grpc_blocks.close_open_block();
+            self.clear_live_frames();
         }
         self.apply_access_change();
 
@@ -614,8 +660,116 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         if !self.is_grpc_upload_permitted() {
             return;
         }
-        self.grpc_blocks.push(frame);
+        if self.is_grpc_connector_in(&self.announcement) {
+            self.push_live_frame(frame);
+            // A block at the end of its time goes up without the frame. Else
+            // the frame starts a block that SAM can read alone, thus with a
+            // repeat.
+            self.send_grpc_blocks();
+            self.grpc_blocks.push(frame);
+        } else {
+            // A late frame of a game that stopped
+            self.grpc_blocks.push(frame);
+            self.grpc_blocks.close_open_block();
+        }
         self.send_grpc_blocks();
+    }
+
+    /// Keeps the frame for a start of the live lane. A frame that is
+    /// different from the frame before it goes up when the lane is on.
+    fn push_live_frame(&mut self, frame: &ObservedGrpcFrame) {
+        let limits = self.definitions.grpc_frame_limits();
+        if frame.bytes.len() > limits.maximum_frame_bytes {
+            self.last_grpc_frame = None;
+            return;
+        }
+        let previous_frame = self.last_grpc_frame.replace(frame.clone());
+        if let Some(connection) = self.connection.as_mut() {
+            connection
+                .live_lane
+                .push(frame, previous_frame.as_ref(), limits);
+        }
+        self.send_live_message();
+    }
+
+    fn handle_live_lane(&mut self, content: &LiveLaneContent) {
+        let interval = content
+            .interval_milliseconds
+            .map(|milliseconds| Duration::from_millis(milliseconds.into()));
+        if let Some(connection) = self.connection.as_mut() {
+            connection
+                .live_lane
+                .set_interval(interval, self.last_grpc_frame.as_ref());
+        }
+        self.send_live_message();
+    }
+
+    fn clear_live_frames(&mut self) {
+        self.last_grpc_frame = None;
+        if let Some(connection) = self.connection.as_mut() {
+            connection.live_lane.clear();
+        }
+    }
+
+    /// Sends the waiting frames of the live lane when the interval passed and
+    /// the upload is permitted now. No live message waits in the writer:
+    ///
+    /// - The last message must arrive first. A ping goes out after each
+    ///   message, and each WebSocket server answers it with a pong. The write
+    ///   tells less, because the operating system buffers many messages.
+    /// - The socket must have all other messages. Thus a live message does not
+    ///   delay them, and its time of the upload is correct.
+    fn send_live_message(&mut self) {
+        let now = Instant::now();
+        let Some(connection) = self.connection.as_mut() else {
+            return;
+        };
+        connection.live_message_at = None;
+        connection.is_live_message_waiting = false;
+        let Some(message_at) = connection.live_lane.next_message_at(now) else {
+            return;
+        };
+        if message_at > now {
+            connection.live_message_at = Some(message_at);
+            return;
+        }
+        if !self.is_grpc_upload_permitted() {
+            self.clear_live_frames();
+            return;
+        }
+        if !self.is_grpc_connector_acknowledged() {
+            return;
+        }
+
+        let Some(connection) = self.connection.as_mut() else {
+            return;
+        };
+        if connection
+            .writer()
+            .is_some_and(SocketWriter::has_unwritten_messages)
+        {
+            connection.is_live_message_waiting = true;
+            return;
+        }
+        let Some(message) = connection.live_lane.take_message(
+            self.definitions.connector(ConnectorId::Grpc),
+            self.definitions.grpc_frame_limits(),
+        ) else {
+            return;
+        };
+        connection.send_binary(&message);
+        if let Some(writer) = connection.writer() {
+            writer.send(Message::Ping(Bytes::new()));
+        }
+    }
+
+    /// The relay service refuses the frames of a connector that is not in
+    /// the last announcement that it accepted
+    fn is_grpc_connector_acknowledged(&self) -> bool {
+        self.connection
+            .as_ref()
+            .and_then(|connection| connection.acknowledged_announcement.as_ref())
+            .is_some_and(|announcement| self.is_grpc_connector_in(announcement))
     }
 
     /// Removes the waiting blocks when the upload is not permitted now. Else
@@ -626,6 +780,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.grpc_upload_at = None;
         if !self.is_grpc_upload_permitted() {
             self.grpc_blocks.clear();
+            self.clear_live_frames();
         }
         if !self.grpc_blocks.has_blocks() {
             self.announce_after_last_grpc_block();
@@ -635,12 +790,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let Some(block_at) = self.grpc_blocks.next_block_at() else {
             return;
         };
-        let can_send = self
-            .connection
-            .as_ref()
-            .and_then(|connection| connection.acknowledged_announcement.as_ref())
-            .is_some_and(|announcement| self.is_grpc_connector_in(announcement));
-        if !can_send {
+        if !self.is_grpc_connector_acknowledged() {
             return;
         }
 
@@ -658,19 +808,50 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.announce_after_last_grpc_block();
             return;
         };
+        let message_id = MessageId::generate();
         let connector = self.definitions.connector(ConnectorId::Grpc);
-        let Some(content) = block.to_content(connector, now, Utc::now()) else {
+        let Some(message) = block.to_message(message_id.clone(), connector, now, Utc::now()) else {
             tracing::warn!("the clock of the computer has a time that SAM cannot read");
             self.announce_after_last_grpc_block();
             return;
         };
 
         self.grpc_rate_limiter.record(now);
-        let message = UpMessage::new(UpMessageBody::GrpcFrameBlock(content));
         if let Some(connection) = self.connection.as_ref() {
-            connection.send(&message);
+            connection.send_binary(&message);
         }
-        self.grpc_blocks.mark_sent(message.id, block);
+        self.grpc_blocks.mark_sent(message_id, block);
+    }
+
+    /// Before the end of the channel and before a disconnect: sends the open
+    /// block, which can have many seconds of the game, and waits for its
+    /// `ack`. A relay service that does not answer delays the end only for a
+    /// short time, and the frames are lost.
+    async fn send_last_grpc_blocks(&mut self) {
+        self.grpc_blocks.close_open_block();
+        self.clear_live_frames();
+        // Like the uploads of the feed entries: the last block does not wait
+        // for the interval after the block before it
+        let burst_size = self.definitions.relay_limits().upload_burst_batches;
+        self.grpc_rate_limiter
+            .set_burst_size(burst_size.saturating_sub(1));
+        self.send_grpc_blocks();
+
+        let end = Instant::now() + LAST_GRPC_BLOCKS_TIMEOUT;
+        while self.grpc_blocks.has_blocks()
+            && self.is_grpc_connector_acknowledged()
+            && Instant::now() < end
+        {
+            let deadline = self.next_deadline();
+            tokio::select! {
+                event = next_connection_event(&mut self.connection) => {
+                    self.handle_connection_event(event);
+                }
+                () = sleep_until(deadline) => self.run_due_timers(),
+                () = tokio::time::sleep_until(end) => {}
+            }
+        }
+        self.grpc_rate_limiter.set_burst_size(1);
     }
 
     /// The relay service can have an announcement that kept the gRPC connector
@@ -872,6 +1053,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                     .and_then(|frame| self.definitions.close_reason_of_code(frame.code.into()));
                 self.end_connection(reason.map(ChannelCloseReason::Relay));
             }
+            // The relay service received the last live message
+            Some(Ok(Message::Pong(_))) => {
+                if let Some(connection) = self.connection.as_mut() {
+                    connection.live_lane.confirm_arrival();
+                }
+                self.send_live_message();
+            }
             Some(Ok(_)) => {}
             // For example a lost network connection, or a message above the
             // maximum size
@@ -901,6 +1089,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             DownMessageBody::Acknowledgement(content) => self.handle_acknowledgement(content),
             DownMessageBody::FeedEntryKeys(content) => self.handle_feed_entry_keys(content),
             DownMessageBody::ActionRequest(content) => self.handle_action_request(content),
+            DownMessageBody::LiveLane(content) => self.handle_live_lane(&content),
         }
     }
 
@@ -1123,6 +1312,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                     if !is_current {
                         self.send_announcement();
                     }
+                    self.send_live_message();
                     self.send_waiting_batches();
                     self.send_grpc_blocks();
                     if self.action_result_at.is_none() {
@@ -1411,6 +1601,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.report_dropped(batch.entries.len());
         }
         self.grpc_blocks.clear();
+        self.clear_live_frames();
     }
 
     /// Ends the connection without a change of the status. The action

@@ -5,8 +5,8 @@
 //! handshake and the announcement, the heartbeats, the token renewal, the
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
-//! request for the keys of the own feed entries, the upload of the frames
-//! of the gRPC connector, and the action requests with their results
+//! request for the keys of the own feed entries, the two lanes for the
+//! frames of the gRPC connector, and the action requests with their results
 //! (protocol 6).
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
@@ -15,6 +15,8 @@
 
 mod action_results;
 mod grpc_block_queue;
+mod live_lane;
+mod packed_frames;
 mod rate_limiter;
 mod sent_batches;
 mod socket;
@@ -87,9 +89,9 @@ pub trait PermittedUploads: Send + Sync + 'static {
     fn select_permitted_entries(&self, entries: Vec<LogEntry>) -> Vec<LogEntry>;
 
     /// The frames of the gRPC connector leave the machine now. The channel
-    /// asks when a frame arrives, before each send of a block and after each
-    /// change of the announcement, and removes the waiting frames when the
-    /// answer is no.
+    /// asks when a frame arrives, before each send of a message with frames and
+    /// after each change of the announcement, and removes the waiting frames
+    /// when the answer is no.
     fn permits_grpc_upload(&self) -> bool;
 }
 
@@ -251,7 +253,9 @@ enum ChannelCommand {
     Connect,
     /// Closes the connection and removes all entries of the queue: after a
     /// change of the installation folder, the entries of the previous folder
-    /// do not go up. A reconnect after a lost connection keeps the queue.
+    /// do not go up. Before it, the last frames of the gRPC connector go up
+    /// when the relay service answers in a short time. A reconnect after a
+    /// lost connection keeps the queue and the frames.
     Disconnect,
     /// After a change of the local access layer or of the connectors: the
     /// channel removes the waiting entries that the local access layer does
