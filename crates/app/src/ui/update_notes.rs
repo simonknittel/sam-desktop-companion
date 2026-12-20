@@ -1,7 +1,7 @@
 //! The notes of the updates above the onboarding and the tabs: the new
 //! version after an update, the offer, the installation and its error. The
-//! note of the close reason "update necessary" of the relay gets the button
-//! of the update, and then the offer has no note of its own.
+//! note of the close reason "update necessary" of the relay gets the buttons
+//! of the offer, and then the offer has no note of its own.
 
 use companion_core::update::{AvailableUpdate, DOWNLOAD_PAGE_URL};
 use gpui_kit::component::IconName;
@@ -67,8 +67,12 @@ fn download_page_button(cx: &App) -> AnyElement {
     .into_any_element()
 }
 
+fn offer_buttons(updater: &Entity<Updater>, offer: &AvailableUpdate, cx: &App) -> Vec<AnyElement> {
+    vec![update_button(updater, cx), release_notes_button(offer, cx)]
+}
+
 impl MainWindow {
-    /// The note of the close reason "update necessary" shows the button of
+    /// The note of the close reason "update necessary" shows the buttons of
     /// the offer
     fn is_offer_in_update_necessary_note(&self, cx: &App) -> bool {
         let companion = self.companion.read(cx);
@@ -93,10 +97,7 @@ impl MainWindow {
             Installation::Idle => Some(note_with_actions(
                 NoteTone::Info,
                 update_available_text(offer.version),
-                vec![
-                    update_button(&self.updater, cx),
-                    release_notes_button(offer, cx),
-                ],
+                offer_buttons(&self.updater, offer, cx),
                 cx,
             )),
             Installation::Running => Some(note(
@@ -115,7 +116,7 @@ impl MainWindow {
         notes
     }
 
-    /// The note of the close reason "update necessary" with the button of
+    /// The note of the close reason "update necessary" with the buttons of
     /// the offer. Without an offer, the download page.
     pub(super) fn render_update_necessary_note(
         &self,
@@ -123,12 +124,12 @@ impl MainWindow {
         text: &'static str,
         cx: &App,
     ) -> AnyElement {
-        let actions = if self.is_offer_in_update_necessary_note(cx) {
-            vec![update_button(&self.updater, cx)]
-        } else if self.updater.read(cx).offer().is_none() {
-            vec![download_page_button(cx)]
-        } else {
-            Vec::new()
+        let actions = match self.updater.read(cx).offer() {
+            None => vec![download_page_button(cx)],
+            Some(offer) if self.is_offer_in_update_necessary_note(cx) => {
+                offer_buttons(&self.updater, offer, cx)
+            }
+            Some(_) => Vec::new(),
         };
         note_with_actions(tone, text, actions, cx).into_any_element()
     }
