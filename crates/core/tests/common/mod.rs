@@ -7,8 +7,6 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use companion_core::channel::{
     ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl,
@@ -18,6 +16,7 @@ use companion_core::protocol::{
     RelayCloseReason, SharedDefinitions,
 };
 use futures_util::SinkExt;
+use regex::Regex;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::WebSocketStream;
@@ -27,21 +26,30 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 const UP_MESSAGE_SCHEMA: &str =
     include_str!("../../../../shared/definitions/up-message.schema.json");
 
-/// Checks the content of an `announce` against the JSON Schema of the up
-/// messages in the shared definitions
-pub fn assert_valid_announcement(content: &Value) {
-    let schema: Value = serde_json::from_str(UP_MESSAGE_SCHEMA).expect("the schema is JSON");
-    let announce = schema["oneOf"]
+const BINARY_UP_MESSAGE_HEADER_SCHEMA: &str =
+    include_str!("../../../../shared/definitions/binary-up-message-header.schema.json");
+
+/// The schema of the message type in the shared definitions
+fn message_schema(schema: &str, message_type: &str) -> Value {
+    let schema: Value = serde_json::from_str(schema).expect("the schema is JSON");
+    schema["oneOf"]
         .as_array()
         .expect("a list of the messages")
         .iter()
-        .find(|message| message["properties"]["type"]["const"] == "announce")
-        .expect("the message type announce");
+        .find(|message| message["properties"]["type"]["const"] == message_type)
+        .expect("the message type")
+        .clone()
+}
+
+/// Checks the content of an `announce` against the JSON Schema of the up
+/// messages in the shared definitions
+pub fn assert_valid_announcement(content: &Value) {
+    let announce = message_schema(UP_MESSAGE_SCHEMA, "announce");
     assert_matches_schema(content, &announce["properties"]["content"], "content");
 }
 
-/// Knows only the keywords of the schema of `announce`: a different keyword
-/// stops the test, thus a new rule of the schema cannot pass without a
+/// Knows only the keywords of the schemas of `announce` and of the binary
+/// messages: a different keyword stops the test, thus a new rule of the schema cannot pass without a
 /// check. Stricter than JSON Schema: a property that the schema does not
 /// name stops the test, because the relay service removes it.
 fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
@@ -55,6 +63,7 @@ fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
                     "string" => value.is_string(),
                     "boolean" => value.is_boolean(),
                     "integer" => value.is_i64() || value.is_u64(),
+                    "null" => value.is_null(),
                     other => panic!("{path}: the check does not know the type {other}"),
                 };
                 assert!(has_type, "{path} is not of the type {expected_type}");
@@ -97,6 +106,31 @@ fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
             // the property.
             "default" => assert!(!value.is_null(), "{path} is null"),
             "maximum" => assert!(value.as_f64() <= rule.as_f64(), "{path} is too large"),
+            "const" => assert_eq!(value, rule, "{path} has a different value"),
+            // `.nullable()`
+            "anyOf" => {
+                let option = rule
+                    .as_array()
+                    .expect("the options")
+                    .iter()
+                    .find(|option| (option["type"] == "null") == value.is_null())
+                    .unwrap_or_else(|| panic!("{path} matches no option"));
+                assert_matches_schema(value, option, path);
+            }
+            "maxLength" => {
+                let length = value.as_str().map(|text| text.encode_utf16().count());
+                assert!(
+                    length.and_then(|length| u64::try_from(length).ok()) <= rule.as_u64(),
+                    "{path} is too long"
+                );
+            }
+            "pattern" => {
+                let pattern = Regex::new(rule.as_str().expect("a pattern")).expect("a pattern");
+                let text = value.as_str().expect("a text");
+                assert!(pattern.is_match(text), "{path} does not match its pattern");
+            }
+            // Each format also has a pattern
+            "format" => assert!(schema["pattern"].is_string(), "{path} has no pattern"),
             other => panic!("{path}: the check does not know the keyword {other}"),
         }
     }
@@ -131,13 +165,50 @@ impl ConnectionTokenSource for FakeTokenSource {
 #[derive(Clone, Debug)]
 pub struct ReceivedMessage {
     pub message_type: String,
+    /// Empty for `grpc_live_frames`, which has no id
     pub id: String,
+    /// 0 for `grpc_live_frames`, which has no version
     pub protocol_version: u64,
     pub content: Value,
+    /// The frames of a binary message
+    pub frames: Vec<Bytes>,
 }
 
 impl ReceivedMessage {
-    pub fn parse(text: &str) -> Self {
+    /// None for a message of the WebSocket protocol, for example a ping
+    pub fn read(message: &Message) -> Option<Self> {
+        match message {
+            Message::Text(text) => Some(Self::parse(text.as_str())),
+            Message::Binary(bytes) => Some(Self::parse_binary(bytes)),
+            _ => None,
+        }
+    }
+
+    /// Like `parseBinaryUpMessage` of SAM
+    fn parse_binary(message: &Bytes) -> Self {
+        let mut frames = message.clone();
+        let header_length = u32::from_le_bytes(frames.split_to(4)[..].try_into().expect("4 bytes"));
+        let header = frames.split_to(usize::try_from(header_length).expect("a length"));
+        let header: Value = serde_json::from_slice(&header).expect("a header in JSON");
+        let message_type = header["type"].as_str().expect("a type").to_owned();
+        assert_matches_schema(
+            &header,
+            &message_schema(BINARY_UP_MESSAGE_HEADER_SCHEMA, &message_type),
+            "header",
+        );
+
+        let frames = unpack_frames(&frames);
+        assert_eq!(header["content"]["frame_count"], frames.len());
+        Self {
+            message_type,
+            id: header["id"].as_str().unwrap_or_default().to_owned(),
+            protocol_version: header["protocol_version"].as_u64().unwrap_or_default(),
+            content: header["content"].clone(),
+            frames,
+        }
+    }
+
+    fn parse(text: &str) -> Self {
         let message: Value = serde_json::from_str(text).expect("a message in JSON");
         Self {
             message_type: message["type"].as_str().expect("a type").to_owned(),
@@ -146,6 +217,7 @@ impl ReceivedMessage {
                 .as_u64()
                 .expect("a protocol version"),
             content: message["content"].clone(),
+            frames: Vec::new(),
         }
     }
 
@@ -217,6 +289,14 @@ pub fn action_request(
     )
 }
 
+/// None turns the live lane off
+pub fn live_lane(interval_milliseconds: Option<u32>) -> Message {
+    create_down_message(
+        "live_lane",
+        json!({ "interval_milliseconds": interval_milliseconds }),
+    )
+}
+
 /// Checks the content of an `action_result` like `actionResultContentSchema`
 /// of SAM, and gives the result and the reason
 pub fn read_action_result(message: &ReceivedMessage) -> (String, String, Option<String>) {
@@ -276,19 +356,16 @@ pub async fn close(
     let _ = socket.close(Some(frame)).await;
 }
 
-/// Above the bytes of each block of the tests
-const MAXIMUM_UNPACKED_BLOCK_BYTES: usize = 4_000_000;
+/// Above the bytes of each message of the tests
+const MAXIMUM_UNPACKED_BYTES: usize = 4_000_000;
 
-/// The frames of the content of a `grpc_frame_block`, as SAM reads them
-pub fn frames_of_block(content: &Value) -> Vec<Bytes> {
-    let compressed = STANDARD
-        .decode(content["frames"].as_str().expect("the frames"))
-        .expect("the frames in Base64");
+/// The compressed frames of a binary message, as SAM reads them
+fn unpack_frames(compressed: &[u8]) -> Vec<Bytes> {
     let mut packed = if compressed.is_empty() {
         Bytes::new()
     } else {
-        zstd::bulk::decompress(&compressed, MAXIMUM_UNPACKED_BLOCK_BYTES)
-            .expect("a valid block")
+        zstd::bulk::decompress(compressed, MAXIMUM_UNPACKED_BYTES)
+            .expect("valid frames")
             .into()
     };
 
@@ -298,6 +375,5 @@ pub fn frames_of_block(content: &Value) -> Vec<Bytes> {
         let length = u32::from_le_bytes(header[4..].try_into().expect("4 bytes"));
         frames.push(packed.split_to(usize::try_from(length).expect("a length")));
     }
-    assert_eq!(content["frame_count"], frames.len());
     frames
 }
