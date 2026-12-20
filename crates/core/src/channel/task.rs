@@ -714,9 +714,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// Sends the waiting frames of the live lane when the interval passed and
     /// the upload is permitted now. No live message waits in the writer:
     ///
-    /// - The last message must arrive first. A ping goes out after each
-    ///   message, and each WebSocket server answers it with a pong. The write
-    ///   tells less, because the operating system buffers many messages.
+    /// - The last message must arrive first (see `LiveLane`). A ping goes out
+    ///   after each message, and each WebSocket server answers it with a pong.
+    ///   The write tells less, because the operating system buffers many
+    ///   messages.
     /// - The socket must have all other messages. Thus a live message does not
     ///   delay them, and its time of the upload is correct.
     fn send_live_message(&mut self) {

@@ -49,7 +49,7 @@ The sub-tab "Game Telemetry" of the tab "Connectors" shows the connector. It is 
   - At its start, the last received frame goes up at once, also when it did not change for some time. After the game stopped, there is no such frame.
   - A message has all changed frames since the message before it, because the game sends some values in only one frame. Above `maximum_frames_per_live_message` or `maximum_block_bytes`, it has the newest frames. Without a changed frame, no message goes up. The first changed frame after the interval goes up at once.
   - The relay service does not answer a live message, and the channel does not send it again. Nothing of the live lane waits for the next connection: the blocks of the history lane have the same frames.
-  - On a slow connection, the frames wait in the lane, and the older ones go away. The channel sends a WebSocket ping after each live message, and the next live message only after the pong. Thus only one live message is on its way, and the other messages do not wait behind old values. A live message also waits until the socket has the other messages.
+  - On a slow connection, the frames wait in the lane, and the older ones go away. The channel sends a WebSocket ping after each live message, and the next live message only after the pong, or after 5 seconds without it. Thus usually only one live message is on its way, and the other messages do not wait behind old values. A live message also waits until the socket has the other messages.
 - The diagnostics log gets the counts of the frames that do not go up, never a frame.
 
 ## Game actions

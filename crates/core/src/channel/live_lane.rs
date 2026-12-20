@@ -15,6 +15,11 @@ use crate::protocol::{
     BinaryUpMessage, ConnectorDefinition, GrpcFrameLimits, GrpcLiveFramesDescription,
 };
 
+/// After this time, a message counts as received also without its pong. A
+/// proxy that does not forward the pong thus slows the lane, but does not stop
+/// it.
+const ARRIVAL_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The live lane of one connection. Thus it is off at the start of each
 /// connection, and its frames never wait for the next one.
 #[derive(Default)]
@@ -79,16 +84,21 @@ impl LiveLane {
         self.waiting_frames.clear();
     }
 
-    /// The earliest time of the next message. None while the lane is off,
-    /// without a changed frame, and while a message is on its way.
+    /// The earliest time of the next message. None while the lane is off and
+    /// without a changed frame.
     pub(super) fn next_message_at(&self, now: Instant) -> Option<Instant> {
         let interval = self.interval?;
-        if self.waiting_frames.is_empty() || self.is_message_on_its_way {
+        if self.waiting_frames.is_empty() {
             return None;
         }
+        let pause = if self.is_message_on_its_way {
+            interval.max(ARRIVAL_TIMEOUT)
+        } else {
+            interval
+        };
         Some(
             self.last_message_at
-                .map_or(now, |last_message_at| last_message_at + interval),
+                .map_or(now, |last_message_at| last_message_at + pause),
         )
     }
 
@@ -220,6 +230,25 @@ mod tests {
         lane.set_interval(None);
         lane.push(restarted_game.frame(100, vec![6]));
         assert_eq!(lane.take(), None);
+    }
+
+    #[test]
+    fn the_next_message_waits_for_the_arrival_but_not_without_an_end() {
+        let game = TestGame::new();
+        let mut lane = TestLane::new();
+        lane.set_interval(Some(INTERVAL));
+        lane.push(game.frame(0, vec![1]));
+        let connector = lane.definitions.connector(ConnectorId::Grpc);
+        let limits = lane.definitions.grpc_frame_limits();
+        lane.lane.take_message(connector, limits).unwrap();
+        let sent_at = lane.lane.last_message_at.unwrap();
+
+        lane.push(game.frame(50, vec![2]));
+        let next_message_at = |lane: &TestLane| lane.lane.next_message_at(sent_at).unwrap();
+        assert_eq!(next_message_at(&lane), sent_at + ARRIVAL_TIMEOUT);
+
+        lane.lane.confirm_arrival();
+        assert_eq!(next_message_at(&lane), sent_at + INTERVAL);
     }
 
     #[test]
