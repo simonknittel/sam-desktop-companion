@@ -48,7 +48,6 @@ impl LiveLane {
             self.waiting_frames.clear();
         } else if self.interval.is_none() {
             self.waiting_frames.extend(last_frame.cloned());
-            self.last_message_at = None;
         }
         self.interval = interval;
     }

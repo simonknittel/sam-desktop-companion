@@ -95,7 +95,6 @@ struct ConnectorEntry {
     maximum_frame_bytes: Option<usize>,
     maximum_frames_per_block: Option<usize>,
     maximum_block_bytes: Option<usize>,
-    unchanged_interval_milliseconds: Option<u64>,
     buffer_milliseconds: Option<u64>,
 }
 
@@ -144,8 +143,6 @@ pub struct GrpcFrameLimits {
     pub maximum_frames_per_block: usize,
     /// The bytes of the compressed frames of one message, in both lanes
     pub maximum_block_bytes: usize,
-    /// The time between two blocks while the game sends only the same frame
-    pub unchanged_interval_milliseconds: u64,
     /// The age of the oldest frame that waits for a connection
     pub buffer_milliseconds: u64,
     /// The shortest stale time of the states of the connector. The relay
@@ -278,9 +275,6 @@ fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, Defi
         maximum_block_bytes: connector
             .maximum_block_bytes
             .ok_or(missing("maximum of bytes in a block"))?,
-        unchanged_interval_milliseconds: connector
-            .unchanged_interval_milliseconds
-            .ok_or(missing("interval of an unchanged game"))?,
         buffer_milliseconds: connector
             .buffer_milliseconds
             .ok_or(missing("time of the buffer"))?,

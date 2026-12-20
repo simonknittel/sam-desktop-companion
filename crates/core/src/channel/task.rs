@@ -91,9 +91,6 @@ struct Connection {
     /// `handle_refused_grpc_block()`)
     is_grpc_upload_stopped: bool,
     live_lane: LiveLane,
-    /// A message of the live lane waits until the socket has the messages
-    /// before it
-    is_live_message_waiting: bool,
     /// Quick changes of the connectors or of the local access layer do not
     /// send more `announce` messages than the relay service accepts
     announce_rate_limiter: RateLimiter,
@@ -125,7 +122,6 @@ impl Connection {
             acknowledged_announcement: None,
             is_grpc_upload_stopped: false,
             live_lane: LiveLane::default(),
-            is_live_message_waiting: false,
             handshake_deadline: None,
             heartbeat_at: None,
             token_renewal_at: None,
@@ -220,9 +216,6 @@ enum ConnectionEvent {
         requested_at: Instant,
         result: Result<ConnectionTokenGrant, ConnectionTokenError>,
     },
-    /// The socket has all messages, and a message of the live lane waited
-    /// for it
-    Written,
 }
 
 enum Event {
@@ -243,15 +236,12 @@ async fn next_connection_event(connection: &mut Option<Connection>) -> Connectio
             ConnectionEvent::Token((&mut request.future).await)
         }
         ConnectionStage::Opening { socket, .. } => ConnectionEvent::Opened(socket.await),
-        ConnectionStage::Open { reader, writer } => {
+        ConnectionStage::Open { reader, .. } => {
             let renewal_request = &mut connection.renewal_request;
             tokio::select! {
                 message = reader.next() => ConnectionEvent::Message(message),
                 (requested_at, result) = wait_for_renewal(renewal_request) => {
                     ConnectionEvent::RenewalToken { requested_at, result }
-                }
-                () = writer.wait_until_written(), if connection.is_live_message_waiting => {
-                    ConnectionEvent::Written
                 }
             }
         }
@@ -521,7 +511,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 requested_at,
                 result,
             } => self.handle_renewal_token(requested_at, result),
-            ConnectionEvent::Written => self.send_live_message(),
         }
     }
 
@@ -712,21 +701,16 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     /// Sends the waiting frames of the live lane when the interval passed and
-    /// the upload is permitted now. No live message waits in the writer:
-    ///
-    /// - The last message must arrive first (see `LiveLane`). A ping goes out
-    ///   after each message, and each WebSocket server answers it with a pong.
-    ///   The write tells less, because the operating system buffers many
-    ///   messages.
-    /// - The socket must have all other messages. Thus a live message does not
-    ///   delay them, and its time of the upload is correct.
+    /// the upload is permitted now. The last message must arrive first (see
+    /// `LiveLane`): a ping goes out after each message, and each WebSocket
+    /// server answers it with a pong. The end of the write tells less, because
+    /// the operating system buffers many messages.
     fn send_live_message(&mut self) {
         let now = Instant::now();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
         connection.live_message_at = None;
-        connection.is_live_message_waiting = false;
         let Some(message_at) = connection.live_lane.next_message_at(now) else {
             return;
         };
@@ -745,13 +729,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
-        if connection
-            .writer()
-            .is_some_and(SocketWriter::has_unwritten_messages)
-        {
-            connection.is_live_message_waiting = true;
-            return;
-        }
         let Some(message) = connection.live_lane.take_message(
             self.definitions.connector(ConnectorId::Grpc),
             self.definitions.grpc_frame_limits(),

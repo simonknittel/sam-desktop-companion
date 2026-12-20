@@ -45,18 +45,16 @@ struct Stream {
 /// game still sends the last frame of the block before it.
 struct OpenBlock {
     first_sequence: u64,
-    /// The length of the block counts from it: the first frame after the
-    /// block before it, also when it is a repeat
-    waits_since: Instant,
+    /// Starts at the first frame after the block before it, also when this
+    /// frame is a repeat
     frames: PackedFrames,
     last_received_at: Instant,
 }
 
 impl OpenBlock {
-    fn new(first_sequence: u64, waits_since: Instant, frame: &ObservedGrpcFrame) -> Self {
+    fn new(first_sequence: u64, frame: &ObservedGrpcFrame) -> Self {
         Self {
             first_sequence,
-            waits_since,
             frames: PackedFrames::new(frame.received_at),
             last_received_at: frame.received_at,
         }
@@ -175,25 +173,14 @@ impl GrpcBlockQueue {
             });
         }
 
-        let is_repeat = self
-            .stream
-            .as_ref()
-            .is_some_and(|stream| stream.last_frame_bytes.as_ref() == Some(&frame.bytes));
-        let waits_since = if is_repeat {
-            None
-        } else {
-            self.end_unchanged_block(frame.received_at)
-        }
-        .unwrap_or(frame.received_at);
-
         let Some(stream) = self.stream.as_mut() else {
             return;
         };
         let block = self
             .open_block
-            .get_or_insert_with(|| OpenBlock::new(stream.next_sequence, waits_since, frame));
+            .get_or_insert_with(|| OpenBlock::new(stream.next_sequence, frame));
         block.last_received_at = frame.received_at;
-        if is_repeat {
+        if stream.last_frame_bytes.as_ref() == Some(&frame.bytes) {
             self.repeated_count += 1;
             return;
         }
@@ -215,15 +202,9 @@ impl GrpcBlockQueue {
             && pause <= Duration::from_millis(self.limits.stale_after_milliseconds)
     }
 
-    /// The time when the open block goes up. A block without frames tells
-    /// only that the game still runs.
+    /// The time when the open block goes up
     fn end_of(&self, block: &OpenBlock) -> Instant {
-        let duration = if block.frames.frame_count() > 0 {
-            self.block_duration
-        } else {
-            self.unchanged_interval()
-        };
-        block.waits_since + duration
+        block.frames.started_at() + self.block_duration
     }
 
     /// The gap in the numbers tells SAM that a frame is missing
@@ -233,27 +214,6 @@ impl GrpcBlockQueue {
         if let Some(stream) = self.stream.as_mut() {
             stream.next_sequence += 1;
         }
-    }
-
-    /// A new frame starts a block with frames. The block without frames
-    /// before it goes up only when it is as long as the interval. A shorter
-    /// one tells nothing new: SAM accepts a pause of this time. Then gives its
-    /// start for the next block: else SAM gets no block for the time of both
-    /// blocks, and shows the values as stale.
-    fn end_unchanged_block(&mut self, now: Instant) -> Option<Instant> {
-        let block = self
-            .open_block
-            .as_ref()
-            .filter(|block| block.frames.frame_count() == 0)?;
-        if now < self.end_of(block) {
-            return self.open_block.take().map(|block| block.waits_since);
-        }
-        self.close_open_block();
-        None
-    }
-
-    fn unchanged_interval(&self) -> Duration {
-        Duration::from_millis(self.limits.unchanged_interval_milliseconds)
     }
 
     fn forget_last_frame(&mut self) {
@@ -457,12 +417,12 @@ mod tests {
     }
 
     /// The blocks with a connection: a block goes up at the end of its time,
-    /// and the repeats give a block without frames after the interval
+    /// also when it has only repeats
     #[test]
     fn a_game_that_repeats_its_frame_gives_a_block_without_frames() {
         let limits = limits();
         let block_end = limits.history_block_milliseconds;
-        let interval = limits.unchanged_interval_milliseconds;
+        assert!(block_end < limits.stale_after_milliseconds);
         let game = TestGame::new();
         let mut queue = block_queue(&limits);
 
@@ -489,7 +449,7 @@ mod tests {
         assert!(queue.take_sent(&MessageId::generate()).is_none());
         assert!(queue.take_sent(&message_id).is_some());
 
-        let unchanged_end = block_end + interval;
+        let unchanged_end = 2 * block_end;
         assert_eq!(queue.next_block_at(), Some(game.at(unchanged_end)));
         queue.push(&game.frame(unchanged_end - 50, vec![1]));
         let block = queue.take_next(game.at(unchanged_end)).unwrap();
@@ -498,22 +458,19 @@ mod tests {
             ReadBlock {
                 first_sequence: 3,
                 started_at: u128::from(block_end),
-                duration: u128::from(interval) - 50,
+                duration: u128::from(block_end) - 50,
                 frames: Vec::new(),
             }
         );
 
-        // A new frame before the end of the interval starts its own block. The
-        // time between two blocks stays below the stale time.
-        let changed_at = unchanged_end + interval - 50;
+        // A new frame goes into the block of the repeats before it
         queue.push(&game.frame(unchanged_end, vec![1]));
-        queue.push(&game.frame(changed_at, vec![2]));
+        queue.push(&game.frame(unchanged_end + 100, vec![2]));
         let next_block_at = unchanged_end + block_end;
         assert_eq!(queue.next_block_at(), Some(game.at(next_block_at)));
-        assert!(block_end < limits.stale_after_milliseconds);
         let block = queue.take_next(game.at(next_block_at)).unwrap();
         assert_eq!(read(&game, &block).first_sequence, 3);
-        assert_eq!(read(&game, &block).frames, [(0, 2)]);
+        assert_eq!(read(&game, &block).frames, [(100, 2)]);
         assert!(!queue.has_blocks());
     }
 

@@ -15,7 +15,7 @@ use futures_util::stream::{FuturesUnordered, SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use rustls::ClientConfig;
 use tokio::net::TcpStream;
-use tokio::sync::{OnceCell, mpsc, watch};
+use tokio::sync::{OnceCell, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
@@ -235,49 +235,25 @@ pub(crate) fn open_socket(
 /// the channel. When the writer is dropped, the task sends the close frame.
 pub(crate) struct SocketWriter {
     messages: mpsc::UnboundedSender<Message>,
-    /// The messages that the operating system does not have yet
-    unwritten_count: Arc<watch::Sender<usize>>,
 }
 
 impl SocketWriter {
     pub(crate) fn spawn(sink: SplitSink<WebSocket, Message>, write_timeout: Duration) -> Self {
         let (messages, receiver) = mpsc::unbounded_channel();
-        let unwritten_count = Arc::new(watch::Sender::new(0));
-        tokio::spawn(write_messages(
-            sink,
-            receiver,
-            Arc::clone(&unwritten_count),
-            write_timeout,
-        ));
-        Self {
-            messages,
-            unwritten_count,
-        }
+        tokio::spawn(write_messages(sink, receiver, write_timeout));
+        Self { messages }
     }
 
     /// After a failed write, the messages go nowhere. The heartbeat of the
     /// channel then ends the connection.
     pub(crate) fn send(&self, message: Message) {
-        self.unwritten_count.send_modify(|count| *count += 1);
         let _ = self.messages.send(message);
-    }
-
-    pub(crate) fn has_unwritten_messages(&self) -> bool {
-        *self.unwritten_count.borrow() > 0
-    }
-
-    /// Never ends after a failed write
-    pub(crate) async fn wait_until_written(&self) {
-        let mut unwritten_count = self.unwritten_count.subscribe();
-        // The writer has the sender, thus the wait does not fail
-        let _ = unwritten_count.wait_for(|count| *count == 0).await;
     }
 }
 
 async fn write_messages(
     mut sink: SplitSink<WebSocket, Message>,
     mut messages: mpsc::UnboundedReceiver<Message>,
-    unwritten_count: Arc<watch::Sender<usize>>,
     write_timeout: Duration,
 ) {
     while let Some(message) = messages.recv().await {
@@ -285,7 +261,6 @@ async fn write_messages(
         if !matches!(result, Ok(Ok(()))) {
             return;
         }
-        unwritten_count.send_modify(|count| *count = count.saturating_sub(1));
     }
 
     let _ = tokio::time::timeout(write_timeout, sink.close()).await;
@@ -314,46 +289,6 @@ mod tests {
             assert!(RelayUrl::parse(valid).is_ok(), "{valid}");
         }
         assert!(RelayUrl::parse("ws://relay.example.com/").is_err());
-    }
-
-    /// The live lane waits while a message before it blocks the socket
-    #[tokio::test]
-    async fn tells_when_the_socket_has_all_messages() {
-        // Together above the buffers of the operating system
-        const MESSAGE_COUNT: usize = 3;
-        const MESSAGE_BYTES: usize = 8 * 1024 * 1024;
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a free port");
-        let address = listener.local_addr().expect("a local address");
-        let relay_url = RelayUrl::parse(&format!("ws://{address}/")).expect("a valid URL");
-        let server = async {
-            let (stream, _) = listener.accept().await.expect("a connection");
-            tokio_tungstenite::accept_async(stream)
-                .await
-                .expect("a handshake")
-        };
-        let client = open_socket(relay_url, Arc::default(), MESSAGE_BYTES);
-        let (mut server, client) = tokio::join!(server, client);
-        let (_reader, writer) =
-            split_socket(client.expect("an open socket"), Duration::from_secs(30));
-
-        assert!(!writer.has_unwritten_messages());
-        for _ in 0..MESSAGE_COUNT {
-            writer.send(Message::binary(vec![0; MESSAGE_BYTES]));
-        }
-        let wait = tokio::time::timeout(Duration::from_millis(300), writer.wait_until_written());
-        assert!(wait.await.is_err());
-        assert!(writer.has_unwritten_messages());
-
-        for _ in 0..MESSAGE_COUNT {
-            server.next().await.expect("a message").expect("a message");
-        }
-        tokio::time::timeout(Duration::from_secs(5), writer.wait_until_written())
-            .await
-            .expect("the socket has the messages in time");
-        assert!(!writer.has_unwritten_messages());
     }
 
     /// TEST-NET-1 (RFC 5737): no host answers. A network drops the packets
