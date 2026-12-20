@@ -16,10 +16,7 @@ use super::values::{
 
 /// The protocol version of the messages of this program. It is a part of
 /// this program, not of the shared definitions: a newer relay service does
-/// not change the messages that this program can read. Version 6 adds the
-/// actions: `action_rules` in `announce`, `action_request` and
-/// `action_result`. Version 8 adds `live_lane`, and the binary messages with
-/// the frames of the gRPC connector (see `binary_messages.rs`).
+/// not change the messages that this program can read.
 pub const CHANNEL_PROTOCOL_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -60,9 +57,7 @@ pub struct LocalAccessLayerSummary {
     /// The switches of the connectors that announce no capabilities: one
     /// switch for all capabilities of the connector in the catalog
     pub connector_rules: Vec<ConnectorRule>,
-    /// Protocol 6: the switches of the action capabilities. The schema has
-    /// the default `[]`, thus an empty list stays out of the message.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    /// The switches of the action capabilities
     pub action_rules: Vec<ActionRule>,
 }
 
@@ -195,8 +190,8 @@ pub struct GameContext {
     pub game_version: Option<String>,
 }
 
-/// The answer of the runtime to an `action_request` (protocol 6). The relay
-/// service answers it with an `ack`.
+/// The answer of the runtime to an `action_request`. The relay service
+/// answers it with an `ack`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ActionResultContent {
     /// The `request_id` of the `action_request`
@@ -320,8 +315,8 @@ pub struct FeedEntryKeysContent {
     pub next_page_cursor: Option<FeedEntryKey>,
 }
 
-/// A request to apply a game action (protocol 6). The relay service sends it
-/// only while the announcement has the action rule of the capability on.
+/// A request to apply a game action. The relay service sends it only while
+/// the announcement has the action rule of the capability on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize))]
 pub struct ActionRequestContent {
@@ -341,8 +336,8 @@ pub struct ActionRequestContent {
     pub time_to_live_milliseconds: u32,
 }
 
-/// The relay service turns the live lane of the gRPC connector on or off
-/// (protocol 8). The lane is off at the start of each connection.
+/// The relay service turns the live lane of the gRPC connector on or off. The
+/// lane is off at the start of each connection.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize))]
 pub struct LiveLaneContent {

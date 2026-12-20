@@ -1,5 +1,5 @@
-//! The binary messages from a runtime to the relay service (protocol 8):
-//! the frames of the gRPC connector. The source is `binaryUpMessages.ts` of
+//! The binary messages from a runtime to the relay service: the frames of
+//! the gRPC connector. The source is `binaryUpMessages.ts` of
 //! SAM. A message is:
 //!
 //! - 4 bytes: the number of the bytes of the header (unsigned,

@@ -41,10 +41,6 @@ const PROTOCOL: &str = include_str!("../../../../shared/definitions/protocol.jso
 const CATALOG: &str = include_str!("../../../../shared/definitions/catalog.json");
 const LOG_FILE_HEADER: &str = include_str!("../../../../shared/definitions/log-file-header.json");
 
-/// The text messages with the frames up to protocol 7. SAM still accepts them
-/// from an older program, but this program does not send them.
-const OLD_UP_MESSAGE_TYPES: [&str; 2] = ["grpc_frames", "grpc_frame_block"];
-
 #[derive(Deserialize)]
 struct Cases {
     cases: Vec<Case>,
@@ -64,12 +60,6 @@ fn gives_the_validity_of_each_shared_protocol_message() {
     let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
 
     for case in cases.cases {
-        if OLD_UP_MESSAGE_TYPES
-            .iter()
-            .any(|message_type| case.message["type"] == *message_type)
-        {
-            continue;
-        }
         let text = case.message.to_string();
         let message = match case.direction.as_str() {
             "up" => parse_up_message(&text, &definitions, &rules())
@@ -214,13 +204,9 @@ fn the_enums_agree_with_the_shared_definitions() {
     let protocol: Value = serde_json::from_str(PROTOCOL).expect("protocol.json is JSON");
     let catalog: Value = serde_json::from_str(CATALOG).expect("catalog.json is JSON");
 
-    let mut up_message_types = message_types(UP_MESSAGE_SCHEMA);
-    for message_type in OLD_UP_MESSAGE_TYPES {
-        assert!(up_message_types.remove(message_type));
-    }
     assert_eq!(
         texts(UpMessageType::ALL.iter().map(|value| value.as_str())),
-        up_message_types,
+        message_types(UP_MESSAGE_SCHEMA),
     );
     assert_eq!(
         texts(DownMessageType::ALL.iter().map(|value| value.as_str())),

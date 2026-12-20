@@ -270,8 +270,7 @@ fn can_read_interface(folder_state: &InstallationFolderState) -> bool {
 /// takes them from the catalog, because SAM decodes the frames. Thus its
 /// switch is a rule of the connector, not of its capabilities. The catalog
 /// also gives the action capability of the connector (`game_actions`), and
-/// the action rule tells whether the runtime applies its requests
-/// (protocol 6).
+/// the action rule tells whether the runtime applies its requests.
 fn create_announcement(
     definitions: &SharedDefinitions,
     source: &FeedEntriesSource,

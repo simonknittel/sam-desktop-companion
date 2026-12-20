@@ -6,8 +6,7 @@
 //! upload of the feed entries until their `ack`, the rules to connect again,
 //! and the switch of the program and the local access layer. It adds the
 //! request for the keys of the own feed entries, the two lanes for the
-//! frames of the gRPC connector, and the action requests with their results
-//! (protocol 6).
+//! frames of the gRPC connector, and the action requests with their results.
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the
