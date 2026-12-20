@@ -84,7 +84,7 @@ impl MainWindow {
             || {
                 let mut content = vec![
                     secondary_text(
-                        "Aktiviere in Star Citizen unter „Options“ › „Comms, FOIP, VR & Head Tracking“ ganz unten „Game Telemetry“. Ein Klick auf „Game Telemetry Passphrase“ kopiert die Passphrase. Füge sie hier ein und speichere sie.",
+                        "Stelle in Star Citizen unter „Options“ › „Comms, FOIP, VR & Head Tracking“ ganz unten „Game Telemetry“ auf „Yes“. Ein Klick auf „Game Telemetry Passphrase“ kopiert die Passphrase. Füge sie hier ein und speichere sie.",
                     )
                     .into_any_element(),
                     self.render_passphrase_field(cx),
@@ -154,7 +154,7 @@ impl MainWindow {
             return Some(
                 note(
                     NoteTone::Warning,
-                    "Star Citizen hat noch keine Passphrase für Game Telemetry. Prüfe in den Einstellungen des Spiels, ob „Game Telemetry“ aktiviert ist.",
+                    "Star Citizen hat noch keine Passphrase für Game Telemetry. Prüfe in den Einstellungen des Spiels, ob „Game Telemetry“ auf „Yes“ steht.",
                     cx,
                 )
                 .into_any_element(),
@@ -215,7 +215,7 @@ impl MainWindow {
                             "Damit können du und alle, denen du in SAM Zugriff gibst, Aktionen in deinem Spiel auslösen.",
                         ))
                         .child(secondary_text(
-                            "In Star Citizen muss dafür auch „Game Telemetry Actions“ aktiviert sein.",
+                            "In Star Citizen muss dafür auch „Game Telemetry Actions“ auf „Yes“ stehen.",
                         ))
                         .into_any_element(),
                     switch_row(

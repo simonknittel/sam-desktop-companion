@@ -32,7 +32,7 @@ The program is portable: it needs no installation.
 2. Do the steps of the onboarding: "Anmelden" and "Star-Citizen-Ordner wählen".
 3. In the tab "Connectors", select the data that the program uploads:
    - Sub-tab "Game Logs": select the types under "Typen hochladen".
-   - Sub-tab "Game Telemetry": in Star Citizen, turn on "Game Telemetry" in the options ("Comms, FOIP, VR & Head Tracking"), and click "Game Telemetry Passphrase" to copy the passphrase. Paste the passphrase under "Verbindung", and click "Speichern". Then turn on "Live-Daten hochladen". Turn on "Aktionen aus SAM erlauben" only if you want to trigger game actions from SAM.
+   - Sub-tab "Game Telemetry": in Star Citizen, set "Game Telemetry" to "Yes" in the options ("Comms, FOIP, VR & Head Tracking"), and click "Game Telemetry Passphrase" to copy the passphrase. Paste the passphrase under "Verbindung", and click "Speichern". Then turn on "Live-Daten hochladen". Only if you want to trigger game actions from SAM: set "Game Telemetry Actions" to "Yes" in the same options, and turn on "Aktionen aus SAM erlauben".
 4. Optional: in the tab "Einstellungen", turn on "Mit dem System starten" and "Beim Schließen im Infobereich weiterlaufen".
 
 ## Check the download
