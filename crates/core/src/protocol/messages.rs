@@ -1,8 +1,5 @@
 //! The messages of the protocol: the envelope and the content of each type
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use bytes::Bytes;
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
@@ -13,16 +10,17 @@ use super::enums::{
     RuntimeKind, UpMessageType,
 };
 use super::values::{
-    ActionResultReason, ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId,
-    RuntimeId, RuntimeVersion,
+    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
+    RuntimeVersion,
 };
 
 /// The protocol version of the messages of this program. It is a part of
 /// this program, not of the shared definitions: a newer relay service does
 /// not change the messages that this program can read. Version 6 adds the
 /// actions: `action_rules` in `announce`, `action_request` and
-/// `action_result`. Version 7 adds `grpc_frame_block`.
-pub const CHANNEL_PROTOCOL_VERSION: u32 = 7;
+/// `action_result`. Version 8 adds `live_lane`, and the binary messages with
+/// the frames of the gRPC connector (see `binary_messages.rs`).
+pub const CHANNEL_PROTOCOL_VERSION: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HelloContent {
@@ -183,7 +181,7 @@ pub struct FeedEntryKeysRequestContent {
     pub page_cursor: Option<FeedEntryKey>,
 }
 
-/// The game of the frames of a batch (decision 17 of the concept). A value
+/// The game of the frames of a message (decision 17 of the concept). A value
 /// is null when the connector does not know it, or when the value does not
 /// pass its check.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -195,52 +193,6 @@ pub struct GameContext {
     /// `Version` of `build_manifest.id`, for example `4.10.201.48085`. The
     /// relay service selects the mapping of the fields with it.
     pub game_version: Option<String>,
-}
-
-/// The content of `grpc_frame_block` (protocol 7): the frames of the gRPC
-/// connector in the order of their arrival, all of one call of
-/// `TelemetryStream`. A block without frames tells that the game still sends
-/// the last frame of the block before it.
-#[derive(Clone, PartialEq, Eq, Serialize)]
-pub struct GrpcFrameBlockContent {
-    pub connector_id: ConnectorId,
-    pub connector_version: u32,
-    #[serde(flatten)]
-    pub game: GameContext,
-    pub stream_id: GrpcStreamId,
-    /// The number of the first frame in its stream, from 0. For a block
-    /// without frames, the number of the next frame.
-    pub first_sequence: u64,
-    pub frame_count: usize,
-    /// The time of the first frame. For a block without frames, the time of
-    /// the first repeat.
-    pub started_at: IsoDateTime,
-    /// The time of the last frame, also of a repeat
-    pub observed_until: IsoDateTime,
-    /// SAM corrects a wrong clock of the computer with it
-    pub sent_at: IsoDateTime,
-    /// The compressed frames. Empty without frames.
-    #[serde(serialize_with = "serialize_base64")]
-    pub frames: Bytes,
-}
-
-fn serialize_base64<S: Serializer>(bytes: &Bytes, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&STANDARD.encode(bytes))
-}
-
-/// Without the frames: they contain all data of the game, also the wallet
-/// balance
-impl std::fmt::Debug for GrpcFrameBlockContent {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("GrpcFrameBlockContent")
-            .field("game", &self.game)
-            .field("stream_id", &self.stream_id)
-            .field("first_sequence", &self.first_sequence)
-            .field("frame_count", &self.frame_count)
-            .field("byte_length", &self.frames.len())
-            .finish_non_exhaustive()
-    }
 }
 
 /// The answer of the runtime to an `action_request` (protocol 6). The relay
@@ -264,7 +216,6 @@ pub enum UpMessageBody {
     TokenRenewal(TokenRenewalContent),
     FeedEntries(FeedEntriesContent),
     FeedEntryKeysRequest(FeedEntryKeysRequestContent),
-    GrpcFrameBlock(GrpcFrameBlockContent),
     ActionResult(ActionResultContent),
 }
 
@@ -277,13 +228,12 @@ impl UpMessageBody {
             Self::TokenRenewal(_) => UpMessageType::TokenRenewal,
             Self::FeedEntries(_) => UpMessageType::FeedEntries,
             Self::FeedEntryKeysRequest(_) => UpMessageType::FeedEntryKeysRequest,
-            Self::GrpcFrameBlock(_) => UpMessageType::GrpcFrameBlock,
             Self::ActionResult(_) => UpMessageType::ActionResult,
         }
     }
 }
 
-/// A message from a runtime to the relay service
+/// A text message from a runtime to the relay service
 #[derive(Clone, Debug, PartialEq)]
 pub struct UpMessage {
     pub id: MessageId,
@@ -391,6 +341,16 @@ pub struct ActionRequestContent {
     pub time_to_live_milliseconds: u32,
 }
 
+/// The relay service turns the live lane of the gRPC connector on or off
+/// (protocol 8). The lane is off at the start of each connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(Serialize))]
+pub struct LiveLaneContent {
+    /// The runtime sends a maximum of one `grpc_live_frames` message in this
+    /// interval. None: the lane is off.
+    pub interval_milliseconds: Option<u32>,
+}
+
 /// Serializes as its content
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(test, derive(Serialize), serde(untagged))]
@@ -406,6 +366,7 @@ pub enum DownMessageBody {
     Close(CloseReasonContent),
     FeedEntryKeys(FeedEntryKeysContent),
     ActionRequest(ActionRequestContent),
+    LiveLane(LiveLaneContent),
 }
 
 #[cfg(test)]
@@ -418,6 +379,7 @@ impl DownMessageBody {
             Self::Close(_) => DownMessageType::Close,
             Self::FeedEntryKeys(_) => DownMessageType::FeedEntryKeys,
             Self::ActionRequest(_) => DownMessageType::ActionRequest,
+            Self::LiveLane(_) => DownMessageType::LiveLane,
         }
     }
 }
