@@ -202,13 +202,23 @@ fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
     })
 }
 
-/// The main window, while it is open
-struct MainWindowState {
-    handle: Option<AnyWindowHandle>,
-    view: Option<WeakEntity<MainWindow>>,
+struct MainWindowHandles {
+    handle: AnyWindowHandle,
+    view: WeakEntity<MainWindow>,
 }
 
+/// The main window, while it is open
+struct MainWindowState(Option<MainWindowHandles>);
+
 impl Global for MainWindowState {}
+
+/// None while the main window is closed
+fn main_window_handle(cx: &App) -> Option<AnyWindowHandle> {
+    cx.global::<MainWindowState>()
+        .0
+        .as_ref()
+        .map(|handles| handles.handle)
+}
 
 fn open_main_window(cx: &mut App) {
     show_main_window(WindowRequest::Show, cx);
@@ -216,8 +226,7 @@ fn open_main_window(cx: &mut App) {
 
 /// False while the window is closed, minimized or behind a different program
 fn is_main_window_active(cx: &mut App) -> bool {
-    let handle = cx.global::<MainWindowState>().handle;
-    handle.is_some_and(|handle| {
+    main_window_handle(cx).is_some_and(|handle| {
         handle
             .update(cx, |_, window, _| window.is_window_active())
             .unwrap_or(false)
@@ -225,7 +234,7 @@ fn is_main_window_active(cx: &mut App) -> bool {
 }
 
 fn show_main_window(request: WindowRequest, cx: &mut App) {
-    if let Some(handle) = cx.global::<MainWindowState>().handle {
+    if let Some(handle) = main_window_handle(cx) {
         let is_open = handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
@@ -262,9 +271,10 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
         Ok((handle, view)) => {
             #[cfg(windows)]
             fixed_width::keep_width(handle, cx);
-            let state = cx.global_mut::<MainWindowState>();
-            state.handle = Some(handle);
-            state.view = Some(view.downgrade());
+            cx.set_global(MainWindowState(Some(MainWindowHandles {
+                handle,
+                view: view.downgrade(),
+            })));
             cx.activate(true);
             apply_window_request(request, cx);
         }
@@ -290,9 +300,9 @@ fn window_icon() -> Option<Arc<image::RgbaImage>> {
 fn apply_window_request(request: WindowRequest, cx: &mut App) {
     let view = cx
         .global::<MainWindowState>()
-        .view
+        .0
         .as_ref()
-        .and_then(WeakEntity::upgrade);
+        .and_then(|handles| handles.view.upgrade());
     if let Some(view) = view {
         view.update(cx, |view, cx| match request {
             WindowRequest::Show => view.check_shown_tab(cx),
@@ -305,12 +315,10 @@ fn apply_window_request(request: WindowRequest, cx: &mut App) {
 /// and the onboarding is done. Without a tray, the owner cannot open the
 /// window again, thus the program quits.
 fn handle_closed_window(window_id: WindowId, cx: &mut App) {
-    let state = cx.global_mut::<MainWindowState>();
-    if state.handle.map(|handle| handle.window_id()) != Some(window_id) {
+    if main_window_handle(cx).map(|handle| handle.window_id()) != Some(window_id) {
         return;
     }
-    state.handle = None;
-    state.view = None;
+    cx.set_global(MainWindowState(None));
     updater::updater(cx).update(cx, |updater, cx| updater.hide_updated_note(cx));
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
     if can_run_in_tray(cx) {
@@ -381,7 +389,7 @@ fn create_update_client() -> Option<UpdateClient> {
 fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
     // The notification of the necessary update tells it already
     let is_necessary = companion::companion(cx).read(cx).is_update_necessary();
-    if !is_necessary && cx.global::<MainWindowState>().handle.is_none() && tray::has_host(cx) {
+    if !is_necessary && main_window_handle(cx).is_none() && tray::has_host(cx) {
         companion::companion(cx).update(cx, |companion, cx| {
             companion.notify_update_available(version, cx);
         });
@@ -469,10 +477,7 @@ fn run_program(
     register_actions(cx);
 
     tray::create(cx);
-    cx.set_global(MainWindowState {
-        handle: None,
-        view: None,
-    });
+    cx.set_global(MainWindowState(None));
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
         .detach();
@@ -490,7 +495,7 @@ fn run_program(
     .detach();
     cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
         // With an open window, the onboarding shows the sign-in
-        if cx.global::<MainWindowState>().handle.is_none() {
+        if main_window_handle(cx).is_none() {
             companion.update(cx, |companion, cx| {
                 companion.notify(Notification::SignInEnded, cx);
             });
