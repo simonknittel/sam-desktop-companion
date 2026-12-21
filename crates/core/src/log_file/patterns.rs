@@ -75,83 +75,43 @@ fn compile(
     Regex::new(&source).map_err(|error| not_valid(definition, error))
 }
 
-fn invalid_chain(
-    definition: &LogEntryPatternDefinition,
-    reason: &'static str,
-) -> SharedDefinitionsError {
-    not_valid(
-        definition,
-        format!("the versions are not a valid chain: {reason}"),
-    )
-}
-
-/// The newer versions of each pattern, the newest first, from the
-/// `supersedes` links (like `collectLogAnalyzerEntryVersions` of SAM)
-fn collect_newer_versions(
+/// The indexes of the newer versions of each pattern (`newer_types`, the
+/// newest first)
+fn index_newer_versions(
     definitions: &[LogEntryPatternDefinition],
 ) -> Result<Vec<Vec<usize>>, SharedDefinitionsError> {
-    let mut index_by_type = HashMap::new();
-    for (index, definition) in definitions.iter().enumerate() {
-        if index_by_type
-            .insert(definition.entry_type.as_str(), index)
-            .is_some()
-        {
-            return Err(invalid_chain(definition, "two patterns have this type"));
-        }
-    }
-
-    let mut newer_version_by_index = vec![None; definitions.len()];
-    for (index, definition) in definitions.iter().enumerate() {
-        let Some(older_type) = &definition.supersedes else {
-            continue;
-        };
-        let older_index = *index_by_type
-            .get(older_type.as_str())
-            .ok_or_else(|| invalid_chain(definition, "it supersedes an unknown type"))?;
-        if newer_version_by_index[older_index].replace(index).is_some() {
-            return Err(invalid_chain(
-                definition,
-                "its older version has two newer versions",
-            ));
-        }
-    }
-
-    let mut newer_versions_by_index = Vec::with_capacity(definitions.len());
-    for (index, definition) in definitions.iter().enumerate() {
-        let mut newer_versions = Vec::new();
-        let mut version = newer_version_by_index[index];
-        while let Some(newer_index) = version {
-            if newer_index == index || newer_versions.contains(&newer_index) {
-                return Err(invalid_chain(definition, "the versions form a cycle"));
-            }
-            newer_versions.insert(0, newer_index);
-            version = newer_version_by_index[newer_index];
-        }
-        newer_versions_by_index.push(newer_versions);
-    }
-
-    for (index, definition) in definitions.iter().enumerate() {
-        if definition.supersedes.is_some() {
-            continue;
-        }
-        for &version in [index].iter().chain(&newer_versions_by_index[index]) {
-            if definitions[version].oldest_type != definition.entry_type {
-                return Err(invalid_chain(
-                    &definitions[version],
-                    "its oldest type is not the start of its chain",
-                ));
-            }
-        }
-    }
-
-    Ok(newer_versions_by_index)
+    let index_by_type: HashMap<&str, usize> = definitions
+        .iter()
+        .enumerate()
+        .map(|(index, definition)| (definition.entry_type.as_str(), index))
+        .collect();
+    definitions
+        .iter()
+        .map(|definition| {
+            definition
+                .newer_types
+                .iter()
+                .map(|newer_type| {
+                    index_by_type
+                        .get(newer_type.as_str())
+                        .copied()
+                        .ok_or_else(|| {
+                            not_valid(
+                                definition,
+                                format!("the newer type {newer_type} is not known"),
+                            )
+                        })
+                })
+                .collect()
+        })
+        .collect()
 }
 
 impl LogEntryPatterns {
     pub fn new(
         definitions: Vec<LogEntryPatternDefinition>,
     ) -> Result<Self, SharedDefinitionsError> {
-        let newer_versions_by_index = collect_newer_versions(&definitions)?;
+        let newer_versions_by_index = index_newer_versions(&definitions)?;
 
         let mut markers: Vec<(String, Vec<usize>)> = Vec::new();
         let mut patterns = Vec::with_capacity(definitions.len());

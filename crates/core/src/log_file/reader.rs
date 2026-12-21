@@ -188,7 +188,7 @@ fn read_new_bytes(
     Ok((FILE_START, file.read_bytes(0..file.size())?))
 }
 
-/// Only the newest version gives an entry for a line (see `supersedes` of
+/// Only the newest version gives an entry for a line (see `newer_types` of
 /// the patterns)
 fn has_newer_version_match(
     rules: &LogFileRules,

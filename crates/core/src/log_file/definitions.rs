@@ -25,7 +25,8 @@ pub(crate) struct LogEntryPatternDefinition {
     #[serde(rename = "type")]
     pub entry_type: String,
     pub oldest_type: String,
-    pub supersedes: Option<String>,
+    /// The newer versions of the type, the newest first
+    pub newer_types: Vec<String>,
     pub marker: String,
     pub source: String,
     pub flags: String,
