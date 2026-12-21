@@ -12,9 +12,9 @@ use super::parse::{
 };
 use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
-    AcknowledgementErrorCode, ActionRequestContent, ActionResult, CHANNEL_PROTOCOL_VERSION,
-    CapabilityId, ConnectorId, DownMessageBody, MessageId, RelayCloseReason, RuntimeKind,
-    SharedDefinitions, parse_down_message,
+    AcknowledgementErrorCode, ActionResult, ActionResultContent, ActionResultReason,
+    CHANNEL_PROTOCOL_VERSION, CapabilityId, ConnectorId, MessageId, RelayCloseReason, RuntimeKind,
+    SharedDefinitions, UpMessage, UpMessageBody, parse_down_message,
 };
 use crate::log_file::test_support::rules;
 
@@ -49,10 +49,7 @@ struct Case {
 #[test]
 fn gives_the_validity_of_each_shared_down_message() {
     let definitions = SharedDefinitions::load().expect("the definitions load");
-    let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
-
-    for case in cases
-        .cases
+    for case in shared_cases()
         .into_iter()
         .filter(|case| case.direction == "down")
     {
@@ -364,73 +361,71 @@ fn the_limits_agree_with_the_json_schema() {
     );
 }
 
-fn action_request(content: Value) -> Value {
-    json!({
-        "type": "action_request",
-        "id": "3f1c2b7a-9d4e-4f6a-8b2c-1e5d7a9c0b3e",
-        "protocol_version": CHANNEL_PROTOCOL_VERSION,
-        "content": content,
-    })
+fn shared_cases() -> Vec<Case> {
+    serde_json::from_str::<Cases>(PROTOCOL_MESSAGE_CASES)
+        .expect("the cases are JSON")
+        .cases
 }
 
-/// The cases of `actionRequestContentSchema` of `protocol.ts`. The shared
-/// test data has no cases of the actions yet.
+/// Different from the schema of SAM, which has the names of its list: a new
+/// action of the game needs no new version of the program, because the game
+/// checks the name
 #[test]
-fn parses_the_action_requests_like_the_schema() {
+fn accepts_each_action_name_up_to_the_limit() {
     let definitions = SharedDefinitions::load().expect("the definitions load");
-    let valid = json!({
-        "request_id": "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10",
-        "capability_id": "game_actions",
-        "capability_version": 1,
-        "action_name": "v_invoke_ping",
-        "hold_milliseconds": 500,
-        "time_to_live_milliseconds": 10000,
-    });
-    let message = parse_down_message(&action_request(valid.clone()).to_string(), &definitions)
-        .expect("a valid request");
-    assert_eq!(
-        message.body,
-        DownMessageBody::ActionRequest(ActionRequestContent {
-            request_id: MessageId::parse("0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10")
-                .expect("a valid id"),
-            capability_id: CapabilityId::GameActions,
-            capability_version: 1,
-            action_name: "v_invoke_ping".to_owned(),
-            hold_milliseconds: Some(500),
-            time_to_live_milliseconds: 10_000,
-        })
-    );
-
-    let with = |key: &str, value: Value| {
-        let mut content = valid.clone();
-        content[key] = value;
-        parse_down_message(&action_request(content).to_string(), &definitions)
+    let mut message = shared_cases()
+        .into_iter()
+        .find(|case| case.valid && case.message["type"] == "action_request")
+        .expect("a valid action request")
+        .message;
+    let mut parse_with_name = |name: Value| {
+        message["content"]["action_name"] = name;
+        parse_down_message(&message.to_string(), &definitions)
     };
-    assert!(with("hold_milliseconds", Value::Null).is_ok());
-    // A newer SAM can know more actions: the game checks the name
-    assert!(with("action_name", json!("v_new_action")).is_ok());
-    for (key, value) in [
-        ("capability_id", json!("log_entries")),
-        ("capability_version", json!(2)),
-        ("action_name", json!("")),
+    assert!(parse_with_name(json!("v_new_action")).is_ok());
+    assert!(parse_with_name(json!("a".repeat(MAXIMUM_ACTION_NAME_LENGTH + 1))).is_err());
+}
+
+/// The program writes the results of the valid cases like SAM. A new or a
+/// removed valid case of SAM stops the test until the list here agrees.
+#[test]
+fn writes_each_shared_action_result() {
+    let results = [
         (
-            "action_name",
-            json!("a".repeat(MAXIMUM_ACTION_NAME_LENGTH + 1)),
+            "action_result of an applied action",
+            ActionResult::Applied,
+            None,
         ),
-        ("hold_milliseconds", json!(0)),
-        ("hold_milliseconds", json!(10_001)),
-        ("hold_milliseconds", json!(1.5)),
-        ("time_to_live_milliseconds", json!(0)),
-        ("time_to_live_milliseconds", json!(10_001)),
-        ("time_to_live_milliseconds", Value::Null),
-        ("request_id", json!("not-a-uuid")),
-    ] {
-        assert!(with(key, value.clone()).is_err(), "{key}: {value}");
+        (
+            "action_result of a request that the local access layer refused",
+            ActionResult::Refused,
+            Some(ActionResultReason::ActionsOff),
+        ),
+        (
+            "action_result with a status of the game that has no name",
+            ActionResult::Failed,
+            Some(ActionResultReason::GameStatus(9)),
+        ),
+    ];
+    let cases: Vec<Case> = shared_cases()
+        .into_iter()
+        .filter(|case| case.valid && case.message["type"] == "action_result")
+        .collect();
+    assert_eq!(cases.len(), results.len());
+    for case in cases {
+        let (_, result, reason) = results
+            .iter()
+            .find(|(description, ..)| *description == case.description)
+            .unwrap_or_else(|| panic!("no result for {}", case.description));
+        let content = &case.message["content"];
+        let request_id = content["request_id"].as_str().expect("a request id");
+        let message = UpMessage::new(UpMessageBody::ActionResult(ActionResultContent {
+            request_id: MessageId::parse(request_id).expect("a valid id"),
+            result: *result,
+            reason: *reason,
+        }));
+        let message = serde_json::to_value(message).expect("the message serializes");
+        assert_eq!(message["type"], "action_result", "{}", case.description);
+        assert_eq!(&message["content"], content, "{}", case.description);
     }
-    let mut without_hold = valid.clone();
-    without_hold
-        .as_object_mut()
-        .expect("an object")
-        .remove("hold_milliseconds");
-    assert!(parse_down_message(&action_request(without_hold).to_string(), &definitions).is_err());
 }
