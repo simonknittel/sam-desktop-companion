@@ -173,16 +173,21 @@ fn can_overlap_window<Zone: TimeZone>(
         .is_none_or(|session_start| session_start <= latest_start)
 }
 
-/// The files that can hold entries of the window. Only a file without a date
-/// in its name needs a read, and that read takes only the first line.
+/// The files that can hold entries of one of the windows, in their order.
+/// Only a file without a date in its name needs a read, and that read takes
+/// only the first line.
 pub fn select_log_files<'files, File: LogFile, Zone: TimeZone>(
     files: &'files [File],
-    window: &EntryWindow,
+    windows: &[EntryWindow],
     time_zone: &Zone,
 ) -> Vec<&'files File> {
     files
         .iter()
-        .filter(|file| can_overlap_window(*file, window, time_zone))
+        .filter(|file| {
+            windows
+                .iter()
+                .any(|window| can_overlap_window(*file, window, time_zone))
+        })
         .collect()
 }
 
@@ -235,7 +240,7 @@ mod tests {
             start: Some(start),
             end,
         };
-        select_log_files(files, &window, &Utc)
+        select_log_files(files, &[window], &Utc)
             .into_iter()
             .map(|file| file.path().to_string_lossy().into_owned())
             .collect()

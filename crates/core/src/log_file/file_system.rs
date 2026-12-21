@@ -234,7 +234,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::{find_installation_folder, list_log_files};
-    use crate::log_file::LogFile;
+    use crate::log_file::reader::LogFile;
     use crate::test_support::TemporaryFolder;
 
     const LOG_FILE_CONTENT: &str = "<2026-11-04T18:03:00.347Z> Log started\r\n";

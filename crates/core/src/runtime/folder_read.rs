@@ -1,7 +1,6 @@
 //! One read of the installation folder (`logFolderReader.ts` of SAM). It
 //! blocks the thread, thus the runtime runs it with `spawn_blocking`.
 
-use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use chrono::{DateTime, Local, Utc};
 
 use crate::log_file::{
-    EntryWindow, FileSystemLogFile, LogFile, LogFileListing, LogFileReader, RawMatch,
-    find_oldest_session_start, list_log_files, select_log_files,
+    EntryWindow, LogFileListing, LogFileReader, RawMatch, find_oldest_session_start,
+    list_log_files, select_log_files,
 };
 
 pub(crate) struct FolderReadOutput {
@@ -42,15 +41,7 @@ pub(crate) fn read_installation_folder(
         files,
         failed_file_count: failed_listing_count,
     } = list_log_files(folder)?;
-    let selected_paths: HashSet<&Path> = windows
-        .iter()
-        .flat_map(|window| select_log_files(&files, window, &Local))
-        .map(|file| file.path())
-        .collect();
-    let selected_files: Vec<&FileSystemLogFile> = files
-        .iter()
-        .filter(|file| selected_paths.contains(file.path()))
-        .collect();
+    let selected_files = select_log_files(&files, windows, &Local);
 
     let result = reader.read(&selected_files, || stop.load(Ordering::Relaxed));
     // Only the numbers: a line can contain the handle of a citizen, and a
