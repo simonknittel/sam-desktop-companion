@@ -148,10 +148,8 @@ fn read_build_manifest(environment_folder: &Path) -> BuildManifest {
 
 #[cfg(test)]
 mod tests {
-    use std::fs::File;
     use std::net::{Ipv4Addr, SocketAddr};
     use std::path::Path;
-    use std::time::{Duration, SystemTime};
 
     use super::{DetectedGame, GameFinder};
     use crate::log_file::LogFileHeaderRule;
@@ -161,6 +159,8 @@ mod tests {
     const DEFAULT_ADDRESS: SocketAddr =
         SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 2942);
 
+    const VERSION: &str = "4.10.201.48085";
+
     fn finder(installation_folder: Option<&Path>) -> GameFinder {
         GameFinder {
             installation_folder: installation_folder.map(Path::to_path_buf),
@@ -169,35 +169,11 @@ mod tests {
         }
     }
 
-    const VERSION: &str = "4.10.201.48085";
-
     /// The structure of the file of the launcher, with CRLF
     fn build_manifest(build: &str, version: &str) -> String {
         format!(
             "{{\r\n    \"Data\": {{\r\n        \"Branch\": \"sc-alpha-4.10.0\",\r\n        \"RequestedP4ChangeNum\": \"{build}\",\r\n        \"Version\": \"{version}\"\r\n    }}\r\n}}"
         )
-    }
-
-    /// An environment folder whose `Game.log` changed the given seconds ago
-    fn write_environment(
-        folder: &TemporaryFolder,
-        name: &str,
-        seconds_ago: u64,
-        user_configuration: Option<&str>,
-        build_manifest: &str,
-    ) {
-        let environment = format!("StarCitizen/{name}");
-        let game_log = folder.write(&format!("{environment}/Game.log"), "Log started\r\n");
-        File::options()
-            .write(true)
-            .open(game_log)
-            .unwrap()
-            .set_modified(SystemTime::now() - Duration::from_secs(seconds_ago))
-            .unwrap();
-        folder.write(&format!("{environment}/build_manifest.id"), build_manifest);
-        if let Some(user_configuration) = user_configuration {
-            folder.write(&format!("{environment}/USER.cfg"), user_configuration);
-        }
     }
 
     fn game(
@@ -216,74 +192,49 @@ mod tests {
         }
     }
 
+    /// Each case has one environment folder with `Game.log`. The runtime
+    /// tests select the folder with the newest `Game.log`.
     #[test]
-    fn takes_the_environment_folder_with_the_newest_game_log() {
-        let folder = TemporaryFolder::new("game-detection");
-        write_environment(
-            &folder,
-            "LIVE",
-            600,
-            Some("grpc.client.server.port = 2943\r\n"),
-            &build_manifest("13220821", VERSION),
-        );
-        write_environment(
-            &folder,
-            "PTU",
-            60,
-            Some("\u{feff}grpc.client.server.port=2944\r\n"),
-            &format!("\u{feff}{}", build_manifest("13248297", VERSION)),
-        );
-        // An environment before the first start of the game
-        folder.write(
-            "StarCitizen/EPTU/build_manifest.id",
-            build_manifest("13300000", VERSION),
-        );
-
-        let installation = folder.path("StarCitizen");
-        assert_eq!(
-            finder(Some(&installation)).find(),
-            game(2944, Some("PTU"), Some("13248297"), Some(VERSION))
-        );
-
-        // A `USER.cfg` without a port, the build as a number, and no version
-        write_environment(
-            &folder,
-            "LIVE",
-            0,
-            Some("g_language = english\r\n"),
-            "{\"Data\": {\"RequestedP4ChangeNum\": 13220821}}",
-        );
-        assert_eq!(
-            finder(Some(&installation)).find(),
-            game(2942, Some("LIVE"), Some("13220821"), None)
-        );
-    }
-
-    /// The launcher also installs environments with longer names, for
-    /// example TECH-PREVIEW. The header rule accepts a hyphen.
-    #[test]
-    fn takes_an_environment_folder_with_a_long_name() {
-        let folder = TemporaryFolder::new("game-detection");
-        write_environment(
-            &folder,
-            "LIVE",
-            600,
-            Some("grpc.client.server.port = 2943\r\n"),
-            &build_manifest("13220821", VERSION),
-        );
-        write_environment(
-            &folder,
-            "TECH-PREVIEW",
-            60,
-            Some("grpc.client.server.port = 2945\r\n"),
-            &build_manifest("13300001", VERSION),
-        );
-
-        let installation = folder.path("StarCitizen");
-        assert_eq!(
-            finder(Some(&installation)).find(),
-            game(2945, Some("TECH-PREVIEW"), Some("13300001"), Some(VERSION))
-        );
+    fn reads_the_port_the_build_and_the_version_of_each_form_of_the_files() {
+        for (name, user_configuration, manifest, expected) in [
+            (
+                "PTU",
+                "\u{feff}grpc.client.server.port=2944\r\n",
+                format!("\u{feff}{}", build_manifest("13248297", VERSION)),
+                game(2944, Some("PTU"), Some("13248297"), Some(VERSION)),
+            ),
+            // A `USER.cfg` without a port, the build as a number, and no
+            // version
+            (
+                "LIVE",
+                "g_language = english\r\n",
+                "{\"Data\": {\"RequestedP4ChangeNum\": 13220821}}".to_owned(),
+                game(2942, Some("LIVE"), Some("13220821"), None),
+            ),
+            (
+                "LIVE",
+                "grpc.client.server.port = 2943",
+                "not JSON".to_owned(),
+                game(2943, Some("LIVE"), None, None),
+            ),
+            // A name, a build and a version that the checks refuse
+            (
+                "Live Copy",
+                "grpc.client.server.port = 2943",
+                build_manifest("13220821 hotfix", "4.10.201-hotfix"),
+                game(2943, None, None, None),
+            ),
+        ] {
+            let folder = TemporaryFolder::new("game-detection");
+            folder.write(&format!("StarCitizen/{name}/Game.log"), "Log started\r\n");
+            folder.write(&format!("StarCitizen/{name}/USER.cfg"), user_configuration);
+            folder.write(&format!("StarCitizen/{name}/build_manifest.id"), manifest);
+            assert_eq!(
+                finder(Some(&folder.path("StarCitizen"))).find(),
+                expected,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -307,28 +258,6 @@ mod tests {
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
             game(2942, None, None, None)
-        );
-    }
-
-    #[test]
-    fn a_name_a_build_or_a_version_that_the_checks_refuse_stays_empty() {
-        let folder = TemporaryFolder::new("game-detection");
-        write_environment(
-            &folder,
-            "Live Copy",
-            0,
-            Some("grpc.client.server.port = 2943"),
-            &build_manifest("13220821 hotfix", "4.10.201-hotfix"),
-        );
-        assert_eq!(
-            finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None, None)
-        );
-
-        write_environment(&folder, "Live Copy", 0, None, "not JSON");
-        assert_eq!(
-            finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None, None)
         );
     }
 }

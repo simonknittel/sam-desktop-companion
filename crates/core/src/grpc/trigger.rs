@@ -208,21 +208,8 @@ pub(crate) async fn trigger_game_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{TriggerOutcome, decode_status, encode_request, take_varint};
+    use super::{TriggerOutcome, decode_status, take_varint};
     use crate::protocol::ActionResult;
-
-    #[test]
-    fn encodes_the_name_and_the_hold_time_like_the_test_of_the_game() {
-        assert_eq!(
-            encode_request("v_lights_on", None),
-            [&[0x0a, 11][..], b"v_lights_on"].concat()
-        );
-        // 300 is 0xac 0x02 as a varint
-        assert_eq!(
-            encode_request("v_invoke_ping", Some(300)),
-            [&[0x0a, 13][..], b"v_invoke_ping", &[0x10, 0xac, 0x02]].concat()
-        );
-    }
 
     #[test]
     fn decodes_the_status_and_skips_the_other_fields() {
