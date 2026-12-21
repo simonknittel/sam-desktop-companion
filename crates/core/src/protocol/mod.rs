@@ -43,4 +43,4 @@ pub use values::{
     ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
     ValueNotValidError,
 };
-pub(crate) use values::{is_lowercase_hexadecimal_digit, utf16_length};
+pub(crate) use values::{is_lowercase_hexadecimal_digit, to_iso_text, utf16_length};

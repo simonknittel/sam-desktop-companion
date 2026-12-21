@@ -4,12 +4,12 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::folder::SettingsFolder;
 use crate::atomic_file::write_atomically;
-use crate::protocol::RuntimeId;
+use crate::protocol::{RuntimeId, to_iso_text};
 use crate::text_file::read_small_file;
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -178,7 +178,7 @@ impl SettingsFile {
             keeps_running_in_tray: settings.keeps_running_in_tray,
             background_notification_shown_at: settings
                 .background_notification_shown_at
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                .map(to_iso_text),
             main_window: settings.main_window,
             update_notification_version: settings.update_notification_version.clone(),
         };

@@ -274,11 +274,17 @@ checked_text!(
     is_iso_date_time
 );
 
+/// Like `toISOString()` of JavaScript, for example
+/// `2026-11-23T18:03:33.418Z`
+pub(crate) fn to_iso_text(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 impl IsoDateTime {
     /// Like `toISOString()` of JavaScript. None for a year that does not have
     /// 4 digits.
     pub fn from_date_time(time: DateTime<Utc>) -> Option<Self> {
-        let text = time.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let text = to_iso_text(time);
         is_iso_date_time(&text).then_some(Self(text))
     }
 }

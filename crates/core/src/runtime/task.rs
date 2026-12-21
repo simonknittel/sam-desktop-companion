@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use super::action_log::{ActionLog, ActionLogRecord, to_iso_date};
+use super::action_log::{ActionLog, ActionLogRecord};
 use super::actions::Actions;
 use super::commands::{OlderEntriesRequestId, RuntimeCommand};
 use super::entry_store::OwnEntryStore;
@@ -43,7 +43,7 @@ use crate::protocol::{
     ActionResult, ActionResultContent, ActionResultReason, ActionRule, AnnounceContent,
     AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, ConnectorId,
     ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, SharedDefinitions,
+    LogEntry, SharedDefinitions, to_iso_text,
 };
 
 /// The runtime gives the channel this number of batches at one time (see
@@ -1485,8 +1485,8 @@ impl RuntimeTask {
             .and_then(|age| now.checked_sub_signed(age))
             .unwrap_or(now);
         let record = ActionLogRecord {
-            received_at: to_iso_date(received_at),
-            completed_at: to_iso_date(now),
+            received_at: to_iso_text(received_at),
+            completed_at: to_iso_text(now),
             citizen_id: self.citizen_id.clone(),
             request_id: content.request_id.clone(),
             action_name: request.content.action_name.clone(),

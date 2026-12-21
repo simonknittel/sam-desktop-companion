@@ -344,10 +344,6 @@ pub struct CloseReasonContent {
 pub enum AcknowledgementContent {
     Accepted {
         message_id: MessageId,
-        /// For `feed_entries`: the entries that the relay service did not
-        /// have before
-        #[cfg_attr(test, serde(skip_serializing_if = "Option::is_none"))]
-        new_entry_count: Option<u32>,
     },
     Refused {
         message_id: MessageId,

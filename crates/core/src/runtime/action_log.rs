@@ -9,7 +9,6 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 
 use crate::protocol::{ActionResult, ActionResultReason, MessageId};
@@ -34,11 +33,6 @@ pub(crate) struct ActionLogRecord {
     pub(crate) hold_milliseconds: Option<u32>,
     pub(crate) result: ActionResult,
     pub(crate) reason: Option<ActionResultReason>,
-}
-
-/// Like `toISOString()` of JavaScript
-pub(crate) fn to_iso_date(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 #[derive(Clone, Debug)]
@@ -90,15 +84,15 @@ mod tests {
 
     use chrono::{DateTime, Utc};
 
-    use super::{ActionLog, ActionLogRecord, to_iso_date};
-    use crate::protocol::{ActionResult, ActionResultReason, MessageId};
+    use super::{ActionLog, ActionLogRecord};
+    use crate::protocol::{ActionResult, ActionResultReason, MessageId, to_iso_text};
     use crate::test_support::TemporaryFolder;
 
     fn record(action_name: &str) -> ActionLogRecord {
         let time: DateTime<Utc> = "2026-12-18T15:00:00.250Z".parse().unwrap();
         ActionLogRecord {
-            received_at: to_iso_date(time),
-            completed_at: to_iso_date(time),
+            received_at: to_iso_text(time),
+            completed_at: to_iso_text(time),
             citizen_id: "clhaw95yi0000jr08ybuvy137".to_owned(),
             request_id: MessageId::parse("0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10").unwrap(),
             action_name: action_name.to_owned(),

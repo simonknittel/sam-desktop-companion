@@ -235,10 +235,12 @@ fn parse_close_reason(content: &Map<String, Value>) -> FieldResult<CloseReasonCo
 fn parse_acknowledgement(content: &Map<String, Value>) -> FieldResult<AcknowledgementContent> {
     let message_id = checked_text(field(content, "message_id")?, MessageId::parse)?;
     match text(field(content, "result")?)? {
-        "accepted" => Ok(AcknowledgementContent::Accepted {
-            message_id,
-            new_entry_count: optional(content, "new_entry_count", |value| int32(value, 0))?,
-        }),
+        "accepted" => {
+            // The program checks the count of the new entries, but does not
+            // use it
+            optional(content, "new_entry_count", |value| int32(value, 0))?;
+            Ok(AcknowledgementContent::Accepted { message_id })
+        }
         "refused" => Ok(AcknowledgementContent::Refused {
             message_id,
             error_code: protocol_enum(

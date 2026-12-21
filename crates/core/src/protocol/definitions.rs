@@ -154,9 +154,6 @@ pub struct GrpcFrameLimits {
 pub struct ConnectorDefinition {
     pub id: ConnectorId,
     pub version: u32,
-    /// The capabilities that the connector supplies, without the
-    /// capabilities that this program does not know
-    pub capability_ids: Vec<CapabilityId>,
 }
 
 /// The limits of the relay service that this program obeys, from
@@ -340,11 +337,6 @@ impl SharedDefinitions {
                     ConnectorDefinition {
                         id,
                         version: entry.version,
-                        capability_ids: entry
-                            .capability_ids
-                            .iter()
-                            .filter_map(|id| CapabilityId::from_protocol_value(id))
-                            .collect(),
                     },
                 ))
             }),

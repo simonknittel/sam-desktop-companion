@@ -61,11 +61,12 @@ fn gives_the_validity_of_each_shared_down_message() {
         assert_eq!(message.is_ok(), case.valid, "{}", case.description);
 
         // The serialization of a parsed message is the same message without
-        // the unknown fields
+        // the fields that the program does not keep
         if let Ok(serialized) = message {
             let mut expected = case.message.clone();
             if let Some(content) = expected["content"].as_object_mut() {
                 content.remove("unknown_field");
+                content.remove("new_entry_count");
             }
             assert_eq!(serialized, expected, "{}", case.description);
         }

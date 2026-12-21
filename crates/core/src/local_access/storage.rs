@@ -7,10 +7,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
+use crate::protocol::to_iso_text;
 use crate::text_file::read_small_file;
 
 /// A file of a different version gives the defaults
@@ -80,11 +81,6 @@ struct StoredTypeRule {
     #[serde(rename = "type")]
     entry_type: String,
     turned_on_at: String,
-}
-
-/// Like `toISOString()` of JavaScript
-fn to_iso_date(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
 
 fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, LoadProblem> {
@@ -194,10 +190,10 @@ fn to_stored_file(rules: &StoredRules) -> StoredFile {
             .iter()
             .map(|(entry_type, &turned_on_at)| StoredTypeRule {
                 entry_type: entry_type.clone(),
-                turned_on_at: to_iso_date(turned_on_at),
+                turned_on_at: to_iso_text(turned_on_at),
             })
             .collect(),
-        grpc_upload_turned_on_at: rules.grpc_upload_turned_on_at.map(to_iso_date),
-        game_actions_turned_on_at: rules.game_actions_turned_on_at.map(to_iso_date),
+        grpc_upload_turned_on_at: rules.grpc_upload_turned_on_at.map(to_iso_text),
+        game_actions_turned_on_at: rules.game_actions_turned_on_at.map(to_iso_text),
     }
 }
