@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use companion_core::channel::{ChannelCloseReason, ChannelStatus, ConnectionTokenError};
+use companion_core::channel::{ChannelCloseReason, ChannelStatus};
 use companion_core::grpc::{
     DEFAULT_GAME_GRPC_ADDRESS, GameTelemetryPassphrase, PassphraseNotValidError,
 };
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
-    CredentialStoreError, LogOutError, Login, LoginError, LoginState, LoginStatus,
+    CredentialStoreError, IdentityError, LogOutError, Login, LoginError, LoginState, LoginStatus,
     SignedInIdentity, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
 use companion_core::protocol::{RelayCloseReason, RuntimeVersion};
@@ -100,7 +100,7 @@ pub enum PassphraseStorage {
 }
 
 enum PreparationError {
-    Identity(ConnectionTokenError),
+    Identity(IdentityError),
     /// The diagnostics log tells why
     NotStarted,
 }
@@ -460,7 +460,7 @@ impl Companion {
                 return;
             }
             // The state of the login tells it
-            Err(PreparationError::Identity(ConnectionTokenError::SessionEnded)) => {
+            Err(PreparationError::Identity(IdentityError::SessionEnded)) => {
                 self.runtime = RuntimeSlot::None;
                 cx.notify();
                 return;
@@ -473,12 +473,12 @@ impl Companion {
                 cx.notify();
                 return;
             }
-            Err(PreparationError::Identity(ConnectionTokenError::AccessDenied)) => {
+            Err(PreparationError::Identity(IdentityError::AccessDenied)) => {
                 PreparationProblem::AccessDenied
             }
-            Err(PreparationError::Identity(
-                ConnectionTokenError::Temporary | ConnectionTokenError::NoRelay,
-            )) => PreparationProblem::NotReachable,
+            Err(PreparationError::Identity(IdentityError::Temporary)) => {
+                PreparationProblem::NotReachable
+            }
         };
         tracing::info!(?problem, "the citizen of the sign-in is not known");
 
