@@ -2,7 +2,7 @@
 //! sharing popover of SAM. A text that talks about the browser in the popover
 //! has its own text here.
 
-use companion_core::channel::{ChannelCloseReason, ChannelState, ChannelStatus};
+use companion_core::channel::ChannelCloseReason;
 use companion_core::grpc::{GrpcConnection, PassphraseNotValidError};
 use companion_core::login::{
     AuthorizationError, CredentialStoreProblem, LogOutError, LoginError, SamRequestError,
@@ -47,13 +47,6 @@ pub fn preparation_problem_text(problem: PreparationProblem) -> &'static str {
             "Die Runtime konnte nicht gestartet werden. Starte den SAM Desktop Companion neu."
         }
     }
-}
-
-/// The reason of a refusal or a close while the channel is not connected
-pub fn shown_close_reason(channel: &ChannelState) -> Option<ChannelCloseReason> {
-    (channel.status != ChannelStatus::Connected)
-        .then_some(channel.close_reason)
-        .flatten()
 }
 
 /// The note in the window, and the title of the notification of the operating
@@ -267,7 +260,7 @@ pub fn login_error_text(error: &LoginError) -> &'static str {
         | LoginError::TokenRequest(TokenRequestError::Request(error)) => {
             sam_request_error_text(*error)
         }
-        LoginError::RandomNotAvailable(_) | LoginError::ListenerNotAvailable => {
+        LoginError::NotStartable => {
             "Die Anmeldung konnte auf diesem Rechner nicht gestartet werden. Starte den SAM Desktop Companion neu und versuche es erneut."
         }
         LoginError::TimedOut => "Die Anmeldung hat zu lange gedauert. Versuche es erneut.",
@@ -318,27 +311,6 @@ pub fn credential_store_problem_text(problem: CredentialStoreProblem) -> &'stati
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn channel(status: ChannelStatus, close_reason: Option<ChannelCloseReason>) -> ChannelState {
-        ChannelState {
-            status,
-            close_reason,
-        }
-    }
-
-    #[test]
-    fn the_note_tells_why_nothing_goes_up() {
-        let no_relay = channel(ChannelStatus::Ended, Some(ChannelCloseReason::NoRelay));
-        assert_eq!(shown_close_reason(&no_relay), no_relay.close_reason);
-
-        let update = ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary);
-        assert_eq!(close_reason_note(update).0, NoteTone::Warning);
-
-        // A `welcome` removes the reason, and a reason of an earlier
-        // connection does not show while the channel is connected
-        let connected = channel(ChannelStatus::Connected, Some(update));
-        assert_eq!(shown_close_reason(&connected), None);
-    }
 
     #[test]
     fn counts_have_the_thousands_separator() {

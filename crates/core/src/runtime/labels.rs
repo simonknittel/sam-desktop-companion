@@ -4,7 +4,9 @@
 use serde::Deserialize;
 
 use super::snapshot::{LogEntryTypeCategory, LogEntryTypeRule};
+use crate::protocol::SharedDefinitionsError;
 
+const LABELS_FILE: &str = "shared/definitions/labels.json";
 const LABELS_JSON: &str = include_str!("../../../../shared/definitions/labels.json");
 
 #[derive(Debug, Deserialize)]
@@ -23,14 +25,14 @@ struct CategoryLabel {
 struct TypeLabel {
     #[serde(rename = "type")]
     entry_type: String,
-    oldest_type: String,
     title: String,
 }
 
 /// The categories with all types off. The snapshot sets the rules.
 pub(crate) fn load_log_entry_type_categories()
--> Result<Vec<LogEntryTypeCategory>, serde_json::Error> {
-    let labels: LabelsFile = serde_json::from_str(LABELS_JSON)?;
+-> Result<Vec<LogEntryTypeCategory>, SharedDefinitionsError> {
+    let labels: LabelsFile = serde_json::from_str(LABELS_JSON)
+        .map_err(|error| SharedDefinitionsError::new(LABELS_FILE, error))?;
 
     Ok(labels
         .log_entry_categories
@@ -43,7 +45,6 @@ pub(crate) fn load_log_entry_type_categories()
                 .into_iter()
                 .map(|label| LogEntryTypeRule {
                     entry_type: label.entry_type,
-                    oldest_type: label.oldest_type,
                     title: label.title,
                     is_on: false,
                 })
@@ -72,7 +73,11 @@ mod tests {
         let labeled_types: BTreeSet<&str> = categories
             .iter()
             .flat_map(|category| &category.types)
-            .map(|rule| rule.oldest_type.as_str())
+            .map(|rule| {
+                rules
+                    .oldest_type(&rule.entry_type)
+                    .expect("the label of a type without a pattern")
+            })
             .collect();
 
         assert_eq!(labeled_types, rule_types);

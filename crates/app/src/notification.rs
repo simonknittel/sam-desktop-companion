@@ -25,7 +25,7 @@ use crate::texts::UPDATE_NECESSARY_TEXT;
 pub enum Notification {
     /// The first run in the background: the window closed, or the program
     /// started with the operating system, each while the run in the tray is
-    /// on. A click opens the tab "Einstellungen" (Windows).
+    /// on. A click opens the window (Windows).
     BackgroundRun,
     /// The sign-in ended while the window was closed. A click opens the
     /// window (Windows).
@@ -80,7 +80,7 @@ pub fn show(
     notification: Notification,
     address: &SamAddress,
     settings_folder: &Path,
-    click_url: Option<&str>,
+    click_url: &str,
 ) -> io::Result<()> {
     platform::show(notification, address, settings_folder, click_url)
 }
@@ -111,7 +111,7 @@ mod platform {
         notification: Notification,
         address: &SamAddress,
         settings_folder: &Path,
-        click_url: Option<&str>,
+        click_url: &str,
     ) -> io::Result<()> {
         let app_user_model_id = match address_name(address) {
             None => APP_USER_MODEL_ID.to_owned(),
@@ -139,14 +139,12 @@ mod platform {
     fn show_toast(
         app_user_model_id: &str,
         notification: Notification,
-        click_url: Option<&str>,
+        click_url: &str,
     ) -> windows::core::Result<()> {
         let document = XmlDocument::new()?;
         let toast = document.CreateElement(h!("toast"))?;
-        if let Some(click_url) = click_url {
-            toast.SetAttribute(h!("activationType"), h!("protocol"))?;
-            toast.SetAttribute(h!("launch"), &HSTRING::from(click_url))?;
-        }
+        toast.SetAttribute(h!("activationType"), h!("protocol"))?;
+        toast.SetAttribute(h!("launch"), &HSTRING::from(click_url))?;
         document.AppendChild(&toast)?;
         let visual = document.CreateElement(h!("visual"))?;
         toast.AppendChild(&visual)?;
@@ -187,7 +185,7 @@ mod platform {
         notification: Notification,
         _address: &SamAddress,
         _settings_folder: &Path,
-        _click_url: Option<&str>,
+        _click_url: &str,
     ) -> io::Result<()> {
         // The arguments of `Notify`: the program name, the id of a
         // notification to replace (0: none), the icon, the summary, the body,

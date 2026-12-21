@@ -123,7 +123,7 @@ fn replaces_a_broken_file_with_the_defaults() {
     let loaded = file.load();
     assert!(matches!(
         loaded.problem,
-        Some(SettingsProblem::InvalidValue("runtime_id"))
+        Some(JsonFileProblem::InvalidValue("runtime_id"))
     ));
     assert_eq!(loaded.settings.installation_folder, None);
 

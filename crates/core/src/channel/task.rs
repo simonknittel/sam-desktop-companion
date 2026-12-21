@@ -11,17 +11,17 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::Utc;
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, ActionRequestContent, ActionResultContent,
-    AnnounceContent, AnnouncedConnector, BinaryUpMessage, CapabilityId, ConnectionToken,
-    ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent,
-    LiveLaneContent, MessageId, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
-    SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
+    AnnounceContent, BinaryUpMessage, CapabilityId, ConnectionToken, ConnectorId, DownMessageBody,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
+    FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, LiveLaneContent, MessageId,
+    RelayCloseReason, RelayLimits, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
 use super::action_results::{ActionResultQueue, KeptResult};
@@ -29,12 +29,12 @@ use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
 use super::live_lane::LiveLane;
 use super::rate_limiter::RateLimiter;
 use super::socket::{
-    OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
-    open_socket, split_socket,
+    OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, WebSocket, open_socket,
+    split_socket,
 };
 use super::timings::{
-    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, LAST_GRPC_BLOCKS_TIMEOUT, TOKEN_REQUEST_TIMEOUT,
-    handshake_timeout, heartbeat_interval, write_timeout,
+    LAST_GRPC_BLOCKS_TIMEOUT, handshake_timeout, heartbeat_interval, token_request_timeout,
+    write_timeout,
 };
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
@@ -103,13 +103,13 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest) -> Self {
+    fn new(token_request: TokenRequest, relay_limits: &RelayLimits) -> Self {
         Self {
             // One less of burst than the relay service accepts, like the
             // uploads
             announce_rate_limiter: RateLimiter::new(
-                ANNOUNCE_INTERVAL,
-                ANNOUNCE_BURST_SIZE.saturating_sub(1),
+                Duration::from_millis(relay_limits.announce_interval_milliseconds),
+                relay_limits.announce_burst_size.saturating_sub(1),
             ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
@@ -278,15 +278,16 @@ fn close_reason_of_token_error(error: ConnectionTokenError) -> Option<ChannelClo
 pub(super) struct ChannelTask<Source> {
     definitions: Arc<SharedDefinitions>,
     token_source: Arc<Source>,
-    tls_configuration: Arc<TlsConfiguration>,
     runtime_id: RuntimeId,
     runtime_version: RuntimeVersion,
     timings: ChannelTimings,
     permitted_uploads: Arc<dyn PermittedUploads>,
     commands: mpsc::Receiver<ChannelCommand>,
-    state_sender: watch::Sender<ChannelState>,
     events: mpsc::UnboundedSender<ChannelEvent>,
     state: ChannelState,
+    /// The state of the last `StateChanged` event. None: the next event
+    /// sends the state also without a change.
+    published_state: Option<ChannelState>,
     announcement: AnnounceContent,
     queue: UploadQueue,
     /// `log_entries` is the only feed capability of the catalog
@@ -305,6 +306,7 @@ pub(super) struct ChannelTask<Source> {
     key_requests: VecDeque<KeyRequest>,
     /// The results of the action requests until their `ack`
     action_results: ActionResultQueue,
+    action_result_lifetime: Duration,
     connection: Option<Connection>,
     failed_attempt_count: u32,
     reconnect_at: Option<Instant>,
@@ -320,7 +322,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         configuration: ChannelConfiguration,
         token_source: Source,
         commands: mpsc::Receiver<ChannelCommand>,
-        state_sender: watch::Sender<ChannelState>,
         events: mpsc::UnboundedSender<ChannelEvent>,
     ) -> Self {
         let ChannelConfiguration {
@@ -360,24 +361,29 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .saturating_sub(1),
         );
 
+        // The time to live of the request started before the push of its
+        // result, thus the relay service ignores the result after this time
+        let action_result_lifetime =
+            Duration::from_millis(definitions.action_result_wait_milliseconds());
+
         Self {
-            queue: UploadQueue::new(Arc::clone(&definitions)),
+            queue: UploadQueue::default(),
             grpc_blocks: GrpcBlockQueue::new(
                 definitions.grpc_frame_limits(),
                 timings.grpc_history_block_duration,
+                timings.grpc_buffer_duration,
             ),
             last_grpc_frame: None,
             definitions,
             token_source: Arc::new(token_source),
-            tls_configuration: Arc::new(TlsConfiguration::default()),
             runtime_id,
             runtime_version,
             timings,
             permitted_uploads,
             commands,
-            state_sender,
             events,
             state: ChannelState::default(),
+            published_state: Some(ChannelState::default()),
             announcement,
             upload_interval,
             upload_rate_limiter,
@@ -386,6 +392,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             key_request_rate_limiter,
             key_requests: VecDeque::new(),
             action_results: ActionResultQueue::default(),
+            action_result_lifetime,
             connection: None,
             failed_attempt_count: 0,
             reconnect_at: None,
@@ -514,13 +521,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    fn publish_state(&self) {
-        let state = self.state;
-        self.state_sender.send_if_modified(|current| {
-            let is_changed = *current != state;
-            *current = state;
-            is_changed
-        });
+    fn publish_state(&mut self) {
+        if self.published_state == Some(self.state) {
+            return;
+        }
+        self.published_state = Some(self.state);
+        // The caller can drop the receiver of the events
+        let _ = self.events.send(ChannelEvent::StateChanged(self.state));
     }
 
     fn report_dropped(&self, entry_count: usize) {
@@ -554,13 +561,14 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.drop_queue();
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
+        // The caller waits for this state
+        self.published_state = None;
         self.publish_state();
         self.fail_key_requests(FeedEntryKeysError::Stopped);
     }
 
     fn update_announcement(&mut self, announcement: AnnounceContent) {
-        let previous_announcement = self.current_announcement();
-        self.announcement = announcement;
+        let previous_announcement = std::mem::replace(&mut self.announcement, announcement);
         if !self.is_grpc_connector_in(&self.announcement) {
             // The game stopped: no more frame comes into the block, and the
             // block also has the frames of the live lane
@@ -569,7 +577,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         self.apply_access_change();
 
-        if self.current_announcement() != previous_announcement
+        if self.announcement != previous_announcement
             && self
                 .connection
                 .as_ref()
@@ -590,7 +598,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        let too_large_entry_count = self.queue.add(&source, entries);
+        let too_large_entry_count = self.queue.add(&self.definitions, &source, entries);
         if too_large_entry_count > 0 {
             self.report_dropped(too_large_entry_count);
         }
@@ -611,23 +619,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             ConnectorId::Grpc,
             self.definitions.connector(ConnectorId::Grpc).version,
         )
-    }
-
-    /// The announcement that the relay service gets. It keeps the gRPC
-    /// connector after the game stopped until the last frames went up: the
-    /// relay service refuses the blocks of a connector that is not in the
-    /// announcement.
-    fn current_announcement(&self) -> AnnounceContent {
-        let mut announcement = self.announcement.clone();
-        if self.grpc_blocks.has_blocks() && !self.is_grpc_connector_in(&announcement) {
-            let connector = self.definitions.connector(ConnectorId::Grpc);
-            announcement.connectors.push(AnnouncedConnector {
-                id: connector.id,
-                version: connector.version,
-                capabilities: Vec::new(),
-            });
-        }
-        announcement
     }
 
     /// Like `is_upload_permitted()`, with the local access layer at this time
@@ -741,34 +732,44 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// The relay service refuses the frames of a connector that is not in
-    /// the last announcement that it accepted
-    fn is_grpc_connector_acknowledged(&self) -> bool {
+    fn acknowledged_announcement(&self) -> Option<&AnnounceContent> {
         self.connection
             .as_ref()
             .and_then(|connection| connection.acknowledged_announcement.as_ref())
+    }
+
+    /// The relay service refuses the live frames of a connector that is not
+    /// in the last announcement that it accepted
+    fn is_grpc_connector_acknowledged(&self) -> bool {
+        self.acknowledged_announcement()
             .is_some_and(|announcement| self.is_grpc_connector_in(announcement))
     }
 
+    /// The relay service also accepts the blocks while the switch of the
+    /// connector is on, thus the last blocks go up after the end of the game
+    fn is_grpc_history_acknowledged(&self) -> bool {
+        self.acknowledged_announcement()
+            .is_some_and(|announcement| {
+                self.is_grpc_connector_in(announcement)
+                    || announcement.is_connector_rule_on(ConnectorId::Grpc)
+            })
+    }
+
     /// Removes the waiting blocks when the upload is not permitted now. Else
-    /// sends the oldest block when the acknowledged announcement contains the
-    /// connector, and the block before it has its `ack`. While the rate does
-    /// not permit it, the timer sends the block later.
+    /// sends the oldest block when the acknowledged announcement permits it,
+    /// and the block before it has its `ack`. While the rate does not permit
+    /// it, the timer sends the block later.
     fn send_grpc_blocks(&mut self) {
         self.grpc_upload_at = None;
         if !self.is_grpc_upload_permitted() {
             self.grpc_blocks.clear();
             self.clear_live_frames();
         }
-        if !self.grpc_blocks.has_blocks() {
-            self.announce_after_last_grpc_block();
-            return;
-        }
 
         let Some(block_at) = self.grpc_blocks.next_block_at() else {
             return;
         };
-        if !self.is_grpc_connector_acknowledged() {
+        if !self.is_grpc_history_acknowledged() {
             return;
         }
 
@@ -783,14 +784,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         let Some(block) = self.grpc_blocks.take_next(now) else {
             // All blocks were older than the buffer
-            self.announce_after_last_grpc_block();
             return;
         };
         let message_id = MessageId::generate();
         let connector = self.definitions.connector(ConnectorId::Grpc);
         let Some(message) = block.to_message(message_id.clone(), connector, now, Utc::now()) else {
             tracing::warn!("the clock of the computer has a time that SAM cannot read");
-            self.announce_after_last_grpc_block();
             return;
         };
 
@@ -817,7 +816,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         let end = Instant::now() + LAST_GRPC_BLOCKS_TIMEOUT;
         while self.grpc_blocks.has_blocks()
-            && self.is_grpc_connector_acknowledged()
+            && self.is_grpc_history_acknowledged()
             && Instant::now() < end
         {
             let deadline = self.next_deadline();
@@ -830,22 +829,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         }
         self.grpc_rate_limiter.set_burst_size(1);
-    }
-
-    /// The relay service can have an announcement that kept the gRPC connector
-    /// for the last blocks (see `current_announcement()`)
-    fn announce_after_last_grpc_block(&mut self) {
-        let announcement = self.current_announcement();
-        let is_different = self.connection.as_ref().is_some_and(|connection| {
-            connection.announce_retry_at.is_none()
-                && connection
-                    .acknowledged_announcement
-                    .as_ref()
-                    .is_some_and(|acknowledged| *acknowledged != announcement)
-        });
-        if is_different {
-            self.send_announcement();
-        }
     }
 
     /// The rule for a refused message. `rate_interval` is the interval of
@@ -929,7 +912,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// After a change of the connection or of the local access layer
     fn apply_access_change(&mut self) {
         let mut remaining_batches = VecDeque::new();
-        for batch in self.queue.take_waiting() {
+        for batch in std::mem::take(&mut self.queue.waiting) {
             if self.is_upload_permitted(&batch.source) {
                 remaining_batches.push_back(batch);
             } else {
@@ -943,28 +926,29 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 permitted_batches.push_back(batch);
             }
         }
-        self.queue.restore_waiting(permitted_batches);
+        self.queue.waiting = permitted_batches;
         self.send_waiting_batches();
         self.send_grpc_blocks();
     }
 
     fn request_token(&self) -> TokenRequest {
         let token_source = Arc::clone(&self.token_source);
+        let timeout = token_request_timeout(self.definitions.runtime_limits());
         TokenRequest {
             requested_at: Instant::now(),
             future: Box::pin(async move {
-                tokio::time::timeout(
-                    TOKEN_REQUEST_TIMEOUT,
-                    token_source.request_connection_token(),
-                )
-                .await
-                .unwrap_or(Err(ConnectionTokenError::Temporary))
+                tokio::time::timeout(timeout, token_source.request_connection_token())
+                    .await
+                    .unwrap_or(Err(ConnectionTokenError::Temporary))
             }),
         }
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token()));
+        self.connection = Some(Connection::new(
+            self.request_token(),
+            self.definitions.relay_limits(),
+        ));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }
@@ -980,7 +964,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         let socket = open_socket(
             grant.relay_url,
-            Arc::clone(&self.tls_configuration),
             self.definitions.relay_limits().maximum_message_bytes,
         );
         let handshake_deadline =
@@ -1084,7 +1067,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn send_action_result(&mut self, content: ActionResultContent) {
-        if !self.action_results.push(content, Instant::now()) {
+        let kept_until = Instant::now() + self.action_result_lifetime;
+        if !self.action_results.push(content, kept_until) {
             tracing::warn!("too many action results wait: the oldest result does not go up");
         }
         self.send_action_results();
@@ -1223,7 +1207,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// service does not count them as errors of its rate limit.
     fn send_announcement(&mut self) {
         let now = Instant::now();
-        let announcement = self.current_announcement();
+        let announcement = self.announcement.clone();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1244,7 +1228,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn handle_acknowledgement(&mut self, content: AcknowledgementContent) {
         let now = Instant::now();
-        let current_announcement = self.current_announcement();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1285,7 +1268,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         {
             match error_code {
                 None => {
-                    let is_current = announcement == current_announcement;
+                    let is_current = announcement == self.announcement;
                     connection.acknowledged_announcement = Some(announcement);
                     if !is_current {
                         self.send_announcement();
@@ -1378,7 +1361,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let now = Instant::now();
         let mut remaining_batches = VecDeque::new();
 
-        for mut batch in self.queue.take_waiting() {
+        for mut batch in std::mem::take(&mut self.queue.waiting) {
             if self.upload_at.is_some() || !announcement.is_feed_source_announced(&batch.source) {
                 remaining_batches.push_back(batch);
                 continue;
@@ -1404,7 +1387,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.queue.mark_sent(message.id, batch);
         }
 
-        self.queue.restore_waiting(remaining_batches);
+        self.queue.waiting = remaining_batches;
     }
 
     fn request_feed_entry_keys(
@@ -1418,9 +1401,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             match self.state.status {
                 ChannelStatus::Idle => Some(FeedEntryKeysError::Stopped),
                 ChannelStatus::Ended => Some(FeedEntryKeysError::Ended),
-                ChannelStatus::Connecting
-                | ChannelStatus::Connected
-                | ChannelStatus::WaitingForReconnect => None,
+                ChannelStatus::Connecting | ChannelStatus::Connected => None,
             }
         };
         if let Some(error) = error {
@@ -1575,7 +1556,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// Call it after `close_connection()`, which puts the batches without an
     /// `ack` back into the queue.
     fn drop_queue(&mut self) {
-        for batch in self.queue.take_waiting() {
+        for batch in std::mem::take(&mut self.queue.waiting) {
             self.report_dropped(batch.entries.len());
         }
         self.grpc_blocks.clear();
@@ -1624,7 +1605,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.failed_attempt_count = self.failed_attempt_count.saturating_add(1);
             self.reconnect_at =
                 Some(Instant::now() + self.timings.reconnect_delay(self.failed_attempt_count));
-            self.state.status = ChannelStatus::WaitingForReconnect;
+            self.state.status = ChannelStatus::Connecting;
             self.state.close_reason = reason.or(self.state.close_reason);
             if self.state.is_program_turned_off() {
                 self.fail_key_requests(FeedEntryKeysError::TurnedOff);
@@ -1636,15 +1617,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.fail_key_requests(FeedEntryKeysError::Ended);
         }
         self.publish_state();
-        if reason
-            == Some(ChannelCloseReason::Relay(
-                RelayCloseReason::ProgramTurnedOff,
-            ))
-        {
-            // The caller can drop the receiver of the events
-            let _ = self.events.send(ChannelEvent::ProgramTurnedOff);
-        }
-
         self.apply_access_change();
     }
 }

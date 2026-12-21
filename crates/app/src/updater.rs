@@ -250,12 +250,13 @@ impl Updater {
             return;
         }
         self.installation = Installation::Running;
+        let replaced_file = program_file.clone();
         let installing =
-            tokio_bridge::spawn(cx, async move { client.install(&program_file).await });
+            tokio_bridge::spawn(cx, async move { client.install(&replaced_file).await });
         self._installation_task = Some(cx.spawn(async move |this, cx| {
             let result = installing.await;
             let _ = this.update(cx, |updater, cx| match result {
-                Ok(result) => updater.finish_installation(result, cx),
+                Ok(result) => updater.finish_installation(result, program_file, cx),
                 Err(_) => {
                     tracing::error!("the installation of the update stopped with a panic");
                     updater.installation = Installation::Failed;
@@ -269,15 +270,14 @@ impl Updater {
     fn finish_installation(
         &mut self,
         result: Result<Option<ReleaseVersion>, InstallError>,
+        program_file: PathBuf,
         cx: &mut Context<Self>,
     ) {
         match result {
             // The installation stays running until the program quits
             Ok(Some(version)) => {
                 tracing::info!(%version, "the update is installed: the new version starts");
-                if let Some(program_file) = self.program_file.clone() {
-                    cx.emit(UpdateInstalled { program_file });
-                }
+                cx.emit(UpdateInstalled { program_file });
             }
             Ok(None) => {
                 tracing::info!("the newest release is not newer than this program");

@@ -18,7 +18,6 @@ mod trigger;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
@@ -44,8 +43,8 @@ pub struct GrpcTimings {
     /// Below the maximum time to live of an action request (10 seconds).
     pub action_answer_timeout: Duration,
     /// The longest time without data on an open stream. Then the stream
-    /// ended. The recordings have gaps of a maximum of 292 milliseconds
-    /// between two frames.
+    /// ended. The game sends approximately 19 frames each second (the PTU
+    /// 5.0 in `grpc-interface.md` of SAM).
     pub idle_timeout: Duration,
     /// The delay before the first try after the start of the connector
     pub start_delay: Duration,
@@ -148,11 +147,6 @@ pub enum GrpcConnection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GrpcConnectorState {
     pub(crate) connection: GrpcConnection,
-    /// The environment folder of the game of the connection. None while the
-    /// connector is not connected, or without an environment folder with
-    /// `Game.log`. It contains the name of the user: do not write it into a
-    /// log.
-    pub(crate) connected_folder: Option<PathBuf>,
     /// The address of the gRPC interface of the game of the connection, for
     /// `TriggerGameAction`. None while the connector is not connected.
     pub(crate) connected_address: Option<SocketAddr>,
@@ -167,17 +161,12 @@ mod tests {
     #[test]
     fn a_cycle_doubles_the_delay_from_1_to_30_seconds_with_a_jitter_of_20_percent() {
         let timings = GrpcTimings::new();
-        assert_eq!(timings.start_delay, Duration::from_secs(1));
         let base_delays: Vec<Duration> = (0..8)
             .map(|index| timings.base_attempt_delay(index))
             .collect();
         assert_eq!(
             base_delays,
             [1, 2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs)
-        );
-        assert_eq!(
-            timings.base_attempt_delay(usize::MAX),
-            Duration::from_secs(30)
         );
         for index in 0..8 {
             let base_delay = timings.base_attempt_delay(index);

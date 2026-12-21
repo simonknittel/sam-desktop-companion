@@ -32,15 +32,13 @@ pub struct Arguments {
     pub is_autostart: bool,
     pub base_url: Option<String>,
     pub is_updated: bool,
-    /// The first argument without `--`: the URL of a link (see
-    /// `url_scheme`). Do not write it into a log: a website gives it.
-    pub url: Option<String>,
 }
 
 impl Arguments {
-    /// Ignores unknown arguments and arguments that are not valid Unicode.
-    /// The parse stops at the URL: the entries of the operating system put
-    /// it last, and on Windows a URL with a quote adds arguments after it.
+    /// Ignores unknown arguments. The parse stops at the first argument
+    /// without `--` (the URL of a link, see `url_scheme`) and at an argument
+    /// that is not valid Unicode. The entries of the operating system put the
+    /// URL last, and on Windows a URL with a quote adds arguments after it.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Self {
         let mut parsed = Self::default();
         let mut arguments = arguments.into_iter().skip(1);
@@ -52,10 +50,7 @@ impl Arguments {
                     parsed.base_url = arguments.next().and_then(|value| value.into_string().ok());
                 }
                 Some(value) if value.starts_with("--") => {}
-                url => {
-                    parsed.url = url.map(str::to_owned);
-                    break;
-                }
+                _ => break,
             }
         }
         parsed
@@ -120,16 +115,16 @@ impl ProgramCommand {
         &self.program
     }
 
-    /// The command line for the registry, with the quotes of
-    /// `CommandLineToArgvW`
+    /// The command line for the registry. Only the program path gets
+    /// quotes: a path on Windows cannot contain a quote. The arguments
+    /// contain no space and no quote: the SAM address is a parsed URL with
+    /// only a scheme, a host and a port.
     #[cfg(any(windows, test))]
     pub fn windows_command_line(&self) -> String {
-        // A path on Windows cannot contain a quote, and the first argument
-        // has no escape sequences
         let mut command_line = format!("\"{}\"", self.program.display());
         for argument in &self.arguments {
             command_line.push(' ');
-            command_line.push_str(&quote_windows_argument(argument));
+            command_line.push_str(argument);
         }
         command_line
     }
@@ -203,40 +198,6 @@ pub fn replaceable_program_path() -> Option<PathBuf> {
     {
         std::env::current_exe().ok()
     }
-}
-
-#[cfg(any(windows, test))]
-fn quote_windows_argument(argument: &str) -> String {
-    let needs_quotes = argument.is_empty()
-        || argument
-            .chars()
-            .any(|character| matches!(character, ' ' | '\t' | '\n' | '"'));
-    if !needs_quotes {
-        return argument.to_owned();
-    }
-
-    let mut quoted = String::from("\"");
-    let mut backslash_count = 0;
-    for character in argument.chars() {
-        match character {
-            '\\' => backslash_count += 1,
-            '"' => {
-                // The backslashes before a quote and the quote get a backslash
-                quoted.push_str(&"\\".repeat(backslash_count * 2 + 1));
-                quoted.push('"');
-                backslash_count = 0;
-            }
-            _ => {
-                quoted.push_str(&"\\".repeat(backslash_count));
-                quoted.push(character);
-                backslash_count = 0;
-            }
-        }
-    }
-    // The closing quote must not get a backslash
-    quoted.push_str(&"\\".repeat(backslash_count * 2));
-    quoted.push('"');
-    quoted
 }
 
 /// The quotes of `Exec`, then the escape of a string value: a literal
@@ -336,24 +297,7 @@ mod tests {
                 is_autostart: false,
                 base_url: Some("http://localhost:3000".to_owned()),
                 is_updated: true,
-                url: Some("sam-desktop-companion://open".to_owned()),
             }
-        );
-    }
-
-    #[test]
-    fn the_windows_command_line_quotes_the_program_and_each_argument_with_spaces() {
-        let address = SamAddress::parse("http://localhost:3000").unwrap();
-        let command = ProgramCommand::new(
-            &address,
-            PathBuf::from(r"C:\Users\Name With Space\sam-desktop-companion.exe"),
-        )
-        .with_argument(r#"with space\"#)
-        .with_argument(r#"a"b"#);
-
-        assert_eq!(
-            command.windows_command_line(),
-            r#""C:\Users\Name With Space\sam-desktop-companion.exe" --sam-base-url http://localhost:3000 "with space\\" "a\"b""#
         );
     }
 

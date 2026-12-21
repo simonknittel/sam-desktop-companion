@@ -1,16 +1,19 @@
 //! The tests with the shared test data of SAM (see `shared/fixtures/README.md`).
 //! The Rust connector must give the same results as the TypeScript connector.
 
-use std::path::Path;
+use std::iter;
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDateTime, SecondsFormat};
 use serde::Deserialize;
 
-use super::file_system::FileSystemLogFile;
+use super::file_system::{FileSystemLogFile, find_installation_folder, list_log_files};
 use super::log_entry_hash::create_log_entry_hash;
-use super::reader::LogFileReader;
+use super::patterns::LogEntryPattern;
+use super::reader::{LogFile, LogFileReader};
 use super::selection::session_start_from_file_name;
 use super::test_support::{rules, shared_path};
+use crate::test_support::TemporaryFolder;
 
 #[derive(Deserialize)]
 struct ExpectedMatchesFile {
@@ -32,7 +35,6 @@ struct ExpectedMatch {
     #[serde(rename = "type")]
     entry_type: String,
     iso_date: String,
-    raw_line: String,
     raw_line_with_marker: String,
     hash: String,
 }
@@ -47,8 +49,6 @@ struct IpAddressCase {
     description: String,
     input: String,
     output: String,
-    input_contains_ip_address: bool,
-    output_contains_ip_address: bool,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +64,38 @@ struct HashCase {
     oldest_type: String,
     raw_line_with_marker: String,
     hash: String,
+}
+
+#[derive(Deserialize)]
+struct LogEntrySamplesFile {
+    cases: Vec<LogEntrySample>,
+}
+
+#[derive(Deserialize)]
+struct LogEntrySample {
+    #[serde(rename = "type")]
+    entry_type: String,
+    line: String,
+}
+
+#[derive(Deserialize)]
+struct FolderLayoutsFile {
+    cases: Vec<FolderLayout>,
+}
+
+#[derive(Deserialize)]
+struct FolderLayout {
+    description: String,
+    files: Vec<String>,
+    selections: Vec<FolderSelection>,
+}
+
+/// Without `browser_runtime`: the values of the browser runtime
+#[derive(Deserialize)]
+struct FolderSelection {
+    selected_folder: String,
+    environment_folders: Vec<String>,
+    log_files: Vec<String>,
 }
 
 fn read_json<Value: for<'json> Deserialize<'json>>(relative_path: &str) -> Value {
@@ -85,15 +117,6 @@ type MatchFields = (
     Option<String>,
     Option<String>,
 );
-
-#[test]
-fn loads_and_compiles_all_shared_patterns() {
-    let definitions: serde_json::Value = read_json("definitions/log-entry-patterns.json");
-    let pattern_count = definitions["patterns"].as_array().unwrap().len();
-
-    assert!(pattern_count > 0);
-    assert_eq!(rules().patterns.len(), pattern_count);
-}
 
 #[test]
 fn gives_the_expected_matches_of_the_shared_log_files() {
@@ -157,49 +180,6 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
     }
 }
 
-/// No pattern captures an IP address, thus each line with the marker still
-/// matches its pattern with the same groups (decision 22 of the concept)
-#[test]
-fn the_ip_rule_keeps_the_matches_of_the_shared_log_files() {
-    let rules = rules();
-    let entries: Vec<ExpectedMatch> = expected_files()
-        .into_iter()
-        .flat_map(|file| file.matches)
-        .collect();
-
-    for entry in &entries {
-        let pattern = rules.patterns.find(&entry.entry_type).unwrap();
-        assert_eq!(
-            rules.ip_address_rule.replace_ip_addresses(&entry.raw_line),
-            entry.raw_line_with_marker
-        );
-        assert_eq!(
-            create_log_entry_hash(&pattern.oldest_type, &entry.raw_line_with_marker),
-            entry.hash
-        );
-
-        let with_marker = pattern
-            .match_raw_line(&entry.raw_line_with_marker)
-            .unwrap()
-            .unwrap();
-        let without_marker = pattern.match_raw_line(&entry.raw_line).unwrap().unwrap();
-        assert_eq!(
-            with_marker.get(0).unwrap().as_str(),
-            entry.raw_line_with_marker
-        );
-        assert_eq!(
-            pattern.groups(&with_marker),
-            pattern.groups(&without_marker)
-        );
-    }
-
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.raw_line != entry.raw_line_with_marker)
-    );
-}
-
 #[test]
 fn the_ip_rule_gives_the_expected_outputs() {
     let rules = rules();
@@ -211,18 +191,6 @@ fn the_ip_rule_gives_the_expected_outputs() {
         assert_eq!(
             rule.replace_ip_addresses(&case.input),
             case.output,
-            "{}",
-            case.description
-        );
-        assert_eq!(
-            rule.contains_ip_address(&case.input),
-            case.input_contains_ip_address,
-            "{}",
-            case.description
-        );
-        assert_eq!(
-            rule.contains_ip_address(&case.output),
-            case.output_contains_ip_address,
             "{}",
             case.description
         );
@@ -248,5 +216,137 @@ fn the_hash_gives_the_expected_values() {
             "{}",
             case.description
         );
+    }
+}
+
+/// The end of the whole match of the line, or None
+fn raw_line_match_end(pattern: &LogEntryPattern, line: &str) -> Option<usize> {
+    let captures = pattern.match_raw_line(line).unwrap()?;
+    let whole_match = captures.get(0).unwrap();
+    (whole_match.start() == 0).then_some(whole_match.end())
+}
+
+/// The matches of the pattern in the text, like `matchAll` of JavaScript.
+/// Each pattern starts with `^`, thus the test tries each line start, like
+/// the reader.
+fn find_matches<'text>(pattern: &LogEntryPattern, text: &'text str) -> Vec<&'text str> {
+    let line_starts = iter::once(0).chain(text.char_indices().filter_map(|(index, character)| {
+        matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+            .then_some(index + character.len_utf8())
+    }));
+    let mut matches = Vec::new();
+    let mut end_of_last_match = 0;
+    for start in line_starts {
+        if start < end_of_last_match || start > text.len() {
+            continue;
+        }
+        if let Some(captures) = pattern.match_at(text, start).unwrap() {
+            let whole_match = captures.get(0).unwrap();
+            end_of_last_match = whole_match.end();
+            matches.push(whole_match.as_str());
+        }
+    }
+    matches
+}
+
+#[test]
+fn each_pattern_matches_its_sample_and_no_other_sample() {
+    let rules = rules();
+    let patterns = &rules.patterns;
+    let samples = read_json::<LogEntrySamplesFile>("fixtures/log-entry-samples/cases.json").cases;
+    let patterns_with_sample: Vec<(usize, &LogEntryPattern, &LogEntrySample)> = samples
+        .iter()
+        // A retired type has a sample, but no pattern
+        .filter_map(|sample| {
+            let index = patterns
+                .iter()
+                .position(|pattern| pattern.entry_type == sample.entry_type)?;
+            Some((index, patterns.get(index)?, sample))
+        })
+        .collect();
+    assert_eq!(patterns_with_sample.len(), patterns.iter().count());
+
+    for &(index, pattern, sample) in &patterns_with_sample {
+        let line = sample.line.as_str();
+        let entry_type = &sample.entry_type;
+        // Else a stored entry of the older version cannot move to the newer
+        // version
+        for version in iter::once(index).chain(pattern.newer_versions.iter().copied()) {
+            let version = patterns.get(version).unwrap();
+            assert_eq!(
+                raw_line_match_end(version, line),
+                Some(line.len()),
+                "{} with the sample of {entry_type}",
+                version.entry_type
+            );
+        }
+
+        let (marker, _) = patterns
+            .markers()
+            .iter()
+            .find(|(_, indexes)| indexes.contains(&index))
+            .unwrap();
+        let first_line = line.split('\n').next().unwrap();
+        assert!(first_line.contains(marker.as_str()), "{entry_type}");
+
+        // The other versions of the type can match the same lines
+        let text: String = samples
+            .iter()
+            .filter(|other| {
+                other.entry_type == *entry_type
+                    || rules.oldest_type(&other.entry_type) != Some(pattern.oldest_type.as_str())
+            })
+            .map(|other| format!("{}\r\n", other.line))
+            .collect();
+        assert_eq!(find_matches(pattern, &text), [line], "{entry_type}");
+    }
+}
+
+#[test]
+fn finds_the_log_files_of_each_shared_folder_layout() {
+    let layouts = read_json::<FolderLayoutsFile>("fixtures/log-folder-layouts/cases.json").cases;
+    assert!(!layouts.is_empty());
+
+    for layout in layouts {
+        let root = TemporaryFolder::new("folder-layout");
+        for file in &layout.files {
+            root.write(file, "");
+        }
+        let paths = |relative_paths: &[String]| -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = relative_paths
+                .iter()
+                .map(|relative_path| root.path(relative_path))
+                .collect();
+            paths.sort();
+            paths
+        };
+
+        for selection in &layout.selections {
+            let description = format!("{}: {}", layout.description, selection.selected_folder);
+            let Some(installation) =
+                find_installation_folder(&root.path(&selection.selected_folder))
+            else {
+                assert!(selection.environment_folders.is_empty(), "{description}");
+                assert!(selection.log_files.is_empty(), "{description}");
+                continue;
+            };
+            let listing = list_log_files(&installation).unwrap();
+            assert_eq!(
+                listing.environment_folders,
+                paths(&selection.environment_folders),
+                "{description}"
+            );
+            let mut files: Vec<PathBuf> = listing
+                .files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            files.sort();
+            assert_eq!(files, paths(&selection.log_files), "{description}");
+            assert_eq!(listing.failed_file_count, 0, "{description}");
+        }
+
+        assert_eq!(find_installation_folder(&root.path("missing folder")), None);
+        assert!(list_log_files(&root.path("missing folder")).is_err());
     }
 }

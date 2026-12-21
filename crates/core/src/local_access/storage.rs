@@ -7,26 +7,18 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::atomic_file::write_atomically;
-use crate::text_file::read_small_file;
+use crate::json_file::{JsonFileProblem, read, write};
+use crate::protocol::{CitizenId, to_iso_text};
 
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
 
-/// Far above the number of log entry types (50 in 2026-11)
-const MAXIMUM_STORED_TYPE_RULES: usize = 1_000;
-
-/// The longest type has 33 characters
-const MAXIMUM_TYPE_LENGTH: usize = 100;
-
-/// Far above a file with the maximum number of rules (about 100 KB), so
-/// that a broken file cannot fill the memory
+/// Far above a file with all log entry types (about 5 KB), so that a
+/// broken file cannot fill the memory. The layer ignores the unknown types.
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
-
-const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 
 /// The rules of the log entry types that are on, by their oldest version (see
 /// `supersedes` of the patterns), with the time when the owner turned them
@@ -44,23 +36,6 @@ pub(crate) struct StoredRules {
     /// (`game_actions`). None: the switch is off.
     pub(crate) game_actions_turned_on_at: Option<DateTime<Utc>>,
 }
-
-#[derive(Debug, thiserror::Error)]
-pub enum LoadProblem {
-    /// Also a file above the maximum size
-    #[error("the file of the local access layer cannot be read")]
-    Unreadable(#[source] io::Error),
-    #[error("the file of the local access layer is not valid JSON of the expected structure")]
-    InvalidJson(#[source] serde_json::Error),
-    #[error("the file of the local access layer has a value that is not valid: {0}")]
-    InvalidValue(&'static str),
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "a citizen id must have 1 to {MAXIMUM_CITIZEN_ID_LENGTH} ASCII letters, digits, `_` or `-`"
-)]
-pub struct InvalidCitizenIdError;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredFile {
@@ -82,15 +57,10 @@ struct StoredTypeRule {
     turned_on_at: String,
 }
 
-/// Like `toISOString()` of JavaScript
-fn to_iso_date(time: DateTime<Utc>) -> String {
-    time.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, LoadProblem> {
+fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, JsonFileProblem> {
     DateTime::parse_from_rfc3339(iso_date)
         .map(|date_time| date_time.with_timezone(&Utc))
-        .map_err(|_| LoadProblem::InvalidValue(field))
+        .map_err(|_| JsonFileProblem::InvalidValue(field))
 }
 
 /// The file of the local access layer of one citizen in a settings folder.
@@ -101,43 +71,23 @@ pub(crate) struct LocalAccessFile {
     path: PathBuf,
 }
 
-/// The citizen id is a part of the file name. The browser runtime has the
-/// same limit.
-pub(crate) fn is_valid_citizen_id(citizen_id: &str) -> bool {
-    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&citizen_id.len())
-        && citizen_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
 impl LocalAccessFile {
-    pub fn new(settings_folder: &Path, citizen_id: &str) -> Result<Self, InvalidCitizenIdError> {
-        if !is_valid_citizen_id(citizen_id) {
-            return Err(InvalidCitizenIdError);
+    pub fn new(settings_folder: &Path, citizen_id: &CitizenId) -> Self {
+        Self {
+            path: settings_folder.join(format!("local_access_layer_{}.json", citizen_id.as_str())),
         }
-
-        Ok(Self {
-            path: settings_folder.join(format!("local_access_layer_{citizen_id}.json")),
-        })
     }
 
     /// `None` when there is no file. The types are not checked against the
     /// patterns yet.
-    pub fn load(&self) -> Result<Option<StoredRules>, LoadProblem> {
-        let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(LoadProblem::Unreadable(error)),
-        };
-
-        let stored: StoredFile =
-            serde_json::from_slice(&bytes).map_err(LoadProblem::InvalidJson)?;
-        validate(stored).map(Some)
+    pub fn load(&self) -> Result<Option<StoredRules>, JsonFileProblem> {
+        read::<StoredFile>(&self.path, MAXIMUM_FILE_BYTES)?
+            .map(validate)
+            .transpose()
     }
 
     pub fn save(&self, rules: &StoredRules) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&to_stored_file(rules)).map_err(io::Error::other)?;
-        write_atomically(&self.path, &bytes)
+        write(&self.path, &to_stored_file(rules))
     }
 
     /// No file gives the defaults: all types and the switch off. Thus a
@@ -150,21 +100,15 @@ impl LocalAccessFile {
     }
 }
 
-fn validate(stored: StoredFile) -> Result<StoredRules, LoadProblem> {
+fn validate(stored: StoredFile) -> Result<StoredRules, JsonFileProblem> {
     if stored.version != STORAGE_VERSION {
-        return Err(LoadProblem::InvalidValue("version"));
-    }
-    if stored.log_entry_types.len() > MAXIMUM_STORED_TYPE_RULES {
-        return Err(LoadProblem::InvalidValue("log_entry_types"));
+        return Err(JsonFileProblem::InvalidValue("version"));
     }
 
     let turned_on_at_by_type = stored
         .log_entry_types
         .into_iter()
         .map(|rule| {
-            if rule.entry_type.len() > MAXIMUM_TYPE_LENGTH {
-                return Err(LoadProblem::InvalidValue("type"));
-            }
             Ok((
                 rule.entry_type,
                 to_time(&rule.turned_on_at, "turned_on_at")?,
@@ -194,10 +138,10 @@ fn to_stored_file(rules: &StoredRules) -> StoredFile {
             .iter()
             .map(|(entry_type, &turned_on_at)| StoredTypeRule {
                 entry_type: entry_type.clone(),
-                turned_on_at: to_iso_date(turned_on_at),
+                turned_on_at: to_iso_text(turned_on_at),
             })
             .collect(),
-        grpc_upload_turned_on_at: rules.grpc_upload_turned_on_at.map(to_iso_date),
-        game_actions_turned_on_at: rules.game_actions_turned_on_at.map(to_iso_date),
+        grpc_upload_turned_on_at: rules.grpc_upload_turned_on_at.map(to_iso_text),
+        game_actions_turned_on_at: rules.game_actions_turned_on_at.map(to_iso_text),
     }
 }

@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use super::reader::LogFile;
 
@@ -24,10 +24,6 @@ pub(crate) const BUILD_MANIFEST_FILE_NAME: &str = "build_manifest.id";
 /// The name of the installation folder in the folder of the launcher
 /// (`Roberts Space Industries`)
 const INSTALLATION_FOLDER_NAME: &str = "StarCitizen";
-
-/// The interval of the reads of the log folder, like
-/// `LOG_FOLDER_READ_INTERVAL_MILLISECONDS` of the browser runtime
-pub const LOG_FOLDER_READ_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSystemLogFile {
@@ -227,109 +223,4 @@ pub fn list_log_files(installation_folder: &Path) -> io::Result<LogFileListing> 
         .sort_by(|first, second| first.path.cmp(&second.path));
     listing.environment_folders = environment_folders;
     Ok(listing)
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-
-    use super::{find_installation_folder, list_log_files};
-    use crate::log_file::LogFile;
-    use crate::test_support::TemporaryFolder;
-
-    const LOG_FILE_CONTENT: &str = "<2026-11-04T18:03:00.347Z> Log started\r\n";
-
-    /// Like the installation of the owner: LIVE, PTU and TECH-PREVIEW with
-    /// log files, and EPTU before the first start of the game
-    fn create_installation(root: &TemporaryFolder) -> PathBuf {
-        let installation = root.create_folder("Roberts Space Industries/StarCitizen");
-        root.create_folder("Roberts Space Industries/RSI Launcher");
-        for environment in ["LIVE", "PTU", "TECH-PREVIEW"] {
-            let environment_folder = format!("Roberts Space Industries/StarCitizen/{environment}");
-            root.write(
-                &format!("{environment_folder}/build_manifest.id"),
-                LOG_FILE_CONTENT,
-            );
-            root.write(&format!("{environment_folder}/Game.log"), LOG_FILE_CONTENT);
-            root.write(
-                &format!("{environment_folder}/logbackups/Game Build(1) 04 Nov 26 (18 48 53).log"),
-                LOG_FILE_CONTENT,
-            );
-            root.write(&format!("{environment_folder}/USER.cfg"), LOG_FILE_CONTENT);
-            root.create_folder(&format!("{environment_folder}/Bin64"));
-        }
-        root.write(
-            "Roberts Space Industries/StarCitizen/EPTU/build_manifest.id",
-            LOG_FILE_CONTENT,
-        );
-        installation
-    }
-
-    #[test]
-    fn finds_the_installation_folder_from_each_folder_in_it() {
-        let root = TemporaryFolder::new("file-system");
-        let installation = create_installation(&root);
-
-        for selected in [
-            "Roberts Space Industries/StarCitizen",
-            "Roberts Space Industries/StarCitizen/LIVE",
-            "Roberts Space Industries/StarCitizen/LIVE/logbackups",
-            "Roberts Space Industries/StarCitizen/PTU/Bin64",
-            "Roberts Space Industries/StarCitizen/TECH-PREVIEW/logbackups",
-            "Roberts Space Industries/StarCitizen/EPTU",
-            "Roberts Space Industries",
-        ] {
-            assert_eq!(
-                find_installation_folder(&root.path(selected)),
-                Some(installation.clone()),
-                "{selected}"
-            );
-        }
-    }
-
-    #[test]
-    fn finds_no_installation_folder_outside_of_an_installation() {
-        let root = TemporaryFolder::new("file-system");
-        create_installation(&root);
-        root.write("Documents/Notes/notes.txt", LOG_FILE_CONTENT);
-
-        for selected in ["Documents/Notes", "Roberts Space Industries/RSI Launcher"] {
-            assert_eq!(
-                find_installation_folder(&root.path(selected)),
-                None,
-                "{selected}"
-            );
-        }
-        assert_eq!(find_installation_folder(&root.path("missing folder")), None);
-    }
-
-    #[test]
-    fn lists_the_log_files_of_all_environment_folders() {
-        let root = TemporaryFolder::new("file-system");
-        let installation = create_installation(&root);
-
-        let listing = list_log_files(&installation).unwrap();
-        assert_eq!(
-            listing.environment_folders,
-            ["EPTU", "LIVE", "PTU", "TECH-PREVIEW"]
-                .map(|environment| installation.join(environment))
-        );
-        assert_eq!(listing.failed_file_count, 0);
-
-        let files: Vec<&Path> = listing.files.iter().map(|file| file.path()).collect();
-        let backup = Path::new("logbackups/Game Build(1) 04 Nov 26 (18 48 53).log");
-        let expected: Vec<PathBuf> = ["LIVE", "PTU", "TECH-PREVIEW"]
-            .into_iter()
-            .flat_map(|environment| {
-                let environment_folder = installation.join(environment);
-                [
-                    environment_folder.join("Game.log"),
-                    environment_folder.join(backup),
-                ]
-            })
-            .collect();
-        assert_eq!(files, expected);
-
-        assert!(list_log_files(&installation.join("missing")).is_err());
-    }
 }

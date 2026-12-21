@@ -7,7 +7,8 @@
 //!
 //! - [`Login::open`] reads the sign-in of the SAM address at the start, with
 //!   the values of [`LoginDefinitions::load`].
-//! - The UI starts a login with [`Login::start_log_in`], shows
+//! - The UI starts a login with [`Login::start_log_in`], opens the browser
+//!   with [`PendingLogin::open_browser`], shows
 //!   [`PendingLogin::authorize_url`] as a link when the browser did not
 //!   start, and waits for [`PendingLogin::finish`]. [`Login::state`] tells
 //!   each change.
@@ -28,14 +29,12 @@ mod session;
 #[cfg(test)]
 mod tests;
 
-pub use connection_token::{HttpConnectionTokenSource, SignedInIdentity};
+pub use connection_token::{HttpConnectionTokenSource, IdentityError, SignedInIdentity};
 pub use credential_store::{
-    CredentialStore, CredentialStoreError, RefreshTokenStore, load_game_telemetry_passphrase,
-    save_game_telemetry_passphrase,
+    CredentialStoreError, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
 pub use definitions::LoginDefinitions;
 pub use oauth::{SamRequestError, TokenRequestError};
-pub use pkce::RandomNotAvailableError;
 pub use redirect::AuthorizationError;
 pub use session::{
     CredentialStoreProblem, LogOutError, Login, LoginError, LoginState, LoginStatus, PendingLogin,

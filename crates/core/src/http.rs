@@ -6,9 +6,10 @@
 use std::time::Duration;
 
 use reqwest::{Client, ClientBuilder, Response};
+use rustls::ClientConfig;
 use tokio::sync::OnceCell;
 
-use crate::tls::load_client_configuration;
+use crate::tls::client_configuration;
 
 /// For each request, from the start of the connection to the end of the
 /// answer
@@ -36,11 +37,11 @@ pub(crate) struct HttpClient {
 /// The TLS configuration, the connect timeout and the user agent of each
 /// HTTP client of the program
 pub(crate) async fn client_builder() -> Result<ClientBuilder, HttpError> {
-    let tls_configuration = load_client_configuration()
+    let tls_configuration = client_configuration()
         .await
         .map_err(|_| HttpError::Client)?;
     Ok(Client::builder()
-        .tls_backend_preconfigured(tls_configuration)
+        .tls_backend_preconfigured(ClientConfig::clone(&tls_configuration))
         .connect_timeout(CONNECT_TIMEOUT)
         .user_agent(USER_AGENT))
 }

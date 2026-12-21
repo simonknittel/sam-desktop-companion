@@ -12,7 +12,7 @@ const RANDOM_BYTE_COUNT: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the random generator of the operating system is not available")]
-pub struct RandomNotAvailableError;
+pub(crate) struct RandomNotAvailableError;
 
 fn create_random_text() -> Result<String, RandomNotAvailableError> {
     let mut bytes = [0_u8; RANDOM_BYTE_COUNT];

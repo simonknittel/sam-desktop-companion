@@ -38,9 +38,12 @@ pub struct SamAddress {
     folder_name: String,
 }
 
-fn is_loopback_host(host: &Host<&str>) -> bool {
+/// The SAM address and the relay URL permit `http` and `ws` only for a
+/// loopback host (the local stack). A domain of `url` is in lowercase
+/// letters.
+pub(crate) fn is_loopback_host<Text: AsRef<str>>(host: &Host<Text>) -> bool {
     match host {
-        Host::Domain(domain) => *domain == "localhost",
+        Host::Domain(domain) => domain.as_ref() == "localhost",
         Host::Ipv4(address) => address.is_loopback(),
         Host::Ipv6(address) => address.is_loopback(),
     }

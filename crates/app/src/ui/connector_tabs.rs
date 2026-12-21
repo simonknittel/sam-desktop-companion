@@ -121,10 +121,7 @@ impl MainWindow {
                 &ConnectorTab::ALL,
                 self.connector_tab,
                 ConnectorTab::label,
-                |view, tab, cx| {
-                    view.connector_tab = tab;
-                    view.check_shown_tab(cx);
-                },
+                |view, tab, _| view.connector_tab = tab,
                 cx,
             ))
             .child(content)

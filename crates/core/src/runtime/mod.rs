@@ -59,9 +59,9 @@ pub use snapshot::{
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
-use crate::local_access::InvalidCitizenIdError;
-use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
-use crate::protocol::{DefinitionsError, RuntimeId, RuntimeVersion, SharedDefinitions};
+use crate::protocol::{
+    CitizenId, RuntimeId, RuntimeVersion, SharedDefinitions, SharedDefinitionsError,
+};
 
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
@@ -69,7 +69,7 @@ pub struct RuntimeConfiguration {
     /// action log into it.
     pub settings_folder: PathBuf,
     /// The citizen of the login. Each citizen has separate rules.
-    pub citizen_id: String,
+    pub citizen_id: CitizenId,
     pub runtime_id: RuntimeId,
     pub runtime_version: RuntimeVersion,
     /// The installation folder from the settings of the program
@@ -86,8 +86,8 @@ pub struct RuntimeConfiguration {
     pub timings: Option<RuntimeTimings>,
 }
 
-/// The times of the runtime. `new()` gives the times of the browser runtime
-/// and of the protocol. A test can make them shorter.
+/// The times of the runtime. `new()` gives the times of the shared
+/// definitions. A test can make them shorter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeTimings {
     pub read_interval: Duration,
@@ -98,7 +98,11 @@ pub struct RuntimeTimings {
 impl RuntimeTimings {
     pub fn new(definitions: &SharedDefinitions) -> Self {
         Self {
-            read_interval: LOG_FOLDER_READ_INTERVAL,
+            read_interval: Duration::from_millis(
+                definitions
+                    .runtime_limits()
+                    .log_folder_read_interval_milliseconds,
+            ),
             channel: ChannelTimings::new(definitions),
             grpc: GrpcTimings::new(),
         }
@@ -110,13 +114,7 @@ pub enum RuntimeSpawnError {
     #[error("the runtime needs a tokio runtime")]
     NoRuntime,
     #[error(transparent)]
-    Definitions(#[from] DefinitionsError),
-    #[error(transparent)]
-    LogFileRules(#[from] DefinitionError),
-    #[error("the labels of the sharing popover are not valid")]
-    Labels(#[source] serde_json::Error),
-    #[error(transparent)]
-    InvalidCitizenId(#[from] InvalidCitizenIdError),
+    Definitions(#[from] SharedDefinitionsError),
 }
 
 /// The runtime task does not run any more

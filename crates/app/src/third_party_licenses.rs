@@ -4,7 +4,7 @@
 //! "Einstellungen" opens it in the default browser.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use companion_core::atomic_file::write_atomically;
 
@@ -14,21 +14,16 @@ const NOTICES: &[u8] = include_bytes!("../../../THIRD-PARTY-LICENSES.html");
 const FILE_NAME: &str = "THIRD-PARTY-LICENSES.html";
 
 /// Writes the notices into the settings folder and opens them in the default
-/// browser. It blocks the thread, thus call it outside of the UI thread.
+/// browser. Each call writes the file again, thus the file agrees with the
+/// version of the program. It blocks the thread, thus call it outside of the
+/// UI thread.
 ///
 /// The error of the browser start can contain the path of the file. Thus
 /// write only the kind of the error into the log.
 pub fn open_in_browser(settings_folder: &Path) -> io::Result<()> {
-    let path = write_notices(settings_folder)?;
-    open::that_detached(path)
-}
-
-/// Each call writes the file again, thus the file agrees with the version of
-/// the program
-fn write_notices(settings_folder: &Path) -> io::Result<PathBuf> {
     let path = settings_folder.join(FILE_NAME);
     write_atomically(&path, NOTICES)?;
-    Ok(path)
+    open::that_detached(path)
 }
 
 #[cfg(test)]
@@ -51,20 +46,5 @@ mod tests {
         ] {
             assert!(notices.contains(text), "the notices do not contain {text}");
         }
-    }
-
-    #[test]
-    fn writes_the_notices_into_the_settings_folder() {
-        let settings_folder = std::env::temp_dir().join(format!(
-            "sam-desktop-companion-third-party-licenses-{}",
-            std::process::id()
-        ));
-
-        let path = write_notices(&settings_folder).unwrap();
-        let written = std::fs::read(&path);
-        let _ = std::fs::remove_dir_all(&settings_folder);
-
-        assert_eq!(path, settings_folder.join(FILE_NAME));
-        assert_eq!(written.unwrap(), NOTICES);
     }
 }

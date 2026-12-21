@@ -10,14 +10,16 @@ use tokio::time::Instant;
 use url::Url;
 
 use super::connection_token::{HttpConnectionTokenSource, SignedInIdentity};
-use super::credential_store::{CredentialStore, CredentialStoreError, RefreshTokenStore};
+use super::credential_store::{
+    CredentialStore, CredentialStoreError, RefreshTokenStore, run_blocking,
+};
 use super::definitions::{LoginDefinitions, LoopbackRedirectUri};
 use super::loopback::LoopbackListener;
 use super::oauth::{
     self, AccessToken, AuthorizationServer, OAuthClient, RefreshToken, SamRequestError,
     TokenAnswer, TokenRequestError,
 };
-use super::pkce::{AuthorizationSecrets, RandomNotAvailableError};
+use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationError;
 use crate::http::HttpClient;
 use crate::protocol::RuntimeId;
@@ -26,9 +28,6 @@ use crate::settings::SamAddress;
 /// The time for the consent in the browser, also for a login to Discord
 /// before it. The code of SAM is valid for 10 minutes.
 const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
-
-/// The Secret Service can ask the user to unlock the credential store
-const CREDENTIAL_STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const BROWSER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -39,8 +38,6 @@ const ACCESS_TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(60);
 pub enum LoginStatus {
     #[default]
     SignedOut,
-    /// The system browser shows the consent page of SAM
-    LoggingIn,
     SignedIn,
     /// The sign-in ended without a log-out in the program, for example after
     /// a sign-out in SAM or after 31 days without a refresh. The owner must
@@ -73,10 +70,10 @@ pub enum LoginError {
     AlreadySignedIn,
     #[error(transparent)]
     Request(#[from] SamRequestError),
-    #[error(transparent)]
-    RandomNotAvailable(#[from] RandomNotAvailableError),
-    #[error("the program cannot listen for the redirect of the browser")]
-    ListenerNotAvailable,
+    /// The random generator of the operating system or the listener for the
+    /// redirect of the browser is not available
+    #[error("the login cannot start on this computer")]
+    NotStartable,
     #[error("the login did not end within the time limit")]
     TimedOut,
     #[error(transparent)]
@@ -138,16 +135,6 @@ struct Tokens {
     access_token: Option<CachedAccessToken>,
 }
 
-/// The stores block, and a timeout does not stop a write
-pub(super) async fn run_blocking<Output: Send + 'static>(
-    task: impl FnOnce() -> Result<Output, CredentialStoreError> + Send + 'static,
-) -> Result<Output, CredentialStoreError> {
-    match tokio::time::timeout(CREDENTIAL_STORE_TIMEOUT, tokio::task::spawn_blocking(task)).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) | Err(_) => Err(CredentialStoreError),
-    }
-}
-
 /// Writes the refresh token one write after the other. A write that started
 /// after its timeout continues in its thread, thus an older write that
 /// starts after a newer write does nothing.
@@ -186,19 +173,6 @@ impl StoreWriter {
         })
         .await
     }
-}
-
-async fn open_browser(url: String) -> bool {
-    let started = tokio::time::timeout(
-        BROWSER_START_TIMEOUT,
-        tokio::task::spawn_blocking(move || open::that_detached(url)),
-    )
-    .await;
-    let is_started = matches!(started, Ok(Ok(Ok(()))));
-    if !is_started {
-        tracing::warn!("the system browser did not start");
-    }
-    is_started
 }
 
 pub(super) struct LoginInner {
@@ -453,7 +427,7 @@ impl Login {
     }
 
     /// With a different store of the refresh token, for example in a test
-    pub async fn open_with_store(
+    pub(crate) async fn open_with_store(
         address: SamAddress,
         definitions: LoginDefinitions,
         store: Option<Arc<dyn RefreshTokenStore>>,
@@ -503,8 +477,8 @@ impl Login {
         self.inner.state.subscribe()
     }
 
-    /// Opens the consent page of SAM in the system browser and listens for
-    /// the redirect. A new login replaces a login that did not finish.
+    /// Listens for the redirect of the browser. A new login replaces a login
+    /// that did not finish.
     pub async fn start_log_in(&self) -> Result<PendingLogin, LoginError> {
         if self.inner.state.borrow().status == LoginStatus::SignedIn {
             return Err(LoginError::AlreadySignedIn);
@@ -512,10 +486,10 @@ impl Login {
         let attempt = self.inner.login_attempt.fetch_add(1, Ordering::SeqCst) + 1;
 
         let server = self.inner.authorization_server().await?;
-        let secrets = AuthorizationSecrets::create()?;
+        let secrets = AuthorizationSecrets::create().map_err(|_| LoginError::NotStartable)?;
         let listener = LoopbackListener::bind(&self.inner.redirect_uri)
             .await
-            .map_err(|_| LoginError::ListenerNotAvailable)?;
+            .map_err(|_| LoginError::NotStartable)?;
         let authorize_url = oauth::create_authorization_url(
             server,
             &self.inner.client,
@@ -523,30 +497,21 @@ impl Login {
             &secrets,
         );
 
-        let mut result = Ok(());
-        self.inner.state.send_if_modified(|state| {
-            if state.status == LoginStatus::SignedIn {
-                result = Err(LoginError::AlreadySignedIn);
-                return false;
-            }
-            if self.inner.login_attempt.load(Ordering::SeqCst) != attempt {
-                result = Err(LoginError::Replaced);
-                return false;
-            }
-            state.status = LoginStatus::LoggingIn;
-            true
-        });
-        result?;
+        // A different login or a log-out during the preparation
+        if self.inner.state.borrow().status == LoginStatus::SignedIn {
+            return Err(LoginError::AlreadySignedIn);
+        }
+        if self.inner.login_attempt.load(Ordering::SeqCst) != attempt {
+            return Err(LoginError::Replaced);
+        }
 
         tracing::info!("the login started");
-        let is_browser_started = open_browser(authorize_url.to_string()).await;
         Ok(PendingLogin {
             inner: Arc::clone(&self.inner),
             attempt,
-            listener: Some(listener),
+            listener,
             secrets,
             authorize_url: authorize_url.into(),
-            is_browser_started,
         })
     }
 
@@ -572,11 +537,9 @@ impl Login {
 pub struct PendingLogin {
     inner: Arc<LoginInner>,
     attempt: u64,
-    /// `None` only during `finish()`
-    listener: Option<LoopbackListener>,
+    listener: LoopbackListener,
     secrets: AuthorizationSecrets,
     authorize_url: String,
-    is_browser_started: bool,
 }
 
 impl PendingLogin {
@@ -586,13 +549,25 @@ impl PendingLogin {
         &self.authorize_url
     }
 
-    pub fn is_browser_started(&self) -> bool {
-        self.is_browser_started
+    /// Opens the consent page of SAM in the system browser. False when the
+    /// browser did not start.
+    pub async fn open_browser(&self) -> bool {
+        let url = self.authorize_url.clone();
+        let started = tokio::time::timeout(
+            BROWSER_START_TIMEOUT,
+            tokio::task::spawn_blocking(move || open::that_detached(url)),
+        )
+        .await;
+        let is_started = matches!(started, Ok(Ok(Ok(()))));
+        if !is_started {
+            tracing::warn!("the system browser did not start");
+        }
+        is_started
     }
 
     /// Waits for the redirect at most `LOGIN_TIME_LIMIT`, and exchanges the
     /// code for the tokens. The browser then shows the result.
-    pub async fn finish(mut self) -> Result<(), LoginError> {
+    pub async fn finish(self) -> Result<(), LoginError> {
         let result = self.wait_and_sign_in().await;
         match &result {
             Ok(()) => tracing::info!("the login succeeded"),
@@ -601,45 +576,36 @@ impl PendingLogin {
         result
     }
 
-    async fn wait_and_sign_in(&mut self) -> Result<(), LoginError> {
-        let listener = self.listener.take().ok_or(LoginError::Replaced)?;
-        let server = self.inner.authorization_server().await?.clone();
+    async fn wait_and_sign_in(self) -> Result<(), LoginError> {
+        let Self {
+            inner,
+            attempt,
+            listener,
+            secrets,
+            ..
+        } = self;
+        let server = inner.authorization_server().await?.clone();
         let redirect_uri = listener.redirect_uri().to_owned();
 
         let (result, browser_answer) = tokio::time::timeout(
             LOGIN_TIME_LIMIT,
-            listener.wait_for_redirect(self.secrets.state.clone(), server.issuer.clone()),
+            listener.wait_for_redirect(secrets.state.clone(), server.issuer.clone()),
         )
         .await
         .map_err(|_| LoginError::TimedOut)?;
         let code = result?;
 
         let answer = oauth::exchange_code(
-            &self.inner.http,
+            &inner.http,
             &server,
-            &self.inner.client,
+            &inner.client,
             &code,
-            &self.secrets.code_verifier,
+            &secrets.code_verifier,
             &redirect_uri,
         )
         .await?;
-        self.inner.sign_in(self.attempt, answer).await?;
+        inner.sign_in(attempt, answer).await?;
         browser_answer.send(true);
         Ok(())
-    }
-}
-
-impl Drop for PendingLogin {
-    fn drop(&mut self) {
-        let attempt = self.attempt;
-        let inner = &self.inner;
-        inner.state.send_if_modified(|state| {
-            let is_current = inner.login_attempt.load(Ordering::SeqCst) == attempt;
-            if !is_current || state.status != LoginStatus::LoggingIn {
-                return false;
-            }
-            state.status = LoginStatus::SignedOut;
-            true
-        });
     }
 }

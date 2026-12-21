@@ -55,7 +55,10 @@ impl SettingsFolder {
 
     /// The subfolder of the address in a different parent folder, for
     /// example in a test
-    pub fn open_in(parent: &Path, address: &SamAddress) -> Result<Self, SettingsFolderError> {
+    pub(crate) fn open_in(
+        parent: &Path,
+        address: &SamAddress,
+    ) -> Result<Self, SettingsFolderError> {
         let path = parent.join(address.folder_name());
         fs::create_dir_all(&path).map_err(SettingsFolderError::NotMade)?;
         Ok(Self { path })

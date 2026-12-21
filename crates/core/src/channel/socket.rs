@@ -6,23 +6,22 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use rustls::ClientConfig;
 use tokio::net::TcpStream;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::protocol::ValueNotValidError;
-use crate::tls::{TlsConfigurationError, load_client_configuration};
+use crate::settings::is_loopback_host;
+use crate::tls::{TlsConfigurationError, client_configuration};
 
 /// Longer than a `wss://` URL of a host. The same limit as the browser runtime.
 const MAXIMUM_RELAY_URL_LENGTH: usize = 2_048;
@@ -64,6 +63,14 @@ impl RelayUrl {
             _ => return Err(not_valid),
         };
         let host = uri.host().ok_or(not_valid)?;
+        // The `hello` and the renewals send the connection token, thus a
+        // `ws` URL is valid only for the local stack, like the SAM address
+        // with `http`
+        if uri.scheme_str() == Some("ws")
+            && !url::Host::parse(host).is_ok_and(|host| is_loopback_host(&host))
+        {
+            return Err(not_valid);
+        }
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
@@ -71,25 +78,12 @@ impl RelayUrl {
             .to_owned();
         let port = uri.port_u16().unwrap_or(default_port);
 
-        let relay_url = Self { uri, host, port };
-        if !relay_url.is_secure() && !is_loopback_host(&relay_url.host) {
-            return Err(not_valid);
-        }
-        Ok(relay_url)
+        Ok(Self { uri, host, port })
     }
 
     fn is_secure(&self) -> bool {
         self.uri.scheme_str() == Some("wss")
     }
-}
-
-/// The `hello` and the renewals send the connection token, thus a `ws` URL
-/// is valid only for the local stack, like the SAM address with `http`
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 impl fmt::Debug for RelayUrl {
@@ -106,24 +100,6 @@ pub(crate) enum OpenSocketError {
     TcpConnection,
     #[error("the WebSocket handshake failed")]
     Handshake,
-}
-
-/// The TLS configuration of the client. The channel makes it at the first
-/// `wss` connection, because the read of the root certificates takes some
-/// time, and a connection to the local stack (`ws`) does not need it.
-#[derive(Default)]
-pub(crate) struct TlsConfiguration {
-    client_configuration: OnceCell<Arc<ClientConfig>>,
-}
-
-impl TlsConfiguration {
-    async fn get(&self) -> Result<Arc<ClientConfig>, OpenSocketError> {
-        self.client_configuration
-            .get_or_try_init(|| async { load_client_configuration().await.map(Arc::new) })
-            .await
-            .cloned()
-            .map_err(OpenSocketError::from)
-    }
 }
 
 /// Alternates the address families, and starts with the family of the first
@@ -201,15 +177,12 @@ async fn connect_tcp(relay_url: &RelayUrl) -> Result<TcpStream, OpenSocketError>
 }
 
 /// Opens the connection: TCP, TLS for `wss`, and the WebSocket handshake. The
-/// channel bounds the time with the handshake timeout.
-pub(crate) fn open_socket(
-    relay_url: RelayUrl,
-    tls_configuration: Arc<TlsConfiguration>,
-    maximum_message_bytes: usize,
-) -> OpenSocketFuture {
+/// channel bounds the time with the handshake timeout. A connection to the
+/// local stack (`ws`) does not read the root certificates.
+pub(crate) fn open_socket(relay_url: RelayUrl, maximum_message_bytes: usize) -> OpenSocketFuture {
     Box::pin(async move {
         let connector = if relay_url.is_secure() {
-            Connector::Rustls(tls_configuration.get().await?)
+            Connector::Rustls(client_configuration().await?)
         } else {
             Connector::Plain
         };

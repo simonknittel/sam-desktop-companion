@@ -5,6 +5,11 @@
 use std::sync::Arc;
 
 use rustls::{ClientConfig, RootCertStore};
+use tokio::sync::OnceCell;
+
+/// Certificates that the owner adds while the program runs count only after
+/// a restart
+static CLIENT_CONFIGURATION: OnceCell<Arc<ClientConfig>> = OnceCell::const_new();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum TlsConfigurationError {
@@ -14,9 +19,18 @@ pub(crate) enum TlsConfigurationError {
     Configuration,
 }
 
+/// The configuration of all clients. The first call reads the root
+/// certificates, a call after an error tries again.
+pub(crate) async fn client_configuration() -> Result<Arc<ClientConfig>, TlsConfigurationError> {
+    CLIENT_CONFIGURATION
+        .get_or_try_init(|| async { load_client_configuration().await.map(Arc::new) })
+        .await
+        .cloned()
+}
+
 /// Reads the root certificates in a blocking thread, because the read takes
 /// some time
-pub(crate) async fn load_client_configuration() -> Result<ClientConfig, TlsConfigurationError> {
+async fn load_client_configuration() -> Result<ClientConfig, TlsConfigurationError> {
     let certificates = tokio::task::spawn_blocking(rustls_native_certs::load_native_certs)
         .await
         .map_err(|_| TlsConfigurationError::RootCertificatesNotAvailable)?;

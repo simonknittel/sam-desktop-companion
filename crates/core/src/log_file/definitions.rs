@@ -3,59 +3,17 @@
 
 use serde::Deserialize;
 
-use super::header::{HeaderRuleError, LogFileHeaderRule};
+use super::header::LogFileHeaderRule;
 use super::ip_address_marker::IpAddressRule;
-use super::javascript_expression::TranslationError;
 use super::patterns::LogEntryPatterns;
-use crate::protocol::SharedDefinitions;
+use crate::protocol::{SharedDefinitions, SharedDefinitionsError};
 
-const LOG_ENTRY_PATTERNS_FILE: &str = "shared/definitions/log-entry-patterns.json";
+pub(super) const LOG_ENTRY_PATTERNS_FILE: &str = "shared/definitions/log-entry-patterns.json";
 const LOG_ENTRY_PATTERNS_JSON: &str =
     include_str!("../../../../shared/definitions/log-entry-patterns.json");
-const IP_ADDRESS_RULE_FILE: &str = "shared/definitions/ip-address-rule.json";
+pub(super) const IP_ADDRESS_RULE_FILE: &str = "shared/definitions/ip-address-rule.json";
 const IP_ADDRESS_RULE_JSON: &str =
     include_str!("../../../../shared/definitions/ip-address-rule.json");
-
-#[derive(Debug, thiserror::Error)]
-pub enum DefinitionError {
-    #[error("{file} does not agree with the expected structure")]
-    InvalidJson {
-        file: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error(
-        "the pattern {entry_type} has the flags {flags:?}, but the translation supports only \"gm\""
-    )]
-    UnsupportedFlags { entry_type: String, flags: String },
-    #[error("the expression of the pattern {entry_type} cannot be translated")]
-    UntranslatableExpression {
-        entry_type: String,
-        #[source]
-        source: TranslationError,
-    },
-    #[error("the expression of the pattern {entry_type} does not compile")]
-    InvalidPatternExpression {
-        entry_type: String,
-        #[source]
-        source: Box<fancy_regex::Error>,
-    },
-    #[error("the versions of the pattern {entry_type} are not a valid chain: {reason}")]
-    InvalidVersionChain {
-        entry_type: String,
-        reason: &'static str,
-    },
-    #[error("the expression {name} of the IP rule does not compile")]
-    InvalidIpAddressExpression {
-        name: String,
-        #[source]
-        source: Box<regex::Error>,
-    },
-    #[error("the replacement of the IP rule refers to an unknown group or has an unknown syntax")]
-    InvalidIpAddressReplacement,
-    #[error(transparent)]
-    Header(#[from] HeaderRuleError),
-}
 
 #[derive(Debug, Deserialize)]
 struct LogEntryPatternsFile {
@@ -67,7 +25,8 @@ pub(crate) struct LogEntryPatternDefinition {
     #[serde(rename = "type")]
     pub entry_type: String,
     pub oldest_type: String,
-    pub supersedes: Option<String>,
+    /// The newer versions of the type, the newest first
+    pub newer_types: Vec<String>,
     pub marker: String,
     pub source: String,
     pub flags: String,
@@ -95,8 +54,8 @@ pub(crate) struct IpAddressReplacementDefinition {
 fn parse<'json, Value: Deserialize<'json>>(
     file: &'static str,
     json: &'json str,
-) -> Result<Value, DefinitionError> {
-    serde_json::from_str(json).map_err(|source| DefinitionError::InvalidJson { file, source })
+) -> Result<Value, SharedDefinitionsError> {
+    serde_json::from_str(json).map_err(|error| SharedDefinitionsError::new(file, error))
 }
 
 /// The compiled rules of the log file connector. A load compiles about 100
@@ -114,7 +73,7 @@ pub struct LogFileRules {
 impl LogFileRules {
     /// Loads the rules from the shared definitions in the program. The
     /// limit of the raw lines is in the catalog.
-    pub fn load(definitions: &SharedDefinitions) -> Result<Self, DefinitionError> {
+    pub fn load(definitions: &SharedDefinitions) -> Result<Self, SharedDefinitionsError> {
         let patterns_file: LogEntryPatternsFile =
             parse(LOG_ENTRY_PATTERNS_FILE, LOG_ENTRY_PATTERNS_JSON)?;
         let ip_address_rule: IpAddressRuleDefinition =

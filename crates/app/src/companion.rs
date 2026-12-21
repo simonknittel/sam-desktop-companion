@@ -6,16 +6,16 @@ use std::time::Duration;
 
 use chrono::Utc;
 
-use companion_core::channel::{ChannelCloseReason, ChannelStatus, ConnectionTokenError};
+use companion_core::channel::{ChannelCloseReason, ChannelStatus};
 use companion_core::grpc::{
     DEFAULT_GAME_GRPC_ADDRESS, GameTelemetryPassphrase, PassphraseNotValidError,
 };
 use companion_core::log_file::{EntryWindow, find_installation_folder};
 use companion_core::login::{
-    CredentialStoreError, LogOutError, Login, LoginError, LoginState, LoginStatus,
+    CredentialStoreError, IdentityError, LogOutError, Login, LoginError, LoginState, LoginStatus,
     SignedInIdentity, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
-use companion_core::protocol::{RelayCloseReason, RuntimeVersion};
+use companion_core::protocol::{CitizenId, RelayCloseReason, RuntimeVersion};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
 };
@@ -29,7 +29,6 @@ use gpui_kit::{
 
 use crate::autostart;
 use crate::notification::{self, Notification};
-use crate::texts::shown_close_reason;
 use crate::third_party_licenses;
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
@@ -48,8 +47,7 @@ pub struct ProgramStart {
     pub settings_file: SettingsFile,
     pub settings: Settings,
     pub runtime_version: RuntimeVersion,
-    /// None when the shared definitions have no valid open URL
-    pub url_scheme: Option<UrlScheme>,
+    pub url_scheme: UrlScheme,
 }
 
 /// Why the runtime of the signed-in citizen does not run
@@ -100,7 +98,7 @@ pub enum PassphraseStorage {
 }
 
 enum PreparationError {
-    Identity(ConnectionTokenError),
+    Identity(IdentityError),
     /// The diagnostics log tells why
     NotStarted,
 }
@@ -120,7 +118,7 @@ enum RuntimeSlot {
 }
 
 struct ActiveRuntime {
-    citizen_id: String,
+    citizen_id: CitizenId,
     handle: RuntimeHandle,
     snapshot: RuntimeSnapshot,
     _snapshot_task: Task<()>,
@@ -149,7 +147,7 @@ pub struct Companion {
     settings: Settings,
     is_settings_save_failed: bool,
     runtime_version: RuntimeVersion,
-    url_scheme: Option<UrlScheme>,
+    url_scheme: UrlScheme,
     login: Login,
     login_state: LoginState,
     login_attempt: Option<LoginAttempt>,
@@ -177,18 +175,20 @@ pub struct Companion {
     _login_task: Task<()>,
 }
 
-/// The sign-in ended, for example after a sign-out in SAM
+/// The sign-in ended, for example after a sign-out in SAM. Only once for
+/// each ended sign-in.
 pub struct SignInEnded;
 
 impl EventEmitter<SignInEnded> for Companion {}
 
-/// The relay refused this version of the program
+/// The relay refused this version of the program. Only once for each run of
+/// the runtime.
 pub struct UpdateNecessary;
 
 impl EventEmitter<UpdateNecessary> for Companion {}
 
 fn is_update_necessary(snapshot: &RuntimeSnapshot) -> bool {
-    shown_close_reason(&snapshot.channel)
+    snapshot.channel.close_reason
         == Some(ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary))
 }
 
@@ -281,9 +281,7 @@ impl Companion {
             RuntimeSlot::Ready(runtime) => match runtime.snapshot.channel.status {
                 ChannelStatus::Connected => ConnectionState::Connected,
                 ChannelStatus::Ended => ConnectionState::NotConnected,
-                ChannelStatus::Idle
-                | ChannelStatus::Connecting
-                | ChannelStatus::WaitingForReconnect => ConnectionState::Connecting,
+                ChannelStatus::Idle | ChannelStatus::Connecting => ConnectionState::Connecting,
             },
             RuntimeSlot::Failed { .. } => ConnectionState::NotConnected,
             RuntimeSlot::None | RuntimeSlot::Preparing { .. } => ConnectionState::Connecting,
@@ -462,7 +460,7 @@ impl Companion {
                 return;
             }
             // The state of the login tells it
-            Err(PreparationError::Identity(ConnectionTokenError::SessionEnded)) => {
+            Err(PreparationError::Identity(IdentityError::SessionEnded)) => {
                 self.runtime = RuntimeSlot::None;
                 cx.notify();
                 return;
@@ -475,12 +473,12 @@ impl Companion {
                 cx.notify();
                 return;
             }
-            Err(PreparationError::Identity(ConnectionTokenError::AccessDenied)) => {
+            Err(PreparationError::Identity(IdentityError::AccessDenied)) => {
                 PreparationProblem::AccessDenied
             }
-            Err(PreparationError::Identity(
-                ConnectionTokenError::Temporary | ConnectionTokenError::NoRelay,
-            )) => PreparationProblem::NotReachable,
+            Err(PreparationError::Identity(IdentityError::Temporary)) => {
+                PreparationProblem::NotReachable
+            }
         };
         tracing::info!(?problem, "the citizen of the sign-in is not known");
 
@@ -770,8 +768,7 @@ impl Companion {
 
     /// Tells the owner with a notification of the operating system that the
     /// program runs in the background, only the first time. A failed
-    /// notification is tried again at the next run in the background. On
-    /// Windows, a click opens the settings URL.
+    /// notification is tried again at the next run in the background.
     pub fn notify_background_run(&mut self, cx: &mut Context<Self>) {
         if self.settings.background_notification_shown_at.is_some()
             || self.is_background_notification_pending
@@ -779,8 +776,8 @@ impl Companion {
             return;
         }
         self.is_background_notification_pending = true;
-        let settings_url = self.url_scheme.as_ref().map(UrlScheme::settings_url);
-        let shown = self.show_notification(Notification::BackgroundRun, settings_url, cx);
+        let notification = Notification::BackgroundRun;
+        let shown = self.show_notification(notification, cx);
         cx.spawn(async move |this, cx| {
             let result = shown.await;
             let _ = this.update(cx, |companion, _| {
@@ -791,7 +788,7 @@ impl Companion {
                         companion.save_settings();
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "the notification of the run in the background did not show");
+                        tracing::warn!(%error, ?notification, "a notification did not show");
                     }
                 }
             });
@@ -799,23 +796,8 @@ impl Companion {
         .detach();
     }
 
-    /// Tells the owner that the sign-in ended while the window was closed.
-    /// The state of the login changes only once for each ended sign-in. On
-    /// Windows, a click opens the window.
-    pub fn notify_sign_in_ended(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
-        let shown = self.show_notification(Notification::SignInEnded, open_url, cx);
-        cx.spawn(async move |_, _| {
-            if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the ended sign-in did not show");
-            }
-        })
-        .detach();
-    }
-
     /// Tells the owner that a new version is available while the window is
-    /// closed, only once for each version. On Windows, a click opens the
-    /// window with the offer.
+    /// closed, only once for each version
     pub fn notify_update_available(&mut self, version: ReleaseVersion, cx: &mut Context<Self>) {
         let version_text = version.to_string();
         if self.settings.update_notification_version.as_deref() == Some(version_text.as_str()) {
@@ -823,45 +805,31 @@ impl Companion {
         }
         self.settings.update_notification_version = Some(version_text);
         self.save_settings();
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
-        let shown = self.show_notification(Notification::UpdateAvailable(version), open_url, cx);
+        self.notify(Notification::UpdateAvailable(version), cx);
+    }
+
+    /// A notification that did not show goes only into the log
+    pub fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
+        let shown = self.show_notification(notification, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the update did not show");
+                tracing::warn!(%error, ?notification, "a notification did not show");
             }
         })
         .detach();
     }
 
-    /// Tells the owner that nothing goes up until the update. The relay
-    /// service refuses a version only once for each run of the runtime. On
-    /// Windows, a click opens the window with the button of the update.
-    pub fn notify_update_necessary(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
-        let shown = self.show_notification(Notification::UpdateNecessary, open_url, cx);
-        cx.spawn(async move |_, _| {
-            if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the necessary update did not show");
-            }
-        })
-        .detach();
-    }
-
+    /// On Windows, a click opens the window
     fn show_notification(
         &self,
         notification: Notification,
-        click_url: Option<String>,
         cx: &mut Context<Self>,
     ) -> Task<std::io::Result<()>> {
+        let click_url = self.url_scheme.open_url();
         let address = self.address.clone();
         let settings_folder = self.settings_folder.path().to_path_buf();
         cx.background_spawn(async move {
-            notification::show(
-                notification,
-                &address,
-                &settings_folder,
-                click_url.as_deref(),
-            )
+            notification::show(notification, &address, &settings_folder, &click_url)
         })
     }
 
@@ -948,7 +916,7 @@ impl Companion {
         let login_run: TokioTask<Result<(), LoginError>> = tokio_bridge::spawn(cx, async move {
             let pending = login.start_log_in().await?;
             let manual_url =
-                (!pending.is_browser_started()).then(|| pending.authorize_url().to_owned());
+                (!pending.open_browser().await).then(|| pending.authorize_url().to_owned());
             let _ = manual_url_sender.send(manual_url);
             pending.finish().await
         });

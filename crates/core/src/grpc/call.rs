@@ -5,41 +5,39 @@
 
 use std::net::SocketAddr;
 
-use bytes::{BufMut, Bytes, BytesMut};
+use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, TE};
 use http::{HeaderMap, Method, Request, StatusCode, Uri};
 use tokio::net::TcpStream;
-use tokio::task::JoinHandle;
 
+use super::framing::{FramingError, encode_message};
 use super::passphrase::GameTelemetryPassphrase;
+use crate::abort_on_drop::AbortOnDrop;
 
-pub(super) const GRPC_CONTENT_TYPE: &str = "application/grpc";
+const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
-/// The gRPC status `UNAUTHENTICATED`: the passphrase is missing or wrong
-pub(super) const UNAUTHENTICATED_STATUS: &str = "16";
+/// The `grpc-status` of the headers or of the trailers
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GrpcStatus {
+    Code(u32),
+    /// A value that is not a number
+    NotValid,
+}
 
-/// The gRPC status `RESOURCE_EXHAUSTED`: for up to 1 second after a burst of
-/// wrong passphrases, the game refuses each call, also with the correct
-/// passphrase (see "Passphrase" of the official documentation)
-pub(super) const RESOURCE_EXHAUSTED_STATUS: &str = "8";
+impl GrpcStatus {
+    pub(super) const OK: Self = Self::Code(0);
 
-/// The gRPC status `UNAVAILABLE` of a refused call: the game has no
-/// passphrase yet (see "Passphrase" of the official documentation)
-pub(super) const UNAVAILABLE_STATUS: &str = "14";
+    /// `RESOURCE_EXHAUSTED`: for up to 1 second after a burst of wrong
+    /// passphrases, the game refuses each call, also with the correct
+    /// passphrase (see "Passphrase" of the official documentation)
+    pub(super) const RESOURCE_EXHAUSTED: Self = Self::Code(8);
 
-/// The gRPC status `OK`
-pub(super) const OK_STATUS: &str = "0";
+    /// `UNAVAILABLE` of a refused call: the game has no passphrase yet (see
+    /// "Passphrase" of the official documentation)
+    pub(super) const UNAVAILABLE: Self = Self::Code(14);
 
-/// The prefix of each message: the flag of the compression and the length
-const MESSAGE_PREFIX_LENGTH: usize = 5;
-
-/// Stops the task at its drop
-pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
+    /// `UNAUTHENTICATED`: the passphrase is missing or wrong
+    pub(super) const UNAUTHENTICATED: Self = Self::Code(16);
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -50,39 +48,19 @@ pub(super) enum CallError {
     Http2(#[from] h2::Error),
     #[error(transparent)]
     Request(#[from] http::Error),
-    /// The message is above the limit of the length of the framing
-    #[error("the request message is too large")]
-    MessageTooLarge,
+    #[error(transparent)]
+    Framing(#[from] FramingError),
     #[error("the game refused the call (HTTP status {status}, gRPC status {grpc_status:?})")]
     Refused {
         status: StatusCode,
-        grpc_status: Option<String>,
+        grpc_status: Option<GrpcStatus>,
     },
 }
 
-impl CallError {
-    /// The gRPC status of a refused call
-    pub(super) fn refused_grpc_status(&self) -> Option<&str> {
-        match self {
-            Self::Refused {
-                grpc_status: Some(grpc_status),
-                ..
-            } => Some(grpc_status),
-            _ => None,
-        }
-    }
-
-    /// The game refused the passphrase
-    pub(super) fn is_unauthenticated(&self) -> bool {
-        self.refused_grpc_status() == Some(UNAUTHENTICATED_STATUS)
-    }
-}
-
 /// The value of `grpc-status` in the headers or in the trailers
-pub(super) fn grpc_status(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get("grpc-status")
-        .and_then(|value| value.to_str().ok())
+pub(super) fn grpc_status(headers: &HeaderMap) -> Option<GrpcStatus> {
+    let text = headers.get("grpc-status")?.to_str().ok()?;
+    Some(text.parse().map_or(GrpcStatus::NotValid, GrpcStatus::Code))
 }
 
 /// An HTTP/2 connection to the game, with the task that drives it. A drop
@@ -90,7 +68,7 @@ pub(super) fn grpc_status(headers: &HeaderMap) -> Option<&str> {
 pub(super) struct GameConnection {
     address: SocketAddr,
     client: h2::client::SendRequest<Bytes>,
-    _connection: AbortOnDrop,
+    _connection: AbortOnDrop<()>,
 }
 
 /// The response body of an accepted call, with its connection
@@ -115,16 +93,6 @@ pub(super) async fn connect(address: SocketAddr) -> Result<GameConnection, CallE
     })
 }
 
-/// The message with the prefix of the framing, not compressed
-fn frame_message(message: &[u8]) -> Result<Bytes, CallError> {
-    let length = u32::try_from(message.len()).map_err(|_| CallError::MessageTooLarge)?;
-    let mut framed = BytesMut::with_capacity(MESSAGE_PREFIX_LENGTH + message.len());
-    framed.put_u8(0);
-    framed.put_u32(length);
-    framed.put_slice(message);
-    Ok(framed.freeze())
-}
-
 /// Sends the request message to the method of the path, and waits for the
 /// headers of the response. A response with `grpc-status` in its headers
 /// has no messages ("Trailers-Only"), for example for a wrong passphrase or
@@ -140,17 +108,14 @@ pub(super) async fn call(
         .authority(connection.address.to_string())
         .path_and_query(path)
         .build()?;
-    let mut request = Request::builder()
+    let request = Request::builder()
         .method(Method::POST)
         .uri(uri)
         .header(CONTENT_TYPE, GRPC_CONTENT_TYPE)
         .header(TE, "trailers")
+        .header(AUTHORIZATION, passphrase.authorization_value())
         .body(())?;
-    // A passphrase of the parse always gives a valid value
-    if let Some(authorization) = passphrase.authorization_value() {
-        request.headers_mut().insert(AUTHORIZATION, authorization);
-    }
-    let framed_message = frame_message(message)?;
+    let framed_message = encode_message(message)?;
 
     let mut client = connection.client.clone().ready().await?;
     let (response, mut request_body) = client.send_request(request, false)?;
@@ -166,7 +131,7 @@ pub(super) async fn call(
     if parts.status != StatusCode::OK || !is_grpc || grpc_status.is_some() {
         return Err(CallError::Refused {
             status: parts.status,
-            grpc_status: grpc_status.map(str::to_owned),
+            grpc_status,
         });
     }
 
@@ -174,31 +139,4 @@ pub(super) async fn call(
         body,
         _connection: connection,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use http::StatusCode;
-
-    use super::{CallError, frame_message};
-
-    #[test]
-    fn frames_a_message_with_its_length() {
-        assert_eq!(frame_message(&[]).unwrap().as_ref(), [0, 0, 0, 0, 0]);
-        assert_eq!(
-            frame_message(&[0x0a, 0x01, 0x61]).unwrap().as_ref(),
-            [0, 0, 0, 0, 3, 0x0a, 0x01, 0x61]
-        );
-    }
-
-    #[test]
-    fn only_the_grpc_status_16_is_a_refused_passphrase() {
-        let refused = |grpc_status: Option<&str>| CallError::Refused {
-            status: StatusCode::OK,
-            grpc_status: grpc_status.map(str::to_owned),
-        };
-        assert!(refused(Some("16")).is_unauthenticated());
-        assert!(!refused(Some("12")).is_unauthenticated());
-        assert!(!refused(None).is_unauthenticated());
-    }
 }

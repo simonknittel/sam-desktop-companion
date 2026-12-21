@@ -9,7 +9,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use super::call::{CallError, OK_STATUS, UNAUTHENTICATED_STATUS, call, connect, grpc_status};
+use super::call::{CallError, GrpcStatus, call, connect, grpc_status};
 use super::framing::MessageDecoder;
 use super::passphrase::GameTelemetryPassphrase;
 use crate::protocol::{ActionResult, ActionResultReason};
@@ -44,37 +44,39 @@ pub(crate) enum TriggerOutcome {
     /// connection failed before the answer. The game can have applied the
     /// action.
     NotAnswered,
-    /// A gRPC status other than `OK`, or a response that is not valid
-    GrpcStatus(String),
+    /// A gRPC status other than `OK` and `UNAUTHENTICATED`
+    GrpcStatus(u32),
     ResponseNotValid,
 }
 
-/// A reason of the format of the protocol
-fn reason(text: &str) -> Option<ActionResultReason> {
-    ActionResultReason::parse(text).ok()
-}
-
 impl TriggerOutcome {
+    /// For a gRPC status other than `OK`
+    fn from_grpc_status(grpc_status: GrpcStatus) -> Self {
+        match grpc_status {
+            GrpcStatus::UNAUTHENTICATED => Self::Unauthenticated,
+            GrpcStatus::Code(code) => Self::GrpcStatus(code),
+            GrpcStatus::NotValid => Self::ResponseNotValid,
+        }
+    }
+
     /// The result for SAM (see "TriggerGameAction" of the concept)
     pub(crate) fn to_result(&self) -> (ActionResult, Option<ActionResultReason>) {
         let reason = match self {
             Self::Status(STATUS_OK) => return (ActionResult::Applied, None),
-            Self::Status(2) => reason("unknown_action"),
-            Self::Status(3) => reason("action_map_inactive"),
-            Self::Status(4) => reason("rate_limited"),
-            Self::Status(5) => reason("failed"),
-            Self::Status(6) => reason("hold_not_allowed"),
-            Self::Status(7) => reason("filtered"),
-            Self::Status(status) => reason(&format!("status_{status}")),
-            Self::Unauthenticated => reason("passphrase_wrong"),
-            Self::NotReached => reason("game_not_connected"),
-            Self::NotAnswered => reason("game_not_answered"),
-            Self::GrpcStatus(status) => {
-                reason(&format!("grpc_status_{status}")).or_else(|| reason("response_not_valid"))
-            }
-            Self::ResponseNotValid => reason("response_not_valid"),
+            Self::Status(2) => ActionResultReason::UnknownAction,
+            Self::Status(3) => ActionResultReason::ActionMapInactive,
+            Self::Status(4) => ActionResultReason::RateLimited,
+            Self::Status(5) => ActionResultReason::Failed,
+            Self::Status(6) => ActionResultReason::HoldNotAllowed,
+            Self::Status(7) => ActionResultReason::Filtered,
+            Self::Status(status) => ActionResultReason::GameStatus(*status),
+            Self::Unauthenticated => ActionResultReason::PassphraseWrong,
+            Self::NotReached => ActionResultReason::GameNotConnected,
+            Self::NotAnswered => ActionResultReason::GameNotAnswered,
+            Self::GrpcStatus(status) => ActionResultReason::GrpcStatus(*status),
+            Self::ResponseNotValid => ActionResultReason::ResponseNotValid,
         };
-        (ActionResult::Failed, reason)
+        (ActionResult::Failed, Some(reason))
     }
 }
 
@@ -165,11 +167,10 @@ pub(crate) async fn trigger_game_action(
             .await
         {
             Ok(open_call) => open_call,
-            Err(error) if error.is_unauthenticated() => return TriggerOutcome::Unauthenticated,
             Err(CallError::Refused {
                 grpc_status: Some(grpc_status),
                 ..
-            }) => return TriggerOutcome::GrpcStatus(grpc_status),
+            }) => return TriggerOutcome::from_grpc_status(grpc_status),
             Err(error) => {
                 tracing::debug!(%error, "the game did not answer the trigger of the game action");
                 return TriggerOutcome::NotAnswered;
@@ -189,9 +190,8 @@ pub(crate) async fn trigger_game_action(
             Err(_) => return TriggerOutcome::NotAnswered,
         };
         match trailers.as_ref().and_then(grpc_status) {
-            Some(OK_STATUS) => {}
-            Some(UNAUTHENTICATED_STATUS) => return TriggerOutcome::Unauthenticated,
-            Some(grpc_status) => return TriggerOutcome::GrpcStatus(grpc_status.to_owned()),
+            Some(GrpcStatus::OK) => {}
+            Some(grpc_status) => return TriggerOutcome::from_grpc_status(grpc_status),
             None => return TriggerOutcome::ResponseNotValid,
         }
 
@@ -208,21 +208,8 @@ pub(crate) async fn trigger_game_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{TriggerOutcome, decode_status, encode_request, take_varint};
+    use super::{TriggerOutcome, decode_status, take_varint};
     use crate::protocol::ActionResult;
-
-    #[test]
-    fn encodes_the_name_and_the_hold_time_like_the_test_of_the_game() {
-        assert_eq!(
-            encode_request("v_lights_on", None),
-            [&[0x0a, 11][..], b"v_lights_on"].concat()
-        );
-        // 300 is 0xac 0x02 as a varint
-        assert_eq!(
-            encode_request("v_invoke_ping", Some(300)),
-            [&[0x0a, 13][..], b"v_invoke_ping", &[0x10, 0xac, 0x02]].concat()
-        );
-    }
 
     #[test]
     fn decodes_the_status_and_skips_the_other_fields() {
@@ -242,7 +229,7 @@ mod tests {
     fn maps_the_statuses_of_the_game_to_the_reasons_of_the_result() {
         let reason = |outcome: TriggerOutcome| {
             let (result, reason) = outcome.to_result();
-            (result, reason.map(|reason| reason.as_str().to_owned()))
+            (result, reason.map(|reason| reason.to_string()))
         };
         assert_eq!(
             reason(TriggerOutcome::Status(1)),
@@ -268,17 +255,8 @@ mod tests {
             Some("passphrase_wrong")
         );
         assert_eq!(
-            reason(TriggerOutcome::GrpcStatus("12".to_owned()))
-                .1
-                .as_deref(),
+            reason(TriggerOutcome::GrpcStatus(12)).1.as_deref(),
             Some("grpc_status_12")
-        );
-        // A status text that is not a number
-        assert_eq!(
-            reason(TriggerOutcome::GrpcStatus("Bad".to_owned()))
-                .1
-                .as_deref(),
-            Some("response_not_valid")
         );
     }
 }

@@ -5,7 +5,9 @@
 
 #![allow(dead_code, reason = "each test file uses a different part")]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use bytes::Bytes;
 use companion_core::channel::{
@@ -23,38 +25,41 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 
-const UP_MESSAGE_SCHEMA: &str =
-    include_str!("../../../../shared/definitions/up-message.schema.json");
+static UP_MESSAGE_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../shared/definitions/up-message.schema.json"
+    ))
+    .expect("the schema is JSON")
+});
 
-const BINARY_UP_MESSAGE_HEADER_SCHEMA: &str =
-    include_str!("../../../../shared/definitions/binary-up-message-header.schema.json");
+static BINARY_UP_MESSAGE_HEADER_SCHEMA: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!(
+        "../../../../shared/definitions/binary-up-message-header.schema.json"
+    ))
+    .expect("the schema is JSON")
+});
 
-/// The schema of the message type in the shared definitions
-fn message_schema(schema: &str, message_type: &str) -> Value {
-    let schema: Value = serde_json::from_str(schema).expect("the schema is JSON");
-    schema["oneOf"]
-        .as_array()
-        .expect("a list of the messages")
-        .iter()
-        .find(|message| message["properties"]["type"]["const"] == message_type)
-        .expect("the message type")
-        .clone()
+/// The patterns of the schemas. The tests check many messages.
+static SCHEMA_PATTERNS: LazyLock<Mutex<HashMap<String, Regex>>> = LazyLock::new(Mutex::default);
+
+/// Checks a message of the runtime against the JSON Schema of SAM in the
+/// shared definitions, like the relay service checks it with Zod
+fn assert_valid_message(message: &Value, schema: &Value) {
+    if let Err(error) = check_schema(message, schema, "message") {
+        panic!("{error}: {message}");
+    }
 }
 
-/// Checks the content of an `announce` against the JSON Schema of the up
-/// messages in the shared definitions
-pub fn assert_valid_announcement(content: &Value) {
-    let announce = message_schema(UP_MESSAGE_SCHEMA, "announce");
-    assert_matches_schema(content, &announce["properties"]["content"], "content");
-}
-
-/// Knows only the keywords of the schemas of `announce` and of the binary
-/// messages: a different keyword stops the test, thus a new rule of the schema cannot pass without a
-/// check. Stricter than JSON Schema: a property that the schema does not
-/// name stops the test, because the relay service removes it.
-fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
+/// Knows only the keywords of the schemas of the up messages: a different
+/// keyword stops the test, thus a new rule of the schema cannot pass without
+/// a check. Stricter than JSON Schema: a property that the schema does not
+/// name is an error, because the relay service removes it.
+fn check_schema(value: &Value, schema: &Value, path: &str) -> Result<(), String> {
+    let error = |text: String| Err(format!("{path}: {text}"));
     for (keyword, rule) in schema.as_object().expect("a schema") {
         match keyword.as_str() {
+            // The version of JSON Schema
+            "$schema" => {}
             "type" => {
                 let expected_type = rule.as_str().expect("one type");
                 let has_type = match expected_type {
@@ -63,73 +68,104 @@ fn assert_matches_schema(value: &Value, schema: &Value, path: &str) {
                     "string" => value.is_string(),
                     "boolean" => value.is_boolean(),
                     "integer" => value.is_i64() || value.is_u64(),
+                    "number" => value.is_number(),
                     "null" => value.is_null(),
                     other => panic!("{path}: the check does not know the type {other}"),
                 };
-                assert!(has_type, "{path} is not of the type {expected_type}");
+                if !has_type {
+                    return error(format!("not of the type {expected_type}"));
+                }
             }
             "properties" => {
                 let properties = rule.as_object().expect("the properties");
                 for (name, property) in value.as_object().into_iter().flatten() {
-                    let property_schema = properties
-                        .get(name)
-                        .unwrap_or_else(|| panic!("the schema has no {path}.{name}"));
-                    assert_matches_schema(property, property_schema, &format!("{path}.{name}"));
+                    let Some(property_schema) = properties.get(name) else {
+                        return error(format!("the schema has no property {name}"));
+                    };
+                    check_schema(property, property_schema, &format!("{path}.{name}"))?;
                 }
             }
             "required" => {
                 for name in rule.as_array().expect("the required properties") {
                     let name = name.as_str().expect("a property name");
-                    assert!(value.get(name).is_some(), "{path} has no {name}");
+                    if value.get(name).is_none() {
+                        return error(format!("no {name}"));
+                    }
                 }
             }
             "items" => {
                 for (index, item) in value.as_array().into_iter().flatten().enumerate() {
-                    assert_matches_schema(item, rule, &format!("{path}[{index}]"));
+                    check_schema(item, rule, &format!("{path}[{index}]"))?;
                 }
             }
-            "maxItems" => {
-                let maximum = rule.as_u64().expect("a number");
+            "minItems" | "maxItems" => {
                 let count = value.as_array().map_or(0, Vec::len);
-                assert!(
-                    u64::try_from(count).is_ok_and(|count| count <= maximum),
-                    "{path} has more than {maximum} items"
-                );
+                let limit = usize::try_from(rule.as_u64().expect("a number")).expect("a count");
+                if (keyword == "minItems" && count < limit)
+                    || (keyword == "maxItems" && count > limit)
+                {
+                    return error(format!("{count} items, {keyword} {limit}"));
+                }
             }
-            "enum" => assert!(
-                rule.as_array().expect("the values").contains(value),
-                "{path}: {value} is not a value of the schema"
-            ),
-            "minimum" => assert!(value.as_f64() >= rule.as_f64(), "{path} is too small"),
-            "maximum" => assert!(value.as_f64() <= rule.as_f64(), "{path} is too large"),
-            "const" => assert_eq!(value, rule, "{path} has a different value"),
-            // `.nullable()`
-            "anyOf" => {
-                let option = rule
-                    .as_array()
-                    .expect("the options")
-                    .iter()
-                    .find(|option| (option["type"] == "null") == value.is_null())
-                    .unwrap_or_else(|| panic!("{path} matches no option"));
-                assert_matches_schema(value, option, path);
+            "minLength" | "maxLength" => {
+                // In UTF-16 code units, like JavaScript
+                let length = value.as_str().map_or(0, |text| text.encode_utf16().count());
+                let limit = usize::try_from(rule.as_u64().expect("a number")).expect("a length");
+                if (keyword == "minLength" && length < limit)
+                    || (keyword == "maxLength" && length > limit)
+                {
+                    return error(format!("a length of {length}, {keyword} {limit}"));
+                }
             }
-            "maxLength" => {
-                let length = value.as_str().map(|text| text.encode_utf16().count());
-                assert!(
-                    length.and_then(|length| u64::try_from(length).ok()) <= rule.as_u64(),
-                    "{path} is too long"
-                );
+            "enum" => {
+                if !rule.as_array().expect("the values").contains(value) {
+                    return error(format!("{value} is not a value of the schema"));
+                }
+            }
+            "minimum" => {
+                if value.as_f64() < rule.as_f64() {
+                    return error(format!("{value} is too small"));
+                }
+            }
+            "maximum" => {
+                if value.as_f64() > rule.as_f64() {
+                    return error(format!("{value} is too large"));
+                }
+            }
+            "const" => {
+                if value != rule {
+                    return error(format!("{value} is not {rule}"));
+                }
             }
             "pattern" => {
-                let pattern = Regex::new(rule.as_str().expect("a pattern")).expect("a pattern");
-                let text = value.as_str().expect("a text");
-                assert!(pattern.is_match(text), "{path} does not match its pattern");
+                let pattern = rule.as_str().expect("a pattern");
+                let mut patterns = SCHEMA_PATTERNS.lock().expect("the lock");
+                let expression = patterns
+                    .entry(pattern.to_owned())
+                    .or_insert_with(|| Regex::new(pattern).expect("a pattern"));
+                if !value.as_str().is_some_and(|text| expression.is_match(text)) {
+                    return error(format!("{value} does not match {pattern}"));
+                }
             }
             // Each format also has a pattern
             "format" => assert!(schema["pattern"].is_string(), "{path} has no pattern"),
+            "anyOf" | "oneOf" => {
+                let options = rule.as_array().expect("the options");
+                let errors: Vec<String> = options
+                    .iter()
+                    .filter_map(|option| check_schema(value, option, path).err())
+                    .collect();
+                let match_count = options.len() - errors.len();
+                if match_count == 0 || (keyword == "oneOf" && match_count > 1) {
+                    return error(format!(
+                        "{match_count} options of {keyword} match: {errors:?}"
+                    ));
+                }
+            }
             other => panic!("{path}: the check does not know the keyword {other}"),
         }
     }
+    Ok(())
 }
 
 /// Gives the tokens `token-1`, `token-2`, …
@@ -186,12 +222,8 @@ impl ReceivedMessage {
         let header_length = u32::from_le_bytes(frames.split_to(4)[..].try_into().expect("4 bytes"));
         let header = frames.split_to(usize::try_from(header_length).expect("a length"));
         let header: Value = serde_json::from_slice(&header).expect("a header in JSON");
+        assert_valid_message(&header, &BINARY_UP_MESSAGE_HEADER_SCHEMA);
         let message_type = header["type"].as_str().expect("a type").to_owned();
-        assert_matches_schema(
-            &header,
-            &message_schema(BINARY_UP_MESSAGE_HEADER_SCHEMA, &message_type),
-            "header",
-        );
 
         let frames = unpack_frames(&frames);
         assert_eq!(header["content"]["frame_count"], frames.len());
@@ -206,6 +238,7 @@ impl ReceivedMessage {
 
     fn parse(text: &str) -> Self {
         let message: Value = serde_json::from_str(text).expect("a message in JSON");
+        assert_valid_message(&message, &UP_MESSAGE_SCHEMA);
         Self {
             message_type: message["type"].as_str().expect("a type").to_owned(),
             id: message["id"].as_str().expect("an id").to_owned(),
@@ -293,32 +326,16 @@ pub fn live_lane(interval_milliseconds: Option<u32>) -> Message {
     )
 }
 
-/// Checks the content of an `action_result` like `actionResultContentSchema`
-/// of SAM, and gives the result and the reason
+/// The request id, the result and the reason of an `action_result`
 pub fn read_action_result(message: &ReceivedMessage) -> (String, String, Option<String>) {
     assert_eq!(message.message_type, "action_result");
-    let content = message.content.as_object().expect("an object");
-    assert_eq!(content.len(), 3, "only the fields of the schema");
-    let request_id = content["request_id"].as_str().expect("a request id");
-    assert!(MessageId::parse(request_id).is_ok());
-    let result = content["result"].as_str().expect("a result").to_owned();
-    assert!(["applied", "refused", "expired", "failed"].contains(&result.as_str()));
-    let reason = match &content["reason"] {
-        Value::Null => None,
-        Value::String(reason) => {
-            assert!(
-                (1..=64).contains(&reason.len())
-                    && reason.bytes().all(|byte| byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || byte == b'_'),
-                "{reason} is not a valid reason"
-            );
-            Some(reason.clone())
-        }
-        other => panic!("{other} is not a valid reason"),
-    };
+    let content = &message.content;
+    let text = |key: &str| content[key].as_str().map(str::to_owned);
+    let result = text("result").expect("a result");
+    let reason = text("reason");
+    // Only `applied` has no reason (see `ActionResultContent`)
     assert_eq!(result == "applied", reason.is_none());
-    (request_id.to_owned(), result, reason)
+    (text("request_id").expect("a request id"), result, reason)
 }
 
 pub fn feed_entry_keys(

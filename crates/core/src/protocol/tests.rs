@@ -2,8 +2,6 @@
 
 use std::collections::BTreeSet;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -12,25 +10,16 @@ use super::parse::{
     MAXIMUM_ACTION_NAME_LENGTH, MAXIMUM_LIVE_INTERVAL_MILLISECONDS,
     MINIMUM_LIVE_INTERVAL_MILLISECONDS,
 };
-use super::up_parse::{
-    MAXIMUM_ANNOUNCED_CAPABILITIES, MAXIMUM_ANNOUNCED_CONNECTORS, MAXIMUM_BINARY_HEADER_BYTES,
-    parse_binary_up_message, parse_up_message,
-};
-use super::values::{
-    MAXIMUM_ACTION_RESULT_REASON_LENGTH, MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH,
-};
+use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
-    AcknowledgementErrorCode, ActionRequestContent, ActionResult, ActionResultContent,
-    ActionResultReason, ActionRule, AnnounceContent, CHANNEL_PROTOCOL_VERSION, CapabilityId,
-    ConnectorId, DownMessageBody, LocalAccessLayerSummary, MessageId, RelayCloseReason,
-    RuntimeKind, SharedDefinitions, UpMessage, UpMessageBody, parse_down_message,
+    AcknowledgementErrorCode, ActionResult, ActionResultContent, ActionResultReason,
+    CHANNEL_PROTOCOL_VERSION, CapabilityId, ConnectorId, MessageId, RelayCloseReason, RuntimeKind,
+    SharedDefinitions, UpMessage, UpMessageBody, parse_down_message,
 };
 use crate::log_file::test_support::rules;
 
 const PROTOCOL_MESSAGE_CASES: &str =
     include_str!("../../../../shared/fixtures/protocol-messages/cases.json");
-const BINARY_MESSAGE_CASES: &str =
-    include_str!("../../../../shared/fixtures/binary-messages/cases.json");
 const UP_MESSAGE_SCHEMA: &str =
     include_str!("../../../../shared/definitions/up-message.schema.json");
 const BINARY_UP_MESSAGE_HEADER_SCHEMA: &str =
@@ -54,81 +43,30 @@ struct Case {
     message: Value,
 }
 
+/// The up messages of the cases are for the relay service: the fake relay
+/// services of the integration tests check each message of the program
+/// against the JSON Schema
 #[test]
-fn gives_the_validity_of_each_shared_protocol_message() {
+fn gives_the_validity_of_each_shared_down_message() {
     let definitions = SharedDefinitions::load().expect("the definitions load");
-    let cases: Cases = serde_json::from_str(PROTOCOL_MESSAGE_CASES).expect("the cases are JSON");
-
-    for case in cases.cases {
-        let text = case.message.to_string();
-        let message = match case.direction.as_str() {
-            "up" => parse_up_message(&text, &definitions, &rules())
-                .map(|message| serde_json::to_value(message).expect("the message serializes")),
-            "down" => parse_down_message(&text, &definitions)
-                .map(|message| serde_json::to_value(message).expect("the message serializes")),
-            direction => panic!("unknown direction {direction}"),
-        };
+    for case in shared_cases()
+        .into_iter()
+        .filter(|case| case.direction == "down")
+    {
+        let message = parse_down_message(&case.message.to_string(), &definitions)
+            .map(|message| serde_json::to_value(message).expect("the message serializes"));
         assert_eq!(message.is_ok(), case.valid, "{}", case.description);
 
         // The serialization of a parsed message is the same message without
-        // the unknown fields
+        // the fields that the program does not keep
         if let Ok(serialized) = message {
             let mut expected = case.message.clone();
             if let Some(content) = expected["content"].as_object_mut() {
                 content.remove("unknown_field");
+                content.remove("new_entry_count");
             }
             assert_eq!(serialized, expected, "{}", case.description);
         }
-    }
-}
-
-#[derive(Deserialize)]
-struct BinaryCases {
-    cases: Vec<BinaryCase>,
-}
-
-#[derive(Deserialize)]
-struct BinaryCase {
-    description: String,
-    valid: bool,
-    message: String,
-    header: Option<Value>,
-    frames: Option<String>,
-}
-
-#[test]
-fn reads_and_writes_each_shared_binary_message() {
-    let definitions = SharedDefinitions::load().expect("the definitions load");
-    let cases: BinaryCases =
-        serde_json::from_str(BINARY_MESSAGE_CASES).expect("the cases are JSON");
-    let decode = |text: &str| STANDARD.decode(text).expect("Base64");
-
-    for case in cases.cases {
-        let description = case.description;
-        let message = parse_binary_up_message(&decode(&case.message), &definitions, &rules()).ok();
-        assert_eq!(message.is_some(), case.valid, "{description}");
-        let Some(message) = message else {
-            continue;
-        };
-
-        // The order of the keys is free, thus the bytes of the header can be
-        // different
-        assert_eq!(
-            serde_json::to_value(&message.header).ok(),
-            case.header,
-            "{description}"
-        );
-        assert_eq!(
-            Some(&message.frames[..]),
-            case.frames.as_deref().map(decode).as_deref(),
-            "{description}"
-        );
-        let written = message.to_bytes().expect("the message serializes");
-        assert!(
-            parse_binary_up_message(&written, &definitions, &rules())
-                .is_ok_and(|read| read == message),
-            "{description}"
-        );
     }
 }
 
@@ -270,9 +208,8 @@ fn the_enums_agree_with_the_shared_definitions() {
             .all(|name| name.len() <= MAXIMUM_ACTION_NAME_LENGTH)
     );
 
-    // The parser of the tests takes the log entry types from the patterns. The
-    // schema also has the retired types, which a runtime of an older release
-    // sends
+    // The log file connector sends the types of the patterns. The schema and
+    // the patterns leave out the retired types.
     let pattern_types: BTreeSet<String> = rules()
         .entry_types()
         .map(|(entry_type, _)| entry_type.to_owned())
@@ -281,7 +218,7 @@ fn the_enums_agree_with_the_shared_definitions() {
     let mut schema_types = BTreeSet::new();
     collect_schema_values(log_entry_schema(&schema), "type", &mut schema_types);
     assert!(!pattern_types.is_empty());
-    assert!(pattern_types.is_subset(&schema_types));
+    assert_eq!(pattern_types, schema_types);
 }
 
 /// The check of a nullable text in the schema
@@ -295,8 +232,9 @@ fn assert_value_check(property: &Value, check: &Value, name: &str) {
     assert_eq!(options[1]["type"], "null", "{name}");
 }
 
-/// The parser of the tests checks the game values of a log entry and of the
-/// two binary messages with the checks of the header rule of the log files
+/// The connectors check the game values of a log entry and of the two binary
+/// messages with the checks of the header rule of the log files. The relay
+/// service accepts each value that passes them.
 #[test]
 fn the_check_of_the_header_values_agrees_with_the_schema() {
     let header: Value = serde_json::from_str(LOG_FILE_HEADER).expect("the header rule is JSON");
@@ -388,33 +326,6 @@ fn the_limits_agree_with_the_json_schema() {
         MAXIMUM_TOKEN_LENGTH
     );
 
-    let announce = content_properties(&schema, "announce");
-    assert_eq!(
-        announce["connectors"]["maxItems"],
-        MAXIMUM_ANNOUNCED_CONNECTORS
-    );
-    assert_eq!(
-        announce["connectors"]["items"]["properties"]["capabilities"]["maxItems"],
-        MAXIMUM_ANNOUNCED_CAPABILITIES
-    );
-    assert_eq!(
-        announce["local_access_layer"]["properties"]["capability_rules"]["maxItems"],
-        MAXIMUM_ANNOUNCED_CAPABILITIES
-    );
-    assert_eq!(
-        announce["local_access_layer"]["properties"]["connector_rules"]["maxItems"],
-        MAXIMUM_ANNOUNCED_CONNECTORS
-    );
-
-    assert_eq!(
-        announce["local_access_layer"]["properties"]["action_rules"]["maxItems"],
-        MAXIMUM_ANNOUNCED_CAPABILITIES
-    );
-    assert_eq!(
-        content_properties(&schema, "action_result")["reason"]["anyOf"][0]["pattern"],
-        format!("^[a-z0-9_]{{1,{MAXIMUM_ACTION_RESULT_REASON_LENGTH}}}$")
-    );
-
     let definitions = SharedDefinitions::load().expect("the definitions load");
     let down_schema: Value = serde_json::from_str(DOWN_MESSAGE_SCHEMA).expect("the schema is JSON");
     let action_request = content_properties(&down_schema, "action_request");
@@ -448,129 +359,73 @@ fn the_limits_agree_with_the_json_schema() {
         content_properties(&binary_schema, "grpc_live_frames")["frame_count"]["maximum"],
         limits.maximum_frames_per_live_message
     );
-    let protocol: Value = serde_json::from_str(PROTOCOL).expect("protocol.json is JSON");
-    assert_eq!(
-        protocol["maximum_binary_header_bytes"],
-        MAXIMUM_BINARY_HEADER_BYTES
-    );
 }
 
-fn action_request(content: Value) -> Value {
-    json!({
-        "type": "action_request",
-        "id": "3f1c2b7a-9d4e-4f6a-8b2c-1e5d7a9c0b3e",
-        "protocol_version": CHANNEL_PROTOCOL_VERSION,
-        "content": content,
-    })
+fn shared_cases() -> Vec<Case> {
+    serde_json::from_str::<Cases>(PROTOCOL_MESSAGE_CASES)
+        .expect("the cases are JSON")
+        .cases
 }
 
-/// The cases of `actionRequestContentSchema` of `protocol.ts`. The shared
-/// test data has no cases of the actions yet.
+/// Different from the schema of SAM, which has the names of its list: a new
+/// action of the game needs no new version of the program, because the game
+/// checks the name
 #[test]
-fn parses_the_action_requests_like_the_schema() {
+fn accepts_each_action_name_up_to_the_limit() {
     let definitions = SharedDefinitions::load().expect("the definitions load");
-    let valid = json!({
-        "request_id": "0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10",
-        "capability_id": "game_actions",
-        "capability_version": 1,
-        "action_name": "v_invoke_ping",
-        "hold_milliseconds": 500,
-        "time_to_live_milliseconds": 10000,
-    });
-    let message = parse_down_message(&action_request(valid.clone()).to_string(), &definitions)
-        .expect("a valid request");
-    assert_eq!(
-        message.body,
-        DownMessageBody::ActionRequest(ActionRequestContent {
-            request_id: MessageId::parse("0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10")
-                .expect("a valid id"),
-            capability_id: CapabilityId::GameActions,
-            capability_version: 1,
-            action_name: "v_invoke_ping".to_owned(),
-            hold_milliseconds: Some(500),
-            time_to_live_milliseconds: 10_000,
-        })
-    );
-
-    let with = |key: &str, value: Value| {
-        let mut content = valid.clone();
-        content[key] = value;
-        parse_down_message(&action_request(content).to_string(), &definitions)
+    let mut message = shared_cases()
+        .into_iter()
+        .find(|case| case.valid && case.message["type"] == "action_request")
+        .expect("a valid action request")
+        .message;
+    let mut parse_with_name = |name: Value| {
+        message["content"]["action_name"] = name;
+        parse_down_message(&message.to_string(), &definitions)
     };
-    assert!(with("hold_milliseconds", Value::Null).is_ok());
-    // A newer SAM can know more actions: the game checks the name
-    assert!(with("action_name", json!("v_new_action")).is_ok());
-    for (key, value) in [
-        ("capability_id", json!("log_entries")),
-        ("capability_version", json!(2)),
-        ("action_name", json!("")),
+    assert!(parse_with_name(json!("v_new_action")).is_ok());
+    assert!(parse_with_name(json!("a".repeat(MAXIMUM_ACTION_NAME_LENGTH + 1))).is_err());
+}
+
+/// The program writes the results of the valid cases like SAM. A new or a
+/// removed valid case of SAM stops the test until the list here agrees.
+#[test]
+fn writes_each_shared_action_result() {
+    let results = [
         (
-            "action_name",
-            json!("a".repeat(MAXIMUM_ACTION_NAME_LENGTH + 1)),
+            "action_result of an applied action",
+            ActionResult::Applied,
+            None,
         ),
-        ("hold_milliseconds", json!(0)),
-        ("hold_milliseconds", json!(10_001)),
-        ("hold_milliseconds", json!(1.5)),
-        ("time_to_live_milliseconds", json!(0)),
-        ("time_to_live_milliseconds", json!(10_001)),
-        ("time_to_live_milliseconds", Value::Null),
-        ("request_id", json!("not-a-uuid")),
-    ] {
-        assert!(with(key, value.clone()).is_err(), "{key}: {value}");
-    }
-    let mut without_hold = valid.clone();
-    without_hold
-        .as_object_mut()
-        .expect("an object")
-        .remove("hold_milliseconds");
-    assert!(parse_down_message(&action_request(without_hold).to_string(), &definitions).is_err());
-}
-
-/// The schema of SAM accepts the messages of the runtime
-#[test]
-fn the_action_result_and_the_action_rules_go_up_in_the_format_of_the_schema() {
-    let definitions = SharedDefinitions::load().expect("the definitions load");
-    let round_trip = |body: UpMessageBody| {
-        let text = serde_json::to_string(&UpMessage::new(body)).expect("the message serializes");
-        let parsed = parse_up_message(&text, &definitions, &rules()).expect("a valid message");
         (
-            serde_json::from_str::<Value>(&text).expect("JSON"),
-            parsed.body,
-        )
-    };
-
-    for (result, reason) in [
-        (ActionResult::Applied, None),
-        (ActionResult::Refused, Some("actions_off")),
-        (ActionResult::Failed, Some("status_42")),
-    ] {
-        let content = ActionResultContent {
-            request_id: MessageId::generate(),
-            result,
-            reason: reason.map(|reason| ActionResultReason::parse(reason).expect("a reason")),
-        };
-        let (json, parsed) = round_trip(UpMessageBody::ActionResult(content.clone()));
-        assert_eq!(json["content"]["reason"], json!(reason));
-        assert_eq!(parsed, UpMessageBody::ActionResult(content));
+            "action_result of a request that the local access layer refused",
+            ActionResult::Refused,
+            Some(ActionResultReason::ActionsOff),
+        ),
+        (
+            "action_result with a status of the game that has no name",
+            ActionResult::Failed,
+            Some(ActionResultReason::GameStatus(9)),
+        ),
+    ];
+    let cases: Vec<Case> = shared_cases()
+        .into_iter()
+        .filter(|case| case.valid && case.message["type"] == "action_result")
+        .collect();
+    assert_eq!(cases.len(), results.len());
+    for case in cases {
+        let (_, result, reason) = results
+            .iter()
+            .find(|(description, ..)| *description == case.description)
+            .unwrap_or_else(|| panic!("no result for {}", case.description));
+        let content = &case.message["content"];
+        let request_id = content["request_id"].as_str().expect("a request id");
+        let message = UpMessage::new(UpMessageBody::ActionResult(ActionResultContent {
+            request_id: MessageId::parse(request_id).expect("a valid id"),
+            result: *result,
+            reason: *reason,
+        }));
+        let message = serde_json::to_value(message).expect("the message serializes");
+        assert_eq!(message["type"], "action_result", "{}", case.description);
+        assert_eq!(&message["content"], content, "{}", case.description);
     }
-    assert!(ActionResultReason::parse("Rate-Limited").is_err());
-    assert!(ActionResultReason::parse(&"a".repeat(65)).is_err());
-
-    let announcement = AnnounceContent {
-        connectors: Vec::new(),
-        local_access_layer: LocalAccessLayerSummary {
-            capability_rules: Vec::new(),
-            connector_rules: Vec::new(),
-            action_rules: vec![ActionRule {
-                capability_id: CapabilityId::GameActions,
-                is_on: true,
-            }],
-        },
-    };
-    let (json, parsed) = round_trip(UpMessageBody::Announce(announcement.clone()));
-    assert_eq!(
-        json["content"]["local_access_layer"]["action_rules"],
-        json!([{ "capability_id": "game_actions", "is_on": true }])
-    );
-    assert_eq!(parsed, UpMessageBody::Announce(announcement));
 }

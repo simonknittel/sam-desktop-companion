@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -29,7 +30,7 @@ use companion_core::protocol::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -101,11 +102,11 @@ fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
     }
 }
 
-fn create_action_result(request_id: &MessageId, reason: &str) -> ActionResultContent {
+fn create_action_result(request_id: &MessageId, reason: ActionResultReason) -> ActionResultContent {
     ActionResultContent {
         request_id: request_id.clone(),
         result: ActionResult::Failed,
-        reason: Some(ActionResultReason::parse(reason).expect("a valid reason")),
+        reason: Some(reason),
     }
 }
 
@@ -335,7 +336,10 @@ struct TestChannel {
     definitions: Arc<SharedDefinitions>,
     client: ChannelClient,
     events: ChannelEvents,
-    state: watch::Receiver<ChannelState>,
+    /// The state of the last `StateChanged` event
+    state: ChannelState,
+    /// The events other than `StateChanged` that `wait_for_state()` received
+    other_events: VecDeque<ChannelEvent>,
     permissions: Arc<TestPermissions>,
 }
 
@@ -364,9 +368,10 @@ impl TestChannel {
 
         Self {
             definitions,
-            state: client.state(),
             client,
             events,
+            state: ChannelState::default(),
+            other_events: VecDeque::new(),
             permissions,
         }
     }
@@ -397,21 +402,51 @@ impl TestChannel {
         tokio::time::sleep(SETTLE_TIME).await;
     }
 
+    /// The current state when it matches the condition, else the next state
+    /// that matches
     async fn wait_for_state(
         &mut self,
-        condition: impl FnMut(&ChannelState) -> bool,
+        mut condition: impl FnMut(&ChannelState) -> bool,
     ) -> ChannelState {
-        *timeout(WAIT_TIMEOUT, self.state.wait_for(condition))
-            .await
-            .expect("the state in time")
-            .expect("the channel runs")
+        timeout(WAIT_TIMEOUT, async {
+            while !condition(&self.state) {
+                match self.events.recv().await.expect("the channel runs") {
+                    ChannelEvent::StateChanged(state) => self.state = state,
+                    event => self.other_events.push_back(event),
+                }
+            }
+            self.state
+        })
+        .await
+        .expect("the state in time")
     }
 
+    /// The state after the events that arrived
+    fn current_state(&mut self) -> ChannelState {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                ChannelEvent::StateChanged(state) => self.state = state,
+                event => self.other_events.push_back(event),
+            }
+        }
+        self.state
+    }
+
+    /// The next event other than `StateChanged`
     async fn next_event(&mut self) -> ChannelEvent {
-        timeout(WAIT_TIMEOUT, self.events.recv())
-            .await
-            .expect("an event in time")
-            .expect("the channel runs")
+        if let Some(event) = self.other_events.pop_front() {
+            return event;
+        }
+        timeout(WAIT_TIMEOUT, async {
+            loop {
+                match self.events.recv().await.expect("the channel runs") {
+                    ChannelEvent::StateChanged(state) => self.state = state,
+                    event => return event,
+                }
+            }
+        })
+        .await
+        .expect("an event in time")
     }
 
     /// Connects through the handshake and the announcement
@@ -448,7 +483,6 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     connection.send(common::welcome()).await;
     let announcement = connection.receive().await;
     announcement.assert_content("announce", create_announcement(&channel.definitions));
-    common::assert_valid_announcement(&announcement.content);
     connection.acknowledge(&announcement, None).await;
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
@@ -690,8 +724,8 @@ async fn stops_the_grpc_frames_until_the_next_connection_after_a_block_that_is_n
 }
 
 /// The last frames before the end of the game go up at once. The relay service
-/// refuses the frames of a connector that is not in the announcement, thus
-/// the connector leaves the announcement after them.
+/// accepts them while the switch of the connector is on, also after the
+/// connector left the announcement.
 #[tokio::test]
 async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     let mut relay = FakeRelay::start(load_definitions()).await;
@@ -706,7 +740,12 @@ async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     assert_eq!(read_block(&upload), (0, vec![1]));
 
     let announcement = channel.stop_game().await;
-    // The game stops, and then the connection ends
+    connection
+        .receive()
+        .await
+        .assert_content("announce", announcement);
+    // The last block waits for the `ack` of the block before it, and then
+    // the connection ends
     connection.assert_no_message(SETTLE_TIME).await;
     drop(connection);
 
@@ -718,9 +757,6 @@ async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     let last_block = second_connection.receive().await;
     assert_eq!(read_block(&last_block), (0, vec![2]));
     assert_ne!(last_block.content["stream_id"], resend.content["stream_id"]);
-    second_connection.acknowledge(&last_block, None).await;
-    let last_announcement = second_connection.receive().await;
-    last_announcement.assert_content("announce", announcement);
 }
 
 /// At the end of the program, the block of the last seconds goes up. A relay
@@ -744,30 +780,6 @@ async fn the_open_grpc_block_goes_up_before_the_end_of_the_channel() {
         .await
         .expect("the end of the connection in time");
     assert!(matches!(end, Some(Ok(Message::Close(_)))));
-}
-
-/// The frames that are older than the buffer do not go up, and the connector
-/// leaves the announcement also without them
-#[tokio::test]
-async fn the_grpc_connector_leaves_the_announcement_when_the_last_frames_are_too_old() {
-    let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |_| {});
-    let buffer = Duration::from_millis(channel.definitions.grpc_frame_limits().buffer_milliseconds);
-    let Some(old_time) = Instant::now().checked_sub(buffer + Duration::from_secs(60)) else {
-        // Windows started less than 11 minutes ago
-        return;
-    };
-    let stream = TestStream::new();
-    let mut connection = channel.connect(&mut relay).await;
-    stream.send_frame(&channel, 1).await;
-    let upload = connection.receive().await;
-    stream.send_frame_of(&channel, 2, old_time).await;
-
-    let announcement = channel.stop_game().await;
-    connection.assert_no_message(SETTLE_TIME).await;
-    connection.acknowledge(&upload, None).await;
-    let last_announcement = connection.receive().await;
-    last_announcement.assert_content("announce", announcement);
 }
 
 /// The frames from the time without a connection stay on the computer when
@@ -854,9 +866,15 @@ async fn the_live_lane_sends_the_changed_frames_at_the_interval_of_the_relay_ser
 
     // Without a running game, there is no current value
     second_connection.set_live_lane(None).await;
-    channel.stop_game().await;
-    let last_block = second_connection.receive().await;
-    assert_eq!(read_block(&last_block), (0, vec![1, 2, 3, 4, 5, 6, 7]));
+    let announcement = channel.stop_game().await;
+    // The rate of the blocks can delay the last block after the announcement
+    let mut messages = [
+        second_connection.receive().await,
+        second_connection.receive().await,
+    ];
+    messages.sort_by_key(|message| message.message_type != "announce");
+    messages[0].assert_content("announce", announcement);
+    assert_eq!(read_block(&messages[1]), (0, vec![1, 2, 3, 4, 5, 6, 7]));
     second_connection.set_live_lane(Some(100)).await;
     second_connection.assert_no_message(SETTLE_TIME).await;
 }
@@ -885,7 +903,7 @@ async fn a_slow_connection_gets_only_the_newest_live_frames() {
         stream.send_frame(&channel, byte).await;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let result = create_action_result(&MessageId::generate(), "rate_limited");
+    let result = create_action_result(&MessageId::generate(), ActionResultReason::RateLimited);
     channel
         .client
         .send_action_result(result.clone())
@@ -991,7 +1009,7 @@ async fn renews_the_token_over_the_open_connection() {
     }
 
     // The accepted renewals moved the expiry of the token
-    assert_eq!(channel.state.borrow().status, ChannelStatus::Connected);
+    assert_eq!(channel.current_state().status, ChannelStatus::Connected);
     let renewal = connection.receive().await;
     assert_eq!(renewal.message_type, "token_renewal");
 }
@@ -1132,7 +1150,6 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
     channel
         .wait_for_state(ChannelState::is_program_turned_off)
         .await;
-    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 
     let entries = create_log_entries(&channel.definitions, 10, 1);
     channel
@@ -1147,24 +1164,6 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
 
     // The program can be on again: the channel tries again
     relay.next_connection().await.receive().await;
-}
-
-/// The runtime stops the automatic upload at this event, also when it reads
-/// the state only after the reconnect
-#[tokio::test]
-async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {
-    let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |_| {});
-
-    let mut connection = channel.connect(&mut relay).await;
-    connection.close(RelayCloseReason::ProgramTurnedOff).await;
-    relay.next_connection().await.welcome().await;
-    channel
-        .wait_for_state(|state| state.status == ChannelStatus::Connected)
-        .await;
-
-    assert!(!channel.state.borrow().is_program_turned_off());
-    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 }
 
 /// The relay service accepts one `announce` each second with a burst of 5,
@@ -1237,7 +1236,7 @@ async fn gives_each_action_request_to_the_caller_and_sends_its_result_until_the_
     );
     assert!(request.received_at >= sent_at);
 
-    let result = create_action_result(&request_id, "rate_limited");
+    let result = create_action_result(&request_id, ActionResultReason::RateLimited);
     channel
         .client
         .send_action_result(result.clone())
@@ -1245,14 +1244,6 @@ async fn gives_each_action_request_to_the_caller_and_sends_its_result_until_the_
         .expect("the channel runs");
     let upload = connection.receive().await;
     upload.assert_content("action_result", &result);
-    assert_eq!(
-        common::read_action_result(&upload),
-        (
-            request_id.as_str().to_owned(),
-            "failed".to_owned(),
-            Some("rate_limited".to_owned())
-        )
-    );
     connection.acknowledge(&upload, None).await;
     connection.assert_no_message(SETTLE_TIME).await;
 }
@@ -1266,7 +1257,7 @@ async fn sends_an_action_result_without_an_ack_again_after_a_reconnect_and_a_tem
     let mut channel = TestChannel::spawn(&relay, |timings| timings.retry_delay = retry_delay);
     let mut connection = channel.connect(&mut relay).await;
 
-    let result = create_action_result(&MessageId::generate(), "game_not_connected");
+    let result = create_action_result(&MessageId::generate(), ActionResultReason::GameNotConnected);
     channel
         .client
         .send_action_result(result.clone())

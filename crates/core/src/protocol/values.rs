@@ -16,6 +16,8 @@ pub(super) const MAXIMUM_TOKEN_LENGTH: usize = 4_096;
 
 pub(super) const MAXIMUM_RUNTIME_VERSION_LENGTH: usize = 64;
 
+const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
+
 /// The groups of hexadecimal digits of a UUID
 const UUID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
 
@@ -28,9 +30,6 @@ const MAX_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 
 /// The length of the hexadecimal SHA-256 hash of a feed entry
 const FEED_ENTRY_KEY_LENGTH: usize = 64;
-
-/// `actionResultReasonSchema` of `protocol.ts`
-pub(super) const MAXIMUM_ACTION_RESULT_REASON_LENGTH: usize = 64;
 
 /// The length of a text in UTF-16 code units. Zod counts the length of a
 /// string in these units (`length` of a JavaScript string).
@@ -73,6 +72,15 @@ fn is_runtime_id(text: &str) -> bool {
     has_uuid_layout(text, is_lowercase_hexadecimal_digit)
 }
 
+/// Like the browser runtime: the file name of the local access layer
+/// contains the citizen id
+fn is_citizen_id(text: &str) -> bool {
+    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+}
+
 fn is_runtime_version(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAXIMUM_RUNTIME_VERSION_LENGTH
@@ -83,14 +91,6 @@ fn is_runtime_version(text: &str) -> bool {
 
 fn is_connection_token(text: &str) -> bool {
     (1..=MAXIMUM_TOKEN_LENGTH).contains(&utf16_length(text))
-}
-
-/// `^[a-z0-9_]{1,64}$`
-fn is_action_result_reason(text: &str) -> bool {
-    (1..=MAXIMUM_ACTION_RESULT_REASON_LENGTH).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn is_feed_entry_key(text: &str) -> bool {
@@ -244,6 +244,20 @@ impl GrpcStreamId {
 }
 
 checked_text!(
+    /// The id of a citizen of SAM: 1 to 100 ASCII letters, digits, `_` or
+    /// `-`. Its `Debug` output does not contain the id.
+    CitizenId,
+    "citizen id",
+    is_citizen_id
+);
+
+impl fmt::Debug for CitizenId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CitizenId(..)")
+    }
+}
+
+checked_text!(
     /// The version of the program, for example `1.2.3` or the short hash of a
     /// commit
     #[derive(Debug)]
@@ -277,16 +291,6 @@ checked_text!(
 );
 
 checked_text!(
-    /// Why an action request did not give `applied`, in snake_case, for
-    /// example `rate_limited` (a status of the game) or `actions_off` (the
-    /// local access layer)
-    #[derive(Debug)]
-    ActionResultReason,
-    "reason of an action result",
-    is_action_result_reason
-);
-
-checked_text!(
     /// A time in UTC in the format of `z.iso.datetime()`, for example
     /// `2026-11-23T18:03:33.418Z`
     #[derive(Debug)]
@@ -295,11 +299,17 @@ checked_text!(
     is_iso_date_time
 );
 
+/// Like `toISOString()` of JavaScript, for example
+/// `2026-11-23T18:03:33.418Z`
+pub(crate) fn to_iso_text(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
 impl IsoDateTime {
     /// Like `toISOString()` of JavaScript. None for a year that does not have
     /// 4 digits.
     pub fn from_date_time(time: DateTime<Utc>) -> Option<Self> {
-        let text = time.to_rfc3339_opts(SecondsFormat::Millis, true);
+        let text = to_iso_text(time);
         is_iso_date_time(&text).then_some(Self(text))
     }
 }

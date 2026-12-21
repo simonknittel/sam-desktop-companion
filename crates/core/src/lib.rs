@@ -1,9 +1,11 @@
 //! The library of the desktop companion: everything that needs no window.
 
+mod abort_on_drop;
 pub mod atomic_file;
 pub mod channel;
 pub mod grpc;
 mod http;
+mod json_file;
 mod local_access;
 pub mod log_file;
 pub mod login;

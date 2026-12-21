@@ -10,7 +10,7 @@ use chrono::{
 
 use super::iso_date::find_timestamp_at_start;
 use super::reader::LogFile;
-use crate::text_file::BYTE_ORDER_MARK;
+use crate::text_file::strip_byte_order_mark;
 
 /// The file system does not tell the exact time span of a session. After a
 /// crash, the time of the last change was up to 59 minutes older than the
@@ -33,10 +33,6 @@ const FIRST_YEAR_OF_THE_CENTURY: i32 = 2000;
 /// `Game Build(12913470) 04 Nov 26 (18 48 53).log`. A `?` is a digit.
 const BACKUP_FILE_NAME_END: &[u8; 24] = b"?? ??? ?? (?? ?? ??).log";
 
-const SECONDS_PER_MINUTE: i64 = 60;
-const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
-const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
-
 /// The time span of the entries. `end` is exclusive. A missing bound means no
 /// limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,10 +41,10 @@ pub struct EntryWindow {
     pub end: Option<DateTime<Utc>>,
 }
 
-fn parse_two_digits(bytes: &[u8]) -> Option<i64> {
+fn parse_two_digits(bytes: &[u8]) -> Option<u32> {
     match bytes {
         [tens, ones] if tens.is_ascii_digit() && ones.is_ascii_digit() => {
-            Some(i64::from(tens - b'0') * 10 + i64::from(ones - b'0'))
+            Some(u32::from(tens - b'0') * 10 + u32::from(ones - b'0'))
         }
         _ => None,
     }
@@ -57,10 +53,6 @@ fn parse_two_digits(bytes: &[u8]) -> Option<i64> {
 /// The local time of the computer at the start of the session, from the name
 /// that the game gives `Game.log` when it moves the file into `logbackups/`.
 /// `None` when the name has no such date, for example `Game.log`.
-///
-/// Like `new Date(year, month, day, hour, minute, second)` of JavaScript, a
-/// value outside of its range moves the date (for example the day 00 is the
-/// last day of the month before).
 pub fn session_start_from_file_name(file_name: &str) -> Option<NaiveDateTime> {
     let name = file_name.as_bytes();
     let end = name.get(name.len().checked_sub(BACKUP_FILE_NAME_END.len())?..)?;
@@ -82,18 +74,12 @@ pub fn session_start_from_file_name(file_name: &str) -> Option<NaiveDateTime> {
     let minute = parse_two_digits(&end[14..16])?;
     let second = parse_two_digits(&end[17..19])?;
 
-    let month_start = NaiveDate::from_ymd_opt(
+    NaiveDate::from_ymd_opt(
         FIRST_YEAR_OF_THE_CENTURY + i32::try_from(year).ok()?,
         u32::try_from(month_index + 1).ok()?,
-        1,
+        day,
     )?
-    .and_hms_opt(0, 0, 0)?;
-    month_start.checked_add_signed(TimeDelta::try_seconds(
-        (day - 1) * SECONDS_PER_DAY
-            + hour * SECONDS_PER_HOUR
-            + minute * SECONDS_PER_MINUTE
-            + second,
-    )?)
+    .and_hms_opt(hour, minute, second)
 }
 
 /// The game gives `Game.log` the start of its session as its name when it
@@ -148,7 +134,7 @@ fn system_time_to_utc(time: SystemTime) -> Option<DateTime<Utc>> {
 /// same failure for its lines.
 fn read_session_start_from_content(file: &impl LogFile) -> Option<DateTime<Utc>> {
     let bytes = file.read_bytes(0..FIRST_LINE_BYTE_COUNT).ok()?;
-    let content = String::from_utf8_lossy(bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&bytes));
+    let content = String::from_utf8_lossy(strip_byte_order_mark(&bytes));
     let iso_date = find_timestamp_at_start(&content)?;
     DateTime::parse_from_rfc3339(iso_date)
         .ok()
@@ -187,16 +173,21 @@ fn can_overlap_window<Zone: TimeZone>(
         .is_none_or(|session_start| session_start <= latest_start)
 }
 
-/// The files that can hold entries of the window. Only a file without a date
-/// in its name needs a read, and that read takes only the first line.
+/// The files that can hold entries of one of the windows, in their order.
+/// Only a file without a date in its name needs a read, and that read takes
+/// only the first line.
 pub fn select_log_files<'files, File: LogFile, Zone: TimeZone>(
     files: &'files [File],
-    window: &EntryWindow,
+    windows: &[EntryWindow],
     time_zone: &Zone,
 ) -> Vec<&'files File> {
     files
         .iter()
-        .filter(|file| can_overlap_window(*file, window, time_zone))
+        .filter(|file| {
+            windows
+                .iter()
+                .any(|window| can_overlap_window(*file, window, time_zone))
+        })
         .collect()
 }
 
@@ -249,7 +240,7 @@ mod tests {
             start: Some(start),
             end,
         };
-        select_log_files(files, &window, &Utc)
+        select_log_files(files, &[window], &Utc)
             .into_iter()
             .map(|file| file.path().to_string_lossy().into_owned())
             .collect()
@@ -260,11 +251,6 @@ mod tests {
         assert_eq!(
             session_start_from_file_name("Game Build(12913470) 04 Nov 26 (18 48 53).log"),
             Some(local_time(2026, 11, 4, 18, 48) + TimeDelta::seconds(53))
-        );
-        // Like JavaScript, a day after the end of the month moves the date
-        assert_eq!(
-            session_start_from_file_name("Game Build(1) 31 Feb 26 (18 00 00).log"),
-            Some(local_time(2026, 3, 3, 18, 0))
         );
         for file_name in ["Game.log", "Game Build(1) 04 Mai 26 (18 48 53).log"] {
             assert_eq!(session_start_from_file_name(file_name), None, "{file_name}");

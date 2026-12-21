@@ -4,13 +4,13 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::folder::SettingsFolder;
-use crate::atomic_file::write_atomically;
-use crate::protocol::RuntimeId;
-use crate::text_file::read_small_file;
+pub use crate::json_file::JsonFileProblem;
+use crate::json_file::{read, write};
+use crate::protocol::{RuntimeId, to_iso_text};
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 
@@ -94,25 +94,12 @@ impl Settings {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum SettingsProblem {
-    /// Also a file above the maximum size
-    #[error("the settings file cannot be read")]
-    Unreadable(#[source] io::Error),
-    #[error("the settings file is not valid JSON of the expected structure")]
-    InvalidJson(#[source] serde_json::Error),
-    #[error("the settings file has a value that is not valid: {0}")]
-    InvalidValue(&'static str),
-    #[error("the settings file cannot be written")]
-    NotWritten(#[source] io::Error),
-}
-
 /// The settings, and the problem of the file. With a problem, the settings
 /// are the defaults.
 #[derive(Debug)]
 pub struct LoadedSettings {
     pub settings: Settings,
-    pub problem: Option<SettingsProblem>,
+    pub problem: Option<JsonFileProblem>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -162,7 +149,7 @@ impl SettingsFile {
             Err(problem) => (Settings::new(), Some(problem)),
         };
 
-        let save_problem = self.save(&settings).err().map(SettingsProblem::NotWritten);
+        let save_problem = self.save(&settings).err().map(JsonFileProblem::NotWritten);
         LoadedSettings {
             settings,
             problem: load_problem.or(save_problem),
@@ -178,29 +165,23 @@ impl SettingsFile {
             keeps_running_in_tray: settings.keeps_running_in_tray,
             background_notification_shown_at: settings
                 .background_notification_shown_at
-                .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, true)),
+                .map(to_iso_text),
             main_window: settings.main_window,
             update_notification_version: settings.update_notification_version.clone(),
         };
-        let bytes = serde_json::to_vec_pretty(&stored).map_err(io::Error::other)?;
-        write_atomically(&self.path, &bytes)
+        write(&self.path, &stored)
     }
 
     /// `None` when there is no file
-    fn read(&self) -> Result<Option<Settings>, SettingsProblem> {
-        let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(SettingsProblem::Unreadable(error)),
+    fn read(&self) -> Result<Option<Settings>, JsonFileProblem> {
+        let Some(stored) = read::<StoredSettings>(&self.path, MAXIMUM_FILE_BYTES)? else {
+            return Ok(None);
         };
-
-        let stored: StoredSettings =
-            serde_json::from_slice(&bytes).map_err(SettingsProblem::InvalidJson)?;
         if stored.version != SETTINGS_VERSION {
-            return Err(SettingsProblem::InvalidValue("version"));
+            return Err(JsonFileProblem::InvalidValue("version"));
         }
         let runtime_id = RuntimeId::parse(&stored.runtime_id)
-            .map_err(|_| SettingsProblem::InvalidValue("runtime_id"))?;
+            .map_err(|_| JsonFileProblem::InvalidValue("runtime_id"))?;
 
         Ok(Some(Settings {
             runtime_id,

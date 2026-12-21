@@ -1,6 +1,5 @@
 //! The state of the runtime that the UI shows
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
@@ -17,8 +16,9 @@ use crate::log_file::EntryWindow;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeSnapshot {
     pub status: RuntimeStatus,
-    /// The last problem that the other fields do not show. None when there
-    /// is no problem.
+    /// The most serious problem that the other fields do not show: a problem
+    /// of the local access layer before `ActionLogNotWritten`. None when
+    /// there is no problem.
     pub problem: Option<RuntimeProblem>,
     /// The connection to SAM. The status `Ended` with its `close_reason`
     /// tells why nothing goes up, for example `ChannelCloseReason::NoRelay`
@@ -126,9 +126,6 @@ pub struct LogEntryTypeRule {
     /// The newest version of the type. Give it to
     /// `RuntimeCommand::SetLogEntryTypes`.
     pub entry_type: String,
-    /// The oldest version of the type: the key of
-    /// `OlderEntriesState::WaitingForConfirmation::counts_by_type`
-    pub oldest_type: String,
     /// German, like the sharing popover
     pub title: String,
     pub is_on: bool,
@@ -154,12 +151,11 @@ pub enum OlderEntriesState {
         request_id: OlderEntriesRequestId,
         window: EntryWindow,
         /// The entries of the types that are on now. A type that the owner
-        /// turns off after the count does not go up. A type that the owner
-        /// turns on after the count needs a new count.
+        /// turns off after the count does not go up.
         entry_count: usize,
-        /// The counted entries by the oldest version of their type, also of
-        /// the types that are off now
-        counts_by_type: BTreeMap<String, usize>,
+        /// The owner turned on a type after the count. Its entries need a
+        /// new count.
+        has_new_types: bool,
     },
     /// The channel uploads the entries in batches at the rate of the relay
     /// service. A different installation folder drops the entries that did

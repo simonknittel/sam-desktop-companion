@@ -11,14 +11,12 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::call::{
-    AbortOnDrop, CallError, OpenCall, RESOURCE_EXHAUSTED_STATUS, UNAUTHENTICATED_STATUS,
-    UNAVAILABLE_STATUS, call, connect,
-};
+use super::call::{CallError, GrpcStatus, OpenCall, call, connect, grpc_status};
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
 use super::passphrase::GameTelemetryPassphrase;
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
+use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::ObservedGrpcFrame;
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
@@ -30,7 +28,7 @@ pub(crate) type PassphraseReceiver = watch::Receiver<Option<GameTelemetryPassphr
 /// The handle of the connector task. A drop stops the task and closes the
 /// connection to the game.
 pub(crate) struct GrpcConnector {
-    _task: AbortOnDrop,
+    _task: AbortOnDrop<()>,
 }
 
 /// Where the task sends its state and its frames
@@ -77,11 +75,11 @@ enum StreamEnd {
 }
 
 /// The end of a stream that the game refused before its first frame
-fn refused_end(grpc_status: Option<&str>) -> StreamEnd {
+fn refused_end(grpc_status: Option<GrpcStatus>) -> StreamEnd {
     match grpc_status {
-        Some(UNAUTHENTICATED_STATUS) => StreamEnd::PassphraseWrong,
-        Some(RESOURCE_EXHAUSTED_STATUS) => StreamEnd::Throttled,
-        Some(UNAVAILABLE_STATUS) => StreamEnd::GameWithoutPassphrase,
+        Some(GrpcStatus::UNAUTHENTICATED) => StreamEnd::PassphraseWrong,
+        Some(GrpcStatus::RESOURCE_EXHAUSTED) => StreamEnd::Throttled,
+        Some(GrpcStatus::UNAVAILABLE) => StreamEnd::GameWithoutPassphrase,
         _ => StreamEnd::NotReached,
     }
 }
@@ -90,7 +88,6 @@ fn refused_end(grpc_status: Option<&str>) -> StreamEnd {
 fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) -> bool {
     let new_state = GrpcConnectorState {
         connection,
-        connected_folder: None,
         connected_address: None,
     };
     state.send_if_modified(|current| {
@@ -255,7 +252,11 @@ async fn read_stream(
         Ok(Ok(stream)) => stream,
         Ok(Err(error)) => {
             tracing::debug!(%error, "the gRPC connector did not open the stream");
-            return refused_end(error.refused_grpc_status());
+            let grpc_status = match error {
+                CallError::Refused { grpc_status, .. } => grpc_status,
+                _ => None,
+            };
+            return refused_end(grpc_status);
         }
         Err(_) => return StreamEnd::NotReached,
     };
@@ -274,10 +275,10 @@ async fn read_stream(
                 }
                 Ok(None) => match stream.body.trailers().await {
                     Ok(Some(trailers)) => {
-                        let grpc_status = super::call::grpc_status(&trailers);
-                        tracing::info!(grpc_status, "the game ended the stream");
+                        let grpc_status = grpc_status(&trailers);
+                        tracing::info!(?grpc_status, "the game ended the stream");
                         StreamData::End(match grpc_status {
-                            Some(UNAUTHENTICATED_STATUS) => Some(StreamEnd::PassphraseWrong),
+                            Some(GrpcStatus::UNAUTHENTICATED) => Some(StreamEnd::PassphraseWrong),
                             _ if !has_frames => Some(refused_end(grpc_status)),
                             _ => None,
                         })
@@ -317,7 +318,6 @@ async fn read_stream(
                 tracing::info!("the gRPC connector is connected to the game");
                 output.state.send_modify(|current| {
                     current.connection = GrpcConnection::Connected;
-                    current.connected_folder = game.environment_folder.clone();
                     current.connected_address = Some(game.address);
                 });
             }

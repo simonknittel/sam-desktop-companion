@@ -26,7 +26,7 @@ use companion_core::channel::{ChannelStatus, RelayUrl};
 use companion_core::grpc::{GameTelemetryPassphrase, GrpcConnection, GrpcTimings};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    ConnectorId, FeedEntryKey, MessageId, RelayCloseReason, RuntimeId, RuntimeVersion,
+    CitizenId, ConnectorId, FeedEntryKey, MessageId, RelayCloseReason, RuntimeId, RuntimeVersion,
     SharedDefinitions,
 };
 use companion_core::runtime::{
@@ -784,6 +784,13 @@ async fn serve_trigger(
     };
     // The prefix of the framing: not compressed, and the length
     assert_eq!(request[0], 0);
+    assert_eq!(
+        usize::try_from(u32::from_be_bytes([
+            request[1], request[2], request[3], request[4]
+        ]))
+        .expect("a length"),
+        request.len() - 5
+    );
     let (status, delay) = {
         let mut state = state.lock().expect("the state of the game");
         state.triggers.push(decode_trigger(&request[5..]));
@@ -1053,7 +1060,7 @@ impl TestComputer {
         let handle = RuntimeHandle::spawn(
             RuntimeConfiguration {
                 settings_folder: self.root.join("settings"),
-                citizen_id: CITIZEN_ID.to_owned(),
+                citizen_id: CitizenId::parse(CITIZEN_ID).expect("a valid citizen id"),
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
                 installation_folder,
@@ -1393,7 +1400,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     let OlderEntriesState::WaitingForConfirmation {
         request_id,
         entry_count,
-        counts_by_type,
+        has_new_types,
         ..
     } = snapshot.older_entries
     else {
@@ -1401,10 +1408,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     };
     // The relay service has the first line, and `joinPu` is off
     assert_eq!(entry_count, 2);
-    assert_eq!(
-        counts_by_type,
-        BTreeMap::from([("fineNotification".to_owned(), 2)])
-    );
+    assert!(!has_new_types);
     let key_request = relay.record().key_requests.first().cloned();
     assert_eq!(
         key_request.map(|request| request.end),
@@ -1412,6 +1416,24 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
             line_at(3) + TimeDelta::milliseconds(1)
         )))
     );
+
+    // The count has no entries of a type that the owner turns on after it
+    runtime.send(RuntimeCommand::SetLogEntryTypes {
+        entry_types: vec!["joinPu".to_owned()],
+        is_on: true,
+    });
+    runtime
+        .wait_for(|snapshot| {
+            matches!(
+                snapshot.older_entries,
+                OlderEntriesState::WaitingForConfirmation {
+                    entry_count: 2,
+                    has_new_types: true,
+                    ..
+                }
+            )
+        })
+        .await;
 
     tokio::time::sleep(SETTLE_TIME).await;
     assert!(relay.record().received.is_empty());
@@ -1611,9 +1633,6 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     relay.wait_for(|record| !record.is_grpc_announced()).await;
-    for announcement in &relay.record().announcements {
-        common::assert_valid_announcement(announcement);
-    }
     runtime.handle.quit().await;
 }
 
@@ -1966,8 +1985,7 @@ fn read_action_log(computer: &TestComputer) -> Vec<Value> {
 
 /// The runtime applies an action of SAM only while the switch is on. It
 /// also sends a name to the game that the shared catalog does not have: only
-/// the game refuses it. A request that the relay service sends again gets
-/// the same result, and a request that waits too long expires. Each request
+/// the game refuses it. A request that waits too long expires. Each request
 /// goes into the action log.
 #[tokio::test]
 async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
@@ -1988,7 +2006,6 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         &announcement.expect("an announcement"),
         false
     ));
-    common::assert_valid_announcement(relay.record().announcements.last().expect("one"));
 
     let while_off = MessageId::generate();
     relay.request_action(&while_off, "v_lights_on", None, 10_000);
@@ -2034,16 +2051,6 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         action_result("failed", Some("unknown_action"))
     );
 
-    // The same request again: the same result, without a second trigger
-    relay.request_action(&lights_on, "v_lights_on", None, 10_000);
-    relay
-        .wait_for(|record| record.action_results_of(&lights_on).len() == 2)
-        .await;
-    assert_eq!(
-        relay.record().action_results_of(&lights_on)[1],
-        action_result("applied", None)
-    );
-
     // The second request waits for the slow answer of the first one, and
     // its time to live ends
     game.change_state(|state| {
@@ -2072,7 +2079,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         ]
     );
 
-    // One line for each request, without the request that came again
+    // One line for each request
     let log = read_action_log(&computer);
     let summary: Vec<(&str, &str, Option<&str>)> = log
         .iter()

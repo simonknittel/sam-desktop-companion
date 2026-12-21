@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
-use super::action_log::{ActionLog, ActionLogRecord, to_iso_date};
+use super::action_log::{ActionLog, ActionLogRecord};
 use super::actions::Actions;
 use super::commands::{OlderEntriesRequestId, RuntimeCommand};
 use super::entry_store::OwnEntryStore;
@@ -28,6 +28,7 @@ use super::snapshot::{
     OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
+use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
     ConnectionTokenSource, FeedEntryKeysQuery, ObservedGrpcFrame, PermittedUploads,
@@ -41,9 +42,9 @@ use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     ActionResult, ActionResultContent, ActionResultReason, ActionRule, AnnounceContent,
-    AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, ConnectorId,
+    AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, CitizenId, ConnectorId,
     ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
-    LogEntry, SharedDefinitions,
+    LogEntry, SharedDefinitions, to_iso_text,
 };
 
 /// The runtime gives the channel this number of batches at one time (see
@@ -59,7 +60,7 @@ type RelayKeys = Option<HashSet<String>>;
 
 /// A check of the keys of the relay service through the channel. A drop
 /// stops the request.
-struct KeyCheck(JoinHandle<RelayKeys>);
+type KeyCheck = AbortOnDrop<RelayKeys>;
 
 impl KeyCheck {
     fn spawn(channel: &ChannelClient, query: FeedEntryKeysQuery) -> Self {
@@ -76,12 +77,6 @@ impl KeyCheck {
                 }
             }
         }))
-    }
-}
-
-impl Drop for KeyCheck {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 
@@ -136,13 +131,18 @@ enum OlderEntriesStage {
         id: OlderEntriesRequestId,
         window: EntryWindow,
         entries: Vec<Arc<RawMatch>>,
+        uncounted_types: HashSet<String>,
         relay_check: KeyCheck,
     },
     WaitingForConfirmation {
         id: OlderEntriesRequestId,
         window: EntryWindow,
         entries: Vec<Arc<RawMatch>>,
+        /// The counted entries by the oldest version of their type, also of
+        /// the types that are off now
         counts_by_type: BTreeMap<String, usize>,
+        /// The oldest versions of the types that were off at the count
+        uncounted_types: HashSet<String>,
     },
 }
 
@@ -187,6 +187,7 @@ impl OlderEntriesStage {
                 id,
                 window,
                 counts_by_type,
+                uncounted_types,
                 ..
             } => OlderEntriesState::WaitingForConfirmation {
                 request_id: *id,
@@ -196,7 +197,9 @@ impl OlderEntriesStage {
                     .filter(|(rule_type, _)| layer.is_log_entry_type_on(rule_type))
                     .map(|(_, count)| count)
                     .sum(),
-                counts_by_type: counts_by_type.clone(),
+                has_new_types: uncounted_types
+                    .iter()
+                    .any(|rule_type| layer.is_log_entry_type_on(rule_type)),
             },
         }
     }
@@ -372,8 +375,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 enum Event {
     Command(Option<RuntimeCommand>),
-    /// False when the channel task does not run any more
-    ChannelState(bool),
+    /// None when the channel task does not run any more
     Channel(Option<ChannelEvent>),
     Read(Result<FolderRead, JoinError>),
     OlderEntriesKeys(Result<RelayKeys, JoinError>),
@@ -410,12 +412,12 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         tokio::runtime::Handle::try_current().map_err(|_| RuntimeSpawnError::NoRuntime)?;
     let definitions = Arc::new(SharedDefinitions::load()?);
     let rules = Arc::new(LogFileRules::load(&definitions)?);
-    let type_categories = load_log_entry_type_categories().map_err(RuntimeSpawnError::Labels)?;
+    let type_categories = load_log_entry_type_categories()?;
     let (layer, load_problem) = LocalAccessLayer::load(
         &configuration.settings_folder,
         &configuration.citizen_id,
         &rules,
-    )?;
+    );
     if let Some(problem) = &load_problem {
         // The display of the problem has no value of the file
         tracing::warn!(%problem, "the local access layer was not loaded");
@@ -437,6 +439,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     };
     let channel_entry_limit =
         BATCHES_IN_CHANNEL * definitions.log_entries_limits().maximum_entries_per_batch;
+    let maximum_own_entries = definitions.runtime_limits().maximum_own_entries;
     let announcement = create_announcement(
         &definitions,
         &source,
@@ -468,22 +471,22 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         channel_entry_limit,
         type_categories,
         layer,
-        channel_state_receiver: channel.state(),
         channel,
         channel_events,
         is_channel_running: true,
         commands: command_receiver,
         folder_state,
         folder_generation: 0,
-        store: OwnEntryStore::default(),
+        store: OwnEntryStore::new(maximum_own_entries),
         oldest_session_start: None,
         has_completed_read: false,
-        problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
+        layer_problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
+        is_action_log_not_written: false,
         read: None,
         is_read_requested: false,
         read_at: None,
         channel_state: ChannelState::default(),
-        outbox: Outbox::default(),
+        outbox: Outbox::new(maximum_own_entries),
         ledger: ChannelLedger::default(),
         older: OlderEntriesStage::default(),
         last_older_request_number: 0,
@@ -516,7 +519,6 @@ struct RuntimeTask {
     /// The channel reads the layer before each send
     layer: Arc<Mutex<LocalAccessLayer>>,
     channel: ChannelClient,
-    channel_state_receiver: watch::Receiver<ChannelState>,
     channel_events: ChannelEvents,
     is_channel_running: bool,
     commands: mpsc::UnboundedReceiver<RuntimeCommand>,
@@ -531,13 +533,16 @@ struct RuntimeTask {
 
     /// A read since the last start read all files of its windows
     has_completed_read: bool,
-    problem: Option<RuntimeProblem>,
+    /// `LocalAccessNotLoaded` or `LocalAccessNotSaved`
+    layer_problem: Option<RuntimeProblem>,
+    /// The last write of the action log failed
+    is_action_log_not_written: bool,
     read: Option<ReadJob>,
     /// A read starts right after the read in flight
     is_read_requested: bool,
     read_at: Option<Instant>,
 
-    /// The last state that the runtime handled
+    /// The state of the last `StateChanged` event of the channel
     channel_state: ChannelState,
     /// The entries that wait for the connection, only in memory
     outbox: Outbox,
@@ -563,7 +568,7 @@ struct RuntimeTask {
     actions: Actions,
     action_log: ActionLog,
     /// The citizen of the login, for the action log
-    citizen_id: String,
+    citizen_id: CitizenId,
 }
 
 impl RuntimeTask {
@@ -574,9 +579,6 @@ impl RuntimeTask {
         loop {
             let event = tokio::select! {
                 command = self.commands.recv() => Event::Command(command),
-                changed = self.channel_state_receiver.changed(), if self.is_channel_running => {
-                    Event::ChannelState(changed.is_ok())
-                }
                 event = self.channel_events.recv(), if self.is_channel_running => {
                     Event::Channel(event)
                 }
@@ -596,10 +598,12 @@ impl RuntimeTask {
         }
 
         // The drop of the handle ends the channel task, and the channel task
-        // closes its connection. `RuntimeHandle::quit` returns after it.
-        let mut channel_state = self.channel_state_receiver.clone();
+        // closes its connection. Its events end at its end.
+        // `RuntimeHandle::quit` returns after it.
+        let (_, closed_events) = mpsc::unbounded_channel();
+        let mut channel_events = std::mem::replace(&mut self.channel_events, closed_events);
         drop(self);
-        while channel_state.changed().await.is_ok() {}
+        while channel_events.recv().await.is_some() {}
     }
 
     async fn handle_event(&mut self, event: Event) -> NextStep {
@@ -607,11 +611,7 @@ impl RuntimeTask {
             Event::Command(Some(command)) => return self.handle_command(command).await,
             // All handles of the runtime are dropped
             Event::Command(None) => return NextStep::Quit,
-            Event::ChannelState(true) => {
-                let state = *self.channel_state_receiver.borrow_and_update();
-                self.handle_channel_state(state).await;
-            }
-            Event::ChannelState(false) | Event::Channel(None) => self.is_channel_running = false,
+            Event::Channel(None) => self.is_channel_running = false,
             Event::Channel(Some(event)) => self.handle_channel_event(event).await,
             Event::Read(read) => self.handle_read(read).await,
             Event::OlderEntriesKeys(keys) => self.handle_older_entries_keys(keys),
@@ -673,7 +673,10 @@ impl RuntimeTask {
 
         RuntimeSnapshot {
             status,
-            problem: self.problem,
+            // The rules of the owner can be lost: the more serious problem
+            problem: self.layer_problem.or(self
+                .is_action_log_not_written
+                .then_some(RuntimeProblem::ActionLogNotWritten)),
             channel: self.channel_state,
             installation_folder: self.folder_state.clone(),
             log_entry_types,
@@ -705,21 +708,12 @@ impl RuntimeTask {
     fn update_layer(&mut self, change: impl FnOnce(&mut LocalAccessLayer) -> io::Result<()>) {
         let result = change(&mut lock(&self.layer));
         match result {
-            Ok(()) => {
-                if matches!(
-                    self.problem,
-                    Some(
-                        RuntimeProblem::LocalAccessNotSaved | RuntimeProblem::LocalAccessNotLoaded
-                    )
-                ) {
-                    self.problem = None;
-                }
-            }
+            Ok(()) => self.layer_problem = None,
             Err(error) => {
-                if self.problem != Some(RuntimeProblem::LocalAccessNotSaved) {
+                if self.layer_problem != Some(RuntimeProblem::LocalAccessNotSaved) {
                     tracing::warn!(kind = ?error.kind(), "the local access layer was not saved");
                 }
-                self.problem = Some(RuntimeProblem::LocalAccessNotSaved);
+                self.layer_problem = Some(RuntimeProblem::LocalAccessNotSaved);
             }
         }
     }
@@ -736,15 +730,9 @@ impl RuntimeTask {
         let _ = self.channel.update_announcement(announcement).await;
     }
 
-    /// The newest state of the channel, also when the runtime did not handle
-    /// it yet
-    fn current_channel_state(&self) -> ChannelState {
-        *self.channel_state_receiver.borrow()
-    }
-
-    /// The relay service sent the `welcome` of the current connection, in
-    /// the last state that the runtime handled. Until then, also during a
-    /// reconnect, the new entries wait in the outbox.
+    /// The relay service sent the `welcome` of the current connection.
+    /// Until then, also during a reconnect, the new entries wait in the
+    /// outbox.
     fn is_welcomed(&self) -> bool {
         self.channel_state.status == ChannelStatus::Connected
     }
@@ -752,7 +740,7 @@ impl RuntimeTask {
     /// False when the channel ended: no relay service, a refused token, or an
     /// ended login
     fn can_upload(&self) -> bool {
-        self.current_channel_state().status != ChannelStatus::Ended
+        self.channel_state.status != ChannelStatus::Ended
     }
 
     /// Connects to SAM and starts the gRPC connector, also without an
@@ -819,14 +807,7 @@ impl RuntimeTask {
         self.outbox.clear();
 
         if self.channel.disconnect().await.is_ok() {
-            // Each later state of the channel is from after the disconnect.
-            // Thus the start does not take a `welcome` of the previous
-            // folder.
-            let _ = self
-                .channel_state_receiver
-                .wait_for(|state| state.status == ChannelStatus::Idle)
-                .await;
-            self.channel_state = *self.channel_state_receiver.borrow_and_update();
+            self.handle_channel_events_until_idle().await;
         }
         self.expire_older_entries_request();
         // An upload of older entries ends here when the channel had none of
@@ -1131,8 +1112,29 @@ impl RuntimeTask {
         self.flush_outbox().await;
     }
 
+    /// Handles the events of the channel in their order up to the state after
+    /// a disconnect. Each later event is from after the disconnect. Thus the
+    /// start does not take a `welcome` of the previous folder.
+    async fn handle_channel_events_until_idle(&mut self) {
+        while let Some(event) = self.channel_events.recv().await {
+            let is_idle = matches!(
+                event,
+                ChannelEvent::StateChanged(state) if state.status == ChannelStatus::Idle
+            );
+            self.handle_channel_event(event).await;
+            if is_idle {
+                return;
+            }
+        }
+        self.is_channel_running = false;
+    }
+
     async fn handle_channel_event(&mut self, event: ChannelEvent) {
         match event {
+            ChannelEvent::StateChanged(state) => {
+                self.handle_channel_state(state).await;
+                return;
+            }
             ChannelEvent::EntriesAccepted { entry_count } => {
                 let settled = self.ledger.settle(entry_count);
                 if let OlderEntriesStage::Shown(OlderEntriesState::Uploading {
@@ -1152,10 +1154,6 @@ impl RuntimeTask {
             ChannelEvent::EntriesDropped { entry_count } => {
                 self.ledger.settle(entry_count);
             }
-            ChannelEvent::ProgramTurnedOff => {
-                self.handle_program_turned_off().await;
-                return;
-            }
             ChannelEvent::ActionRequested(request) => {
                 self.handle_action_request(request).await;
                 return;
@@ -1163,17 +1161,6 @@ impl RuntimeTask {
         }
 
         self.flush_outbox().await;
-    }
-
-    /// The switch stops the automatic upload also when the runtime did not
-    /// see the state with `program_turned_off`. Then the relay state follows
-    /// the current state of the channel again, because the channel can
-    /// already be connected again: then the runtime reads live from now on.
-    async fn handle_program_turned_off(&mut self) {
-        lock(&self.layer).set_relay_state(RelayUploadState::Stopped, Utc::now());
-
-        let state = self.current_channel_state();
-        self.handle_channel_state(state).await;
     }
 
     /// Reads the log files of the window and prepares the request: the
@@ -1253,13 +1240,22 @@ impl RuntimeTask {
             return;
         }
 
-        let entries: Vec<Arc<RawMatch>> = {
+        let (entries, uncounted_types) = {
             let layer = lock(&self.layer);
-            self.store
+            let entries: Vec<Arc<RawMatch>> = self
+                .store
                 .values()
                 .filter(|entry| layer.is_older_entry(entry, &window))
                 .cloned()
-                .collect()
+                .collect();
+            let uncounted_types = self
+                .rules
+                .entry_types()
+                .map(|(_, rule_type)| rule_type)
+                .filter(|rule_type| !layer.is_log_entry_type_on(rule_type))
+                .map(str::to_owned)
+                .collect();
+            (entries, uncounted_types)
         };
         self.older = match create_key_query(&entries) {
             Some(query) => OlderEntriesStage::CheckingRelay {
@@ -1267,12 +1263,14 @@ impl RuntimeTask {
                 window,
                 relay_check: KeyCheck::spawn(&self.channel, query),
                 entries,
+                uncounted_types,
             },
             None => OlderEntriesStage::WaitingForConfirmation {
                 id,
                 window,
                 counts_by_type: count_by_rule_type(&self.rules, &entries),
                 entries,
+                uncounted_types,
             },
         };
     }
@@ -1282,6 +1280,7 @@ impl RuntimeTask {
             id,
             window,
             entries,
+            uncounted_types,
             ..
         } = std::mem::take(&mut self.older)
         else {
@@ -1304,6 +1303,7 @@ impl RuntimeTask {
             window,
             counts_by_type: count_by_rule_type(&self.rules, &entries),
             entries,
+            uncounted_types,
         };
     }
 
@@ -1381,46 +1381,34 @@ impl RuntimeTask {
         &self,
         request: &ReceivedActionRequest,
         now: Instant,
-    ) -> Option<(ActionResult, &'static str)> {
+    ) -> Option<(ActionResult, ActionResultReason)> {
         let content = &request.content;
         let time_to_live = Duration::from_millis(u64::from(content.time_to_live_milliseconds));
         if now.saturating_duration_since(request.received_at) >= time_to_live {
-            return Some((ActionResult::Expired, "time_to_live_ended"));
+            return Some((ActionResult::Expired, ActionResultReason::TimeToLiveEnded));
         }
         if !lock(&self.layer).are_game_actions_on() {
-            return Some((ActionResult::Refused, "actions_off"));
+            return Some((ActionResult::Refused, ActionResultReason::ActionsOff));
         }
         if self.passphrase.borrow().is_none() {
-            return Some((ActionResult::Failed, "passphrase_missing"));
+            return Some((ActionResult::Failed, ActionResultReason::PassphraseMissing));
         }
         if self.is_passphrase_refused
             || self.grpc_state_value.connection == GrpcConnection::PassphraseWrong
         {
-            return Some((ActionResult::Failed, "passphrase_wrong"));
+            return Some((ActionResult::Failed, ActionResultReason::PassphraseWrong));
         }
         if self.grpc_state_value.connected_address.is_none() {
-            return Some((ActionResult::Failed, "game_not_connected"));
+            return Some((ActionResult::Failed, ActionResultReason::GameNotConnected));
         }
         None
     }
 
-    /// Each request gets one result. A request that the relay service sends
-    /// again gets the same result again.
+    /// Each request gets one result. The relay service sends each request
+    /// once.
     async fn handle_action_request(&mut self, request: ReceivedActionRequest) {
-        let now = Instant::now();
-        let request_id = &request.content.request_id;
-        if let Some(result) = self.actions.remembered_result(request_id, now) {
-            // The channel task stops only when the runtime drops its handle
-            let _ = self.channel.send_action_result(result).await;
-            return;
-        }
-        if self.actions.has_request(request_id) {
-            return;
-        }
-
-        if let Some((result, reason)) = self.check_action(&request, now) {
-            self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
-                .await;
+        if let Some((result, reason)) = self.check_action(&request, Instant::now()) {
+            self.complete_action(&request, result, Some(reason)).await;
             return;
         }
         if !self.actions.enqueue(request.clone()) {
@@ -1428,7 +1416,7 @@ impl RuntimeTask {
             self.complete_action(
                 &request,
                 ActionResult::Refused,
-                ActionResultReason::parse("too_many_requests").ok(),
+                Some(ActionResultReason::TooManyRequests),
             )
             .await;
             return;
@@ -1447,9 +1435,8 @@ impl RuntimeTask {
                 (checked, passphrase, self.grpc_state_value.connected_address)
             else {
                 let (result, reason) =
-                    checked.unwrap_or((ActionResult::Failed, "game_not_connected"));
-                self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
-                    .await;
+                    checked.unwrap_or((ActionResult::Failed, ActionResultReason::GameNotConnected));
+                self.complete_action(&request, result, Some(reason)).await;
                 continue;
             };
 
@@ -1508,7 +1495,6 @@ impl RuntimeTask {
             result,
             reason,
         };
-        self.actions.remember(content.clone(), Instant::now());
 
         let now = Utc::now();
         let received_at = TimeDelta::from_std(request.received_at.elapsed())
@@ -1516,32 +1502,28 @@ impl RuntimeTask {
             .and_then(|age| now.checked_sub_signed(age))
             .unwrap_or(now);
         let record = ActionLogRecord {
-            received_at: to_iso_date(received_at),
-            completed_at: to_iso_date(now),
+            received_at: to_iso_text(received_at),
+            completed_at: to_iso_text(now),
             citizen_id: self.citizen_id.clone(),
             request_id: content.request_id.clone(),
             action_name: request.content.action_name.clone(),
             hold_milliseconds: request.content.hold_milliseconds,
             result: content.result,
-            reason: content.reason.clone(),
+            reason: content.reason,
         };
         let action_log = self.action_log.clone();
         let written = tokio::task::spawn_blocking(move || action_log.append(&record)).await;
-        match written {
-            Ok(Ok(())) => {
-                if self.problem == Some(RuntimeProblem::ActionLogNotWritten) {
-                    self.problem = None;
-                }
-            }
+        self.is_action_log_not_written = match written {
+            Ok(Ok(())) => false,
             Ok(Err(error)) => {
                 tracing::warn!(kind = ?error.kind(), "the action log was not written");
-                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+                true
             }
             Err(_) => {
                 tracing::error!("the write of the action log stopped with a panic");
-                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+                true
             }
-        }
+        };
 
         // The debug format escapes a line break: the protocol limits only the
         // length of the name

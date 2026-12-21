@@ -16,7 +16,7 @@ use super::log_entry_hash::create_log_entry_hash;
 use super::patterns::LogEntryPattern;
 use super::selection::is_backup;
 use crate::protocol::utf16_length;
-use crate::text_file::BYTE_ORDER_MARK;
+use crate::text_file::strip_byte_order_mark;
 
 /// The group of the patterns with the time of the entry
 const ISO_DATE_GROUP: &str = "isoDate";
@@ -188,7 +188,7 @@ fn read_new_bytes(
     Ok((FILE_START, file.read_bytes(0..file.size())?))
 }
 
-/// Only the newest version gives an entry for a line (see `supersedes` of
+/// Only the newest version gives an entry for a line (see `newer_types` of
 /// the patterns)
 fn has_newer_version_match(
     rules: &LogFileRules,
@@ -323,7 +323,7 @@ fn read_file(
     // Like `File.text()` of the browser: it removes a byte order mark only at
     // the start of a file
     let decoded_bytes = match position.offset {
-        0 => bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&bytes),
+        0 => strip_byte_order_mark(&bytes),
         _ => &bytes,
     };
     // Like `TextDecoder` of the browser, each invalid byte sequence becomes
