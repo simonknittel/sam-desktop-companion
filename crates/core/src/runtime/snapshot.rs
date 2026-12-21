@@ -126,8 +126,6 @@ pub struct LogEntryTypeRule {
     /// The newest version of the type. Give it to
     /// `RuntimeCommand::SetLogEntryTypes`.
     pub entry_type: String,
-    /// The oldest version of the type
-    pub oldest_type: String,
     /// German, like the sharing popover
     pub title: String,
     pub is_on: bool,
