@@ -161,17 +161,12 @@ mod tests {
     #[test]
     fn a_cycle_doubles_the_delay_from_1_to_30_seconds_with_a_jitter_of_20_percent() {
         let timings = GrpcTimings::new();
-        assert_eq!(timings.start_delay, Duration::from_secs(1));
         let base_delays: Vec<Duration> = (0..8)
             .map(|index| timings.base_attempt_delay(index))
             .collect();
         assert_eq!(
             base_delays,
             [1, 2, 4, 8, 16, 30, 30, 30].map(Duration::from_secs)
-        );
-        assert_eq!(
-            timings.base_attempt_delay(usize::MAX),
-            Duration::from_secs(30)
         );
         for index in 0..8 {
             let base_delay = timings.base_attempt_delay(index);

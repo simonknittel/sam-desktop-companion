@@ -33,10 +33,6 @@ const FIRST_YEAR_OF_THE_CENTURY: i32 = 2000;
 /// `Game Build(12913470) 04 Nov 26 (18 48 53).log`. A `?` is a digit.
 const BACKUP_FILE_NAME_END: &[u8; 24] = b"?? ??? ?? (?? ?? ??).log";
 
-const SECONDS_PER_MINUTE: i64 = 60;
-const SECONDS_PER_HOUR: i64 = 60 * SECONDS_PER_MINUTE;
-const SECONDS_PER_DAY: i64 = 24 * SECONDS_PER_HOUR;
-
 /// The time span of the entries. `end` is exclusive. A missing bound means no
 /// limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -45,10 +41,10 @@ pub struct EntryWindow {
     pub end: Option<DateTime<Utc>>,
 }
 
-fn parse_two_digits(bytes: &[u8]) -> Option<i64> {
+fn parse_two_digits(bytes: &[u8]) -> Option<u32> {
     match bytes {
         [tens, ones] if tens.is_ascii_digit() && ones.is_ascii_digit() => {
-            Some(i64::from(tens - b'0') * 10 + i64::from(ones - b'0'))
+            Some(u32::from(tens - b'0') * 10 + u32::from(ones - b'0'))
         }
         _ => None,
     }
@@ -57,10 +53,6 @@ fn parse_two_digits(bytes: &[u8]) -> Option<i64> {
 /// The local time of the computer at the start of the session, from the name
 /// that the game gives `Game.log` when it moves the file into `logbackups/`.
 /// `None` when the name has no such date, for example `Game.log`.
-///
-/// Like `new Date(year, month, day, hour, minute, second)` of JavaScript, a
-/// value outside of its range moves the date (for example the day 00 is the
-/// last day of the month before).
 pub fn session_start_from_file_name(file_name: &str) -> Option<NaiveDateTime> {
     let name = file_name.as_bytes();
     let end = name.get(name.len().checked_sub(BACKUP_FILE_NAME_END.len())?..)?;
@@ -82,18 +74,12 @@ pub fn session_start_from_file_name(file_name: &str) -> Option<NaiveDateTime> {
     let minute = parse_two_digits(&end[14..16])?;
     let second = parse_two_digits(&end[17..19])?;
 
-    let month_start = NaiveDate::from_ymd_opt(
+    NaiveDate::from_ymd_opt(
         FIRST_YEAR_OF_THE_CENTURY + i32::try_from(year).ok()?,
         u32::try_from(month_index + 1).ok()?,
-        1,
+        day,
     )?
-    .and_hms_opt(0, 0, 0)?;
-    month_start.checked_add_signed(TimeDelta::try_seconds(
-        (day - 1) * SECONDS_PER_DAY
-            + hour * SECONDS_PER_HOUR
-            + minute * SECONDS_PER_MINUTE
-            + second,
-    )?)
+    .and_hms_opt(hour, minute, second)
 }
 
 /// The game gives `Game.log` the start of its session as its name when it
@@ -260,11 +246,6 @@ mod tests {
         assert_eq!(
             session_start_from_file_name("Game Build(12913470) 04 Nov 26 (18 48 53).log"),
             Some(local_time(2026, 11, 4, 18, 48) + TimeDelta::seconds(53))
-        );
-        // Like JavaScript, a day after the end of the month moves the date
-        assert_eq!(
-            session_start_from_file_name("Game Build(1) 31 Feb 26 (18 00 00).log"),
-            Some(local_time(2026, 3, 3, 18, 0))
         );
         for file_name in ["Game.log", "Game Build(1) 04 Mai 26 (18 48 53).log"] {
             assert_eq!(session_start_from_file_name(file_name), None, "{file_name}");
