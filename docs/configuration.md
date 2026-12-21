@@ -32,7 +32,7 @@ The runtime writes each action request of SAM with its result into `action_log.j
 | `hold_milliseconds` | The hold time of the request, or `null` |
 | `result`, `reason` | The result that went to SAM (`applied`, `refused`, `expired` or `failed`) and its reason, or `null` for `applied` |
 
-A request that SAM sends again gets no second line. Before a write to a file of 1 MiB or more, the runtime renames the file to `action_log.1.jsonl` (in place of the previous one) and starts a new file. Thus the two files have the newest 1 to 2 MiB of the log. The program does not read the files.
+Before a write to a file of 1 MiB or more, the runtime renames the file to `action_log.1.jsonl` (in place of the previous one) and starts a new file. Thus the two files have the newest 1 to 2 MiB of the log. The program does not read the files.
 
 ## Command line of the program
 
