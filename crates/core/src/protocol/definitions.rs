@@ -5,10 +5,8 @@
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
-//! not use them. It also ignores the names of the game actions
-//! (`game_actions` of the catalog): the list belongs to SAM, and the game
-//! refuses a name that it does not know. A test makes sure that the enums of
-//! this module agree with the copy of the definitions.
+//! not use them. A test makes sure that the enums of this module agree with
+//! the copy of the definitions.
 
 use std::fmt;
 
