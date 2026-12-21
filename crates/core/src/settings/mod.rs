@@ -12,5 +12,5 @@ mod tests;
 
 pub use address::{DEFAULT_BASE_URL, SamAddress, SamAddressError};
 pub use diagnostics_log::{DiagnosticsLog, DiagnosticsLogError, start_diagnostics_log};
-pub use file::{LoadedSettings, Settings, SettingsFile, SettingsProblem, WindowPlacement};
+pub use file::{JsonFileProblem, LoadedSettings, Settings, SettingsFile, WindowPlacement};
 pub use folder::{SettingsFolder, SettingsFolderError, SingleCopyLock, SingleCopyLockError};

@@ -5,8 +5,8 @@ use std::path::PathBuf;
 
 use chrono::{DateTime, TimeDelta, Utc};
 
-use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
+use crate::json_file::JsonFileProblem;
 use crate::log_file::RawMatch;
 use crate::log_file::test_support::rules;
 use crate::protocol::CitizenId;
@@ -39,7 +39,7 @@ impl Computer {
             .path(&format!("local_access_layer_{CITIZEN_ID}.json"))
     }
 
-    fn load(&self) -> (LocalAccessLayer, Option<LoadProblem>) {
+    fn load(&self) -> (LocalAccessLayer, Option<JsonFileProblem>) {
         LocalAccessLayer::load(
             self.settings_folder.root(),
             &CitizenId::parse(CITIZEN_ID).unwrap(),
@@ -110,7 +110,7 @@ fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     )
     .unwrap();
     let (mut layer, problem) = computer.load();
-    assert!(matches!(problem, Some(LoadProblem::InvalidJson(_))));
+    assert!(matches!(problem, Some(JsonFileProblem::InvalidJson(_))));
     assert!(!layer.announcement_summary().is_on);
 
     layer

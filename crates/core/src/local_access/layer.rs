@@ -9,7 +9,8 @@ use std::path::Path;
 
 use chrono::{DateTime, SubsecRound, Utc};
 
-use super::storage::{LoadProblem, LocalAccessFile, StoredRules, TurnedOnAtByType};
+use super::storage::{LocalAccessFile, StoredRules, TurnedOnAtByType};
+use crate::json_file::JsonFileProblem;
 use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
 use crate::protocol::CitizenId;
 
@@ -90,7 +91,7 @@ impl LocalAccessLayer {
         settings_folder: &Path,
         citizen_id: &CitizenId,
         log_file_rules: &LogFileRules,
-    ) -> (Self, Option<LoadProblem>) {
+    ) -> (Self, Option<JsonFileProblem>) {
         let file = LocalAccessFile::new(settings_folder, citizen_id);
         let oldest_type_by_type: HashMap<String, String> = log_file_rules
             .entry_types()

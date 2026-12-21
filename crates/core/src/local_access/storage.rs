@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::atomic_file::write_atomically;
+use crate::json_file::{JsonFileProblem, read, write};
 use crate::protocol::{CitizenId, to_iso_text};
-use crate::text_file::read_small_file;
 
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
@@ -38,17 +37,6 @@ pub(crate) struct StoredRules {
     pub(crate) game_actions_turned_on_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum LoadProblem {
-    /// Also a file above the maximum size
-    #[error("the file of the local access layer cannot be read")]
-    Unreadable(#[source] io::Error),
-    #[error("the file of the local access layer is not valid JSON of the expected structure")]
-    InvalidJson(#[source] serde_json::Error),
-    #[error("the file of the local access layer has a value that is not valid: {0}")]
-    InvalidValue(&'static str),
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredFile {
     version: u32,
@@ -69,10 +57,10 @@ struct StoredTypeRule {
     turned_on_at: String,
 }
 
-fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, LoadProblem> {
+fn to_time(iso_date: &str, field: &'static str) -> Result<DateTime<Utc>, JsonFileProblem> {
     DateTime::parse_from_rfc3339(iso_date)
         .map(|date_time| date_time.with_timezone(&Utc))
-        .map_err(|_| LoadProblem::InvalidValue(field))
+        .map_err(|_| JsonFileProblem::InvalidValue(field))
 }
 
 /// The file of the local access layer of one citizen in a settings folder.
@@ -92,21 +80,14 @@ impl LocalAccessFile {
 
     /// `None` when there is no file. The types are not checked against the
     /// patterns yet.
-    pub fn load(&self) -> Result<Option<StoredRules>, LoadProblem> {
-        let bytes = match read_small_file(&self.path, MAXIMUM_FILE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(LoadProblem::Unreadable(error)),
-        };
-
-        let stored: StoredFile =
-            serde_json::from_slice(&bytes).map_err(LoadProblem::InvalidJson)?;
-        validate(stored).map(Some)
+    pub fn load(&self) -> Result<Option<StoredRules>, JsonFileProblem> {
+        read::<StoredFile>(&self.path, MAXIMUM_FILE_BYTES)?
+            .map(validate)
+            .transpose()
     }
 
     pub fn save(&self, rules: &StoredRules) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&to_stored_file(rules)).map_err(io::Error::other)?;
-        write_atomically(&self.path, &bytes)
+        write(&self.path, &to_stored_file(rules))
     }
 
     /// No file gives the defaults: all types and the switch off. Thus a
@@ -119,9 +100,9 @@ impl LocalAccessFile {
     }
 }
 
-fn validate(stored: StoredFile) -> Result<StoredRules, LoadProblem> {
+fn validate(stored: StoredFile) -> Result<StoredRules, JsonFileProblem> {
     if stored.version != STORAGE_VERSION {
-        return Err(LoadProblem::InvalidValue("version"));
+        return Err(JsonFileProblem::InvalidValue("version"));
     }
 
     let turned_on_at_by_type = stored
