@@ -43,8 +43,8 @@ pub struct GrpcTimings {
     /// Below the maximum time to live of an action request (10 seconds).
     pub action_answer_timeout: Duration,
     /// The longest time without data on an open stream. Then the stream
-    /// ended. The recordings have gaps of a maximum of 292 milliseconds
-    /// between two frames.
+    /// ended. The game sends approximately 19 frames each second (the PTU
+    /// 5.0 in `grpc-interface.md` of SAM).
     pub idle_timeout: Duration,
     /// The delay before the first try after the start of the connector
     pub start_delay: Duration,
