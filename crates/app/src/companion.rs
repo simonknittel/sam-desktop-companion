@@ -176,12 +176,14 @@ pub struct Companion {
     _login_task: Task<()>,
 }
 
-/// The sign-in ended, for example after a sign-out in SAM
+/// The sign-in ended, for example after a sign-out in SAM. Only once for
+/// each ended sign-in.
 pub struct SignInEnded;
 
 impl EventEmitter<SignInEnded> for Companion {}
 
-/// The relay refused this version of the program
+/// The relay refused this version of the program. Only once for each run of
+/// the runtime.
 pub struct UpdateNecessary;
 
 impl EventEmitter<UpdateNecessary> for Companion {}
@@ -778,8 +780,8 @@ impl Companion {
             return;
         }
         self.is_background_notification_pending = true;
-        let settings_url = self.url_scheme.settings_url();
-        let shown = self.show_notification(Notification::BackgroundRun, settings_url, cx);
+        let notification = Notification::BackgroundRun;
+        let shown = self.show_notification(notification, self.url_scheme.settings_url(), cx);
         cx.spawn(async move |this, cx| {
             let result = shown.await;
             let _ = this.update(cx, |companion, _| {
@@ -790,7 +792,7 @@ impl Companion {
                         companion.save_settings();
                     }
                     Err(error) => {
-                        tracing::warn!(%error, "the notification of the run in the background did not show");
+                        tracing::warn!(%error, ?notification, "a notification did not show");
                     }
                 }
             });
@@ -798,23 +800,8 @@ impl Companion {
         .detach();
     }
 
-    /// Tells the owner that the sign-in ended while the window was closed.
-    /// The state of the login changes only once for each ended sign-in. On
-    /// Windows, a click opens the window.
-    pub fn notify_sign_in_ended(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.open_url();
-        let shown = self.show_notification(Notification::SignInEnded, open_url, cx);
-        cx.spawn(async move |_, _| {
-            if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the ended sign-in did not show");
-            }
-        })
-        .detach();
-    }
-
     /// Tells the owner that a new version is available while the window is
-    /// closed, only once for each version. On Windows, a click opens the
-    /// window with the offer.
+    /// closed, only once for each version
     pub fn notify_update_available(&mut self, version: ReleaseVersion, cx: &mut Context<Self>) {
         let version_text = version.to_string();
         if self.settings.update_notification_version.as_deref() == Some(version_text.as_str()) {
@@ -822,25 +809,16 @@ impl Companion {
         }
         self.settings.update_notification_version = Some(version_text);
         self.save_settings();
-        let open_url = self.url_scheme.open_url();
-        let shown = self.show_notification(Notification::UpdateAvailable(version), open_url, cx);
-        cx.spawn(async move |_, _| {
-            if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the update did not show");
-            }
-        })
-        .detach();
+        self.notify(Notification::UpdateAvailable(version), cx);
     }
 
-    /// Tells the owner that nothing goes up until the update. The relay
-    /// service refuses a version only once for each run of the runtime. On
-    /// Windows, a click opens the window with the button of the update.
-    pub fn notify_update_necessary(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.open_url();
-        let shown = self.show_notification(Notification::UpdateNecessary, open_url, cx);
+    /// Shows a notification of the operating system. On Windows, a click
+    /// opens the window.
+    pub fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
+        let shown = self.show_notification(notification, self.url_scheme.open_url(), cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
-                tracing::warn!(%error, "the notification of the necessary update did not show");
+                tracing::warn!(%error, ?notification, "a notification did not show");
             }
         })
         .detach();

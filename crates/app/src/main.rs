@@ -43,6 +43,7 @@ use gpui_kit::{
 
 use crate::command_line::{Arguments, ProgramCommand, UPDATED_ARGUMENT};
 use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
+use crate::notification::Notification;
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
@@ -481,14 +482,18 @@ fn run_program(
         });
         // The active window shows the note. Behind the game, nobody sees it.
         if !is_main_window_active(cx) {
-            companion.update(cx, |companion, cx| companion.notify_update_necessary(cx));
+            companion.update(cx, |companion, cx| {
+                companion.notify(Notification::UpdateNecessary, cx);
+            });
         }
     })
     .detach();
     cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
         // With an open window, the onboarding shows the sign-in
         if cx.global::<MainWindowState>().handle.is_none() {
-            companion.update(cx, |companion, cx| companion.notify_sign_in_ended(cx));
+            companion.update(cx, |companion, cx| {
+                companion.notify(Notification::SignInEnded, cx);
+            });
         }
     })
     .detach();
