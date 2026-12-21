@@ -40,7 +40,7 @@ pub use messages::{
 };
 pub(crate) use parse::parse_down_message;
 pub use values::{
-    ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
-    ValueNotValidError,
+    CitizenId, ConnectionToken, FeedEntryKey, GrpcStreamId, IsoDateTime, MessageId, RuntimeId,
+    RuntimeVersion, ValueNotValidError,
 };
 pub(crate) use values::{is_lowercase_hexadecimal_digit, to_iso_text, utf16_length};

@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::write_atomically;
-use crate::protocol::to_iso_text;
+use crate::protocol::{CitizenId, to_iso_text};
 use crate::text_file::read_small_file;
 
 /// A file of a different version gives the defaults
@@ -20,8 +20,6 @@ const STORAGE_VERSION: u32 = 1;
 /// Far above a file with all log entry types (about 5 KB), so that a
 /// broken file cannot fill the memory. The layer ignores the unknown types.
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
-
-const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
 
 /// The rules of the log entry types that are on, by their oldest version (see
 /// `supersedes` of the patterns), with the time when the owner turned them
@@ -50,12 +48,6 @@ pub enum LoadProblem {
     #[error("the file of the local access layer has a value that is not valid: {0}")]
     InvalidValue(&'static str),
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error(
-    "a citizen id must have 1 to {MAXIMUM_CITIZEN_ID_LENGTH} ASCII letters, digits, `_` or `-`"
-)]
-pub struct InvalidCitizenIdError;
 
 #[derive(Debug, Deserialize, Serialize)]
 struct StoredFile {
@@ -91,24 +83,11 @@ pub(crate) struct LocalAccessFile {
     path: PathBuf,
 }
 
-/// The citizen id is a part of the file name. The browser runtime has the
-/// same limit.
-pub(crate) fn is_valid_citizen_id(citizen_id: &str) -> bool {
-    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&citizen_id.len())
-        && citizen_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
 impl LocalAccessFile {
-    pub fn new(settings_folder: &Path, citizen_id: &str) -> Result<Self, InvalidCitizenIdError> {
-        if !is_valid_citizen_id(citizen_id) {
-            return Err(InvalidCitizenIdError);
+    pub fn new(settings_folder: &Path, citizen_id: &CitizenId) -> Self {
+        Self {
+            path: settings_folder.join(format!("local_access_layer_{}.json", citizen_id.as_str())),
         }
-
-        Ok(Self {
-            path: settings_folder.join(format!("local_access_layer_{citizen_id}.json")),
-        })
     }
 
     /// `None` when there is no file. The types are not checked against the

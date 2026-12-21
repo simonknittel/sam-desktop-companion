@@ -59,9 +59,8 @@ pub use snapshot::{
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
-use crate::local_access::InvalidCitizenIdError;
 use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
-use crate::protocol::{DefinitionsError, RuntimeId, RuntimeVersion, SharedDefinitions};
+use crate::protocol::{CitizenId, DefinitionsError, RuntimeId, RuntimeVersion, SharedDefinitions};
 
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
@@ -69,7 +68,7 @@ pub struct RuntimeConfiguration {
     /// action log into it.
     pub settings_folder: PathBuf,
     /// The citizen of the login. Each citizen has separate rules.
-    pub citizen_id: String,
+    pub citizen_id: CitizenId,
     pub runtime_id: RuntimeId,
     pub runtime_version: RuntimeVersion,
     /// The installation folder from the settings of the program
@@ -115,8 +114,6 @@ pub enum RuntimeSpawnError {
     LogFileRules(#[from] DefinitionError),
     #[error("the labels of the sharing popover are not valid")]
     Labels(#[source] serde_json::Error),
-    #[error(transparent)]
-    InvalidCitizenId(#[from] InvalidCitizenIdError),
 }
 
 /// The runtime task does not run any more

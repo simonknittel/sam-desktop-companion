@@ -449,7 +449,7 @@ async fn refreshes_with_the_new_refresh_token_each_time() {
     assert_eq!(store.get().as_deref(), Some("refresh-2"));
 
     let identity = login.state().borrow().identity.clone().unwrap();
-    assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
+    assert_eq!(identity.citizen_id.as_str(), FIRST_CITIZEN_ID);
 }
 
 #[tokio::test]
@@ -563,7 +563,7 @@ async fn maps_the_answers_of_the_route() {
     // Also without a relay service
     sam.state().relay_url = None;
     let identity = source.request_identity().await.unwrap();
-    assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
+    assert_eq!(identity.citizen_id.as_str(), FIRST_CITIZEN_ID);
 }
 
 #[tokio::test]
@@ -579,7 +579,7 @@ async fn refuses_a_token_of_a_different_citizen() {
         ConnectionTokenError::AccessDenied
     );
     let identity = login.state().borrow().identity.clone().unwrap();
-    assert_eq!(identity.citizen_id, "citizen-2");
+    assert_eq!(identity.citizen_id.as_str(), "citizen-2");
 }
 
 /// Writes into the credential store of the operating system of the user, thus
@@ -727,7 +727,8 @@ async fn reads_each_shared_answer_of_the_route() {
         }
         let identity = login.state().borrow().identity.clone().unwrap();
         assert_eq!(
-            identity.citizen_id, answer["citizen_id"],
+            identity.citizen_id.as_str(),
+            answer["citizen_id"],
             "{}",
             case.description
         );

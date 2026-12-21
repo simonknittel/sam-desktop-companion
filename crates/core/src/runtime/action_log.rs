@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::protocol::{ActionResult, ActionResultReason, MessageId};
+use crate::protocol::{ActionResult, ActionResultReason, CitizenId, MessageId};
 
 const LOG_FILE_NAME: &str = "action_log.jsonl";
 const ROTATED_LOG_FILE_NAME: &str = "action_log.1.jsonl";
@@ -27,7 +27,7 @@ pub(crate) struct ActionLogRecord {
     /// When the runtime had the result
     pub(crate) completed_at: String,
     /// The citizen of the login that received the request
-    pub(crate) citizen_id: String,
+    pub(crate) citizen_id: CitizenId,
     pub(crate) request_id: MessageId,
     pub(crate) action_name: String,
     pub(crate) hold_milliseconds: Option<u32>,
@@ -85,7 +85,7 @@ mod tests {
     use chrono::{DateTime, Utc};
 
     use super::{ActionLog, ActionLogRecord};
-    use crate::protocol::{ActionResult, ActionResultReason, MessageId, to_iso_text};
+    use crate::protocol::{ActionResult, ActionResultReason, CitizenId, MessageId, to_iso_text};
     use crate::test_support::TemporaryFolder;
 
     fn record(action_name: &str) -> ActionLogRecord {
@@ -93,7 +93,7 @@ mod tests {
         ActionLogRecord {
             received_at: to_iso_text(time),
             completed_at: to_iso_text(time),
-            citizen_id: "clhaw95yi0000jr08ybuvy137".to_owned(),
+            citizen_id: CitizenId::parse("clhaw95yi0000jr08ybuvy137").unwrap(),
             request_id: MessageId::parse("0b9f8a52-6d3e-4c55-9b7a-2f1c4d8e6a10").unwrap(),
             action_name: action_name.to_owned(),
             hold_milliseconds: None,

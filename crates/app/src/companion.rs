@@ -15,7 +15,7 @@ use companion_core::login::{
     CredentialStoreError, IdentityError, LogOutError, Login, LoginError, LoginState, LoginStatus,
     SignedInIdentity, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
-use companion_core::protocol::{RelayCloseReason, RuntimeVersion};
+use companion_core::protocol::{CitizenId, RelayCloseReason, RuntimeVersion};
 use companion_core::runtime::{
     OlderEntriesRequestId, RuntimeCommand, RuntimeConfiguration, RuntimeHandle, RuntimeSnapshot,
 };
@@ -120,7 +120,7 @@ enum RuntimeSlot {
 }
 
 struct ActiveRuntime {
-    citizen_id: String,
+    citizen_id: CitizenId,
     handle: RuntimeHandle,
     snapshot: RuntimeSnapshot,
     _snapshot_task: Task<()>,

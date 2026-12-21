@@ -9,10 +9,9 @@ use std::path::Path;
 
 use chrono::{DateTime, SubsecRound, Utc};
 
-use super::storage::{
-    InvalidCitizenIdError, LoadProblem, LocalAccessFile, StoredRules, TurnedOnAtByType,
-};
+use super::storage::{LoadProblem, LocalAccessFile, StoredRules, TurnedOnAtByType};
 use crate::log_file::{EntryWindow, LogFileRules, RawMatch};
+use crate::protocol::CitizenId;
 
 /// What the relay told the program about the uploads
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,10 +88,10 @@ impl LocalAccessLayer {
     /// file.
     pub fn load(
         settings_folder: &Path,
-        citizen_id: &str,
+        citizen_id: &CitizenId,
         log_file_rules: &LogFileRules,
-    ) -> Result<(Self, Option<LoadProblem>), InvalidCitizenIdError> {
-        let file = LocalAccessFile::new(settings_folder, citizen_id)?;
+    ) -> (Self, Option<LoadProblem>) {
+        let file = LocalAccessFile::new(settings_folder, citizen_id);
         let oldest_type_by_type: HashMap<String, String> = log_file_rules
             .entry_types()
             .map(|(entry_type, oldest_type)| (entry_type.to_owned(), oldest_type.to_owned()))
@@ -122,7 +121,7 @@ impl LocalAccessLayer {
             reads_live_since: None,
             relay_state: RelayUploadState::Unknown,
         };
-        Ok((layer, problem))
+        (layer, problem)
     }
 
     fn rule_type(&self, entry_type: &str) -> Option<&str> {

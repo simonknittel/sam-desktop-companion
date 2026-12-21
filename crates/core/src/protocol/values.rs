@@ -16,6 +16,8 @@ pub(super) const MAXIMUM_TOKEN_LENGTH: usize = 4_096;
 
 pub(super) const MAXIMUM_RUNTIME_VERSION_LENGTH: usize = 64;
 
+const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
+
 /// The groups of hexadecimal digits of a UUID
 const UUID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
 
@@ -68,6 +70,15 @@ fn is_uuid(text: &str) -> bool {
 /// A UUID in lowercase letters, without a check of the version
 fn is_runtime_id(text: &str) -> bool {
     has_uuid_layout(text, is_lowercase_hexadecimal_digit)
+}
+
+/// Like the browser runtime: the file name of the local access layer
+/// contains the citizen id
+fn is_citizen_id(text: &str) -> bool {
+    (1..=MAXIMUM_CITIZEN_ID_LENGTH).contains(&text.len())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn is_runtime_version(text: &str) -> bool {
@@ -229,6 +240,20 @@ impl GrpcStreamId {
     /// A new random UUID (version 4) in lowercase letters
     pub fn generate() -> Self {
         Self(Uuid::new_v4().to_string())
+    }
+}
+
+checked_text!(
+    /// The id of a citizen of SAM: 1 to 100 ASCII letters, digits, `_` or
+    /// `-`. Its `Debug` output does not contain the id.
+    CitizenId,
+    "citizen id",
+    is_citizen_id
+);
+
+impl fmt::Debug for CitizenId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("CitizenId(..)")
     }
 }
 

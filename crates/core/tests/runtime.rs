@@ -26,7 +26,7 @@ use companion_core::channel::{ChannelStatus, RelayUrl};
 use companion_core::grpc::{GameTelemetryPassphrase, GrpcConnection, GrpcTimings};
 use companion_core::log_file::{EntryWindow, LogFileRules, create_log_entry_hash};
 use companion_core::protocol::{
-    ConnectorId, FeedEntryKey, MessageId, RelayCloseReason, RuntimeId, RuntimeVersion,
+    CitizenId, ConnectorId, FeedEntryKey, MessageId, RelayCloseReason, RuntimeId, RuntimeVersion,
     SharedDefinitions,
 };
 use companion_core::runtime::{
@@ -1053,7 +1053,7 @@ impl TestComputer {
         let handle = RuntimeHandle::spawn(
             RuntimeConfiguration {
                 settings_folder: self.root.join("settings"),
-                citizen_id: CITIZEN_ID.to_owned(),
+                citizen_id: CitizenId::parse(CITIZEN_ID).expect("a valid citizen id"),
                 runtime_id: RuntimeId::parse(RUNTIME_ID).expect("a valid runtime id"),
                 runtime_version: RuntimeVersion::parse("1.0.0").expect("a valid version"),
                 installation_folder,

@@ -41,7 +41,7 @@ use crate::local_access::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::{EntryWindow, LogFileReader, LogFileRules, RawMatch, list_log_files};
 use crate::protocol::{
     ActionResult, ActionResultContent, ActionResultReason, ActionRule, AnnounceContent,
-    AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, ConnectorId,
+    AnnouncedCapability, AnnouncedConnector, CapabilityId, CapabilityRule, CitizenId, ConnectorId,
     ConnectorRule, FeedEntriesContent, FeedEntriesSource, IsoDateTime, LocalAccessLayerSummary,
     LogEntry, SharedDefinitions, to_iso_text,
 };
@@ -414,7 +414,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         &configuration.settings_folder,
         &configuration.citizen_id,
         &rules,
-    )?;
+    );
     if let Some(problem) = &load_problem {
         // The display of the problem has no value of the file
         tracing::warn!(%problem, "the local access layer was not loaded");
@@ -564,7 +564,7 @@ struct RuntimeTask {
     actions: Actions,
     action_log: ActionLog,
     /// The citizen of the login, for the action log
-    citizen_id: String,
+    citizen_id: CitizenId,
 }
 
 impl RuntimeTask {

@@ -9,6 +9,7 @@ use super::storage::LoadProblem;
 use super::{LocalAccessLayer, RelayUploadState};
 use crate::log_file::RawMatch;
 use crate::log_file::test_support::rules;
+use crate::protocol::CitizenId;
 use crate::test_support::TemporaryFolder;
 
 const CITIZEN_ID: &str = "clhaw95yi0000jr08ybuvy137";
@@ -39,7 +40,11 @@ impl Computer {
     }
 
     fn load(&self) -> (LocalAccessLayer, Option<LoadProblem>) {
-        LocalAccessLayer::load(self.settings_folder.root(), CITIZEN_ID, &rules()).unwrap()
+        LocalAccessLayer::load(
+            self.settings_folder.root(),
+            &CitizenId::parse(CITIZEN_ID).unwrap(),
+            &rules(),
+        )
     }
 
     /// A run of the program after the `welcome` of the relay
@@ -98,7 +103,6 @@ fn uploads_the_lines_of_a_type_that_turns_on_later_only_from_that_time_also_of_i
 #[test]
 fn a_broken_file_gives_the_defaults_and_the_next_change_replaces_it() {
     let computer = Computer::new();
-    assert!(LocalAccessLayer::load(computer.settings_folder.root(), "../other", &rules()).is_err());
 
     fs::write(
         computer.file_path(),

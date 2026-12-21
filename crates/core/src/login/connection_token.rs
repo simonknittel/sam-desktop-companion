@@ -1,7 +1,6 @@
 //! The connection tokens of the runtime from the route of SAM, with the
 //! access token of the sign-in (see "Connection and tokens" of the concept)
 
-use std::fmt;
 use std::sync::Arc;
 
 use reqwest::StatusCode;
@@ -13,23 +12,15 @@ use super::oauth::AccessToken;
 use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
 use crate::http::read_body;
-use crate::local_access::is_valid_citizen_id;
-use crate::protocol::{ConnectionToken, RuntimeId};
+use crate::protocol::{CitizenId, ConnectionToken, RuntimeId};
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
 
 /// The citizen of the sign-in: the local access layer and the check of a
-/// changed citizen need the citizen id. Its `Debug` output does not contain
-/// the citizen id.
-#[derive(Clone, PartialEq, Eq)]
+/// changed citizen need the citizen id
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedInIdentity {
-    pub citizen_id: String,
-}
-
-impl fmt::Debug for SignedInIdentity {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("SignedInIdentity(..)")
-    }
+    pub citizen_id: CitizenId,
 }
 
 /// Why the citizen of the sign-in is not known. The variants have the
@@ -86,15 +77,11 @@ fn parse_answer(body: &[u8]) -> Option<AcceptedAnswer> {
         Some(relay_url) => Some(RelayUrl::parse(relay_url).ok()?),
         None => None,
     };
-    if !is_valid_citizen_id(&answer.citizen_id) {
-        return None;
-    }
+    let citizen_id = CitizenId::parse(&answer.citizen_id).ok()?;
 
     Some(AcceptedAnswer {
         grant: relay_url.map(|relay_url| ConnectionTokenGrant { token, relay_url }),
-        identity: SignedInIdentity {
-            citizen_id: answer.citizen_id,
-        },
+        identity: SignedInIdentity { citizen_id },
     })
 }
 
