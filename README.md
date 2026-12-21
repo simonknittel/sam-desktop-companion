@@ -13,7 +13,7 @@ A program for Windows and Linux that connects the Star Citizen game client with 
 - **Game actions:** while you permit it, you and the citizens with your grant can trigger the actions of your game from SAM, for example the lights. The program writes each request into a local log.
 - **All environments:** the program reads each environment of the Star Citizen folder (for example LIVE and PTU), and uploads the data of the environment that you play.
 - **Run in the background:** the program can start with the operating system and stay in the tray when you close its window.
-- **Notifications:** a notification of the operating system tells you when your sign-in ended.
+- **Notifications:** a notification of the operating system tells you when the program runs in the background for the first time, when your sign-in ended, and when an update is available or necessary.
 - **Links from SAM:** a link in SAM opens the window of the program.
 - **Updates:** the program finds a new release and installs it after your confirmation.
 
