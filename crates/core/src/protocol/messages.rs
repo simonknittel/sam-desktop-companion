@@ -108,6 +108,15 @@ impl AnnounceContent {
             .any(|connector| connector.id == connector_id && connector.version == version)
     }
 
+    /// The data of the connector leaves the machine (principle 2: a
+    /// connector without a rule does not)
+    pub fn is_connector_rule_on(&self, connector_id: ConnectorId) -> bool {
+        self.local_access_layer
+            .connector_rules
+            .iter()
+            .any(|rule| rule.connector_id == connector_id && rule.is_on)
+    }
+
     /// The capability leaves the machine (principle 2: a capability without
     /// a rule does not)
     pub fn is_capability_on(&self, capability_id: CapabilityId) -> bool {

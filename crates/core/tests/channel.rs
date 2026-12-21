@@ -724,8 +724,8 @@ async fn stops_the_grpc_frames_until_the_next_connection_after_a_block_that_is_n
 }
 
 /// The last frames before the end of the game go up at once. The relay service
-/// refuses the frames of a connector that is not in the announcement, thus
-/// the connector leaves the announcement after them.
+/// accepts them while the switch of the connector is on, also after the
+/// connector left the announcement.
 #[tokio::test]
 async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     let mut relay = FakeRelay::start(load_definitions()).await;
@@ -740,7 +740,12 @@ async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     assert_eq!(read_block(&upload), (0, vec![1]));
 
     let announcement = channel.stop_game().await;
-    // The game stops, and then the connection ends
+    connection
+        .receive()
+        .await
+        .assert_content("announce", announcement);
+    // The last block waits for the `ack` of the block before it, and then
+    // the connection ends
     connection.assert_no_message(SETTLE_TIME).await;
     drop(connection);
 
@@ -752,9 +757,6 @@ async fn the_last_grpc_frames_go_up_after_the_end_of_the_game() {
     let last_block = second_connection.receive().await;
     assert_eq!(read_block(&last_block), (0, vec![2]));
     assert_ne!(last_block.content["stream_id"], resend.content["stream_id"]);
-    second_connection.acknowledge(&last_block, None).await;
-    let last_announcement = second_connection.receive().await;
-    last_announcement.assert_content("announce", announcement);
 }
 
 /// At the end of the program, the block of the last seconds goes up. A relay
@@ -778,29 +780,6 @@ async fn the_open_grpc_block_goes_up_before_the_end_of_the_channel() {
         .await
         .expect("the end of the connection in time");
     assert!(matches!(end, Some(Ok(Message::Close(_)))));
-}
-
-/// The frames that are older than the buffer do not go up, and the connector
-/// leaves the announcement also without them
-#[tokio::test]
-async fn the_grpc_connector_leaves_the_announcement_when_the_last_frames_are_too_old() {
-    let buffer = Duration::from_secs(1);
-    let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |timings| timings.grpc_buffer_duration = buffer);
-    let old_time = Instant::now()
-        .checked_sub(buffer * 2)
-        .expect("the computer runs for 2 seconds");
-    let stream = TestStream::new();
-    let mut connection = channel.connect(&mut relay).await;
-    stream.send_frame(&channel, 1).await;
-    let upload = connection.receive().await;
-    stream.send_frame_of(&channel, 2, old_time).await;
-
-    let announcement = channel.stop_game().await;
-    connection.assert_no_message(SETTLE_TIME).await;
-    connection.acknowledge(&upload, None).await;
-    let last_announcement = connection.receive().await;
-    last_announcement.assert_content("announce", announcement);
 }
 
 /// The frames from the time without a connection stay on the computer when
@@ -887,9 +866,15 @@ async fn the_live_lane_sends_the_changed_frames_at_the_interval_of_the_relay_ser
 
     // Without a running game, there is no current value
     second_connection.set_live_lane(None).await;
-    channel.stop_game().await;
-    let last_block = second_connection.receive().await;
-    assert_eq!(read_block(&last_block), (0, vec![1, 2, 3, 4, 5, 6, 7]));
+    let announcement = channel.stop_game().await;
+    // The rate of the blocks can delay the last block after the announcement
+    let mut messages = [
+        second_connection.receive().await,
+        second_connection.receive().await,
+    ];
+    messages.sort_by_key(|message| message.message_type != "announce");
+    messages[0].assert_content("announce", announcement);
+    assert_eq!(read_block(&messages[1]), (0, vec![1, 2, 3, 4, 5, 6, 7]));
     second_connection.set_live_lane(Some(100)).await;
     second_connection.assert_no_message(SETTLE_TIME).await;
 }

@@ -17,12 +17,11 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 use crate::protocol::{
     AcknowledgementContent, AcknowledgementErrorCode, ActionRequestContent, ActionResultContent,
-    AnnounceContent, AnnouncedConnector, BinaryUpMessage, CapabilityId, ConnectionToken,
-    ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
-    FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent,
-    LiveLaneContent, MessageId, RelayCloseReason, RelayLimits, RuntimeId, RuntimeKind,
-    RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody,
-    parse_down_message,
+    AnnounceContent, BinaryUpMessage, CapabilityId, ConnectionToken, ConnectorId, DownMessageBody,
+    FeedEntriesContent, FeedEntriesSource, FeedEntryKey, FeedEntryKeysContent,
+    FeedEntryKeysRequestContent, HeartbeatContent, HelloContent, LiveLaneContent, MessageId,
+    RelayCloseReason, RelayLimits, RuntimeId, RuntimeKind, RuntimeVersion, SharedDefinitions,
+    TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
 use super::action_results::{ActionResultQueue, KeptResult};
@@ -569,8 +568,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn update_announcement(&mut self, announcement: AnnounceContent) {
-        let previous_announcement = self.current_announcement();
-        self.announcement = announcement;
+        let previous_announcement = std::mem::replace(&mut self.announcement, announcement);
         if !self.is_grpc_connector_in(&self.announcement) {
             // The game stopped: no more frame comes into the block, and the
             // block also has the frames of the live lane
@@ -579,7 +577,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         self.apply_access_change();
 
-        if self.current_announcement() != previous_announcement
+        if self.announcement != previous_announcement
             && self
                 .connection
                 .as_ref()
@@ -621,23 +619,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             ConnectorId::Grpc,
             self.definitions.connector(ConnectorId::Grpc).version,
         )
-    }
-
-    /// The announcement that the relay service gets. It keeps the gRPC
-    /// connector after the game stopped until the last frames went up: the
-    /// relay service refuses the blocks of a connector that is not in the
-    /// announcement.
-    fn current_announcement(&self) -> AnnounceContent {
-        let mut announcement = self.announcement.clone();
-        if self.grpc_blocks.has_blocks() && !self.is_grpc_connector_in(&announcement) {
-            let connector = self.definitions.connector(ConnectorId::Grpc);
-            announcement.connectors.push(AnnouncedConnector {
-                id: connector.id,
-                version: connector.version,
-                capabilities: Vec::new(),
-            });
-        }
-        announcement
     }
 
     /// Like `is_upload_permitted()`, with the local access layer at this time
@@ -751,34 +732,44 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    /// The relay service refuses the frames of a connector that is not in
-    /// the last announcement that it accepted
-    fn is_grpc_connector_acknowledged(&self) -> bool {
+    fn acknowledged_announcement(&self) -> Option<&AnnounceContent> {
         self.connection
             .as_ref()
             .and_then(|connection| connection.acknowledged_announcement.as_ref())
+    }
+
+    /// The relay service refuses the live frames of a connector that is not
+    /// in the last announcement that it accepted
+    fn is_grpc_connector_acknowledged(&self) -> bool {
+        self.acknowledged_announcement()
             .is_some_and(|announcement| self.is_grpc_connector_in(announcement))
     }
 
+    /// The relay service also accepts the blocks while the switch of the
+    /// connector is on, thus the last blocks go up after the end of the game
+    fn is_grpc_history_acknowledged(&self) -> bool {
+        self.acknowledged_announcement()
+            .is_some_and(|announcement| {
+                self.is_grpc_connector_in(announcement)
+                    || announcement.is_connector_rule_on(ConnectorId::Grpc)
+            })
+    }
+
     /// Removes the waiting blocks when the upload is not permitted now. Else
-    /// sends the oldest block when the acknowledged announcement contains the
-    /// connector, and the block before it has its `ack`. While the rate does
-    /// not permit it, the timer sends the block later.
+    /// sends the oldest block when the acknowledged announcement permits it,
+    /// and the block before it has its `ack`. While the rate does not permit
+    /// it, the timer sends the block later.
     fn send_grpc_blocks(&mut self) {
         self.grpc_upload_at = None;
         if !self.is_grpc_upload_permitted() {
             self.grpc_blocks.clear();
             self.clear_live_frames();
         }
-        if !self.grpc_blocks.has_blocks() {
-            self.announce_after_last_grpc_block();
-            return;
-        }
 
         let Some(block_at) = self.grpc_blocks.next_block_at() else {
             return;
         };
-        if !self.is_grpc_connector_acknowledged() {
+        if !self.is_grpc_history_acknowledged() {
             return;
         }
 
@@ -793,14 +784,12 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
         let Some(block) = self.grpc_blocks.take_next(now) else {
             // All blocks were older than the buffer
-            self.announce_after_last_grpc_block();
             return;
         };
         let message_id = MessageId::generate();
         let connector = self.definitions.connector(ConnectorId::Grpc);
         let Some(message) = block.to_message(message_id.clone(), connector, now, Utc::now()) else {
             tracing::warn!("the clock of the computer has a time that SAM cannot read");
-            self.announce_after_last_grpc_block();
             return;
         };
 
@@ -827,7 +816,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         let end = Instant::now() + LAST_GRPC_BLOCKS_TIMEOUT;
         while self.grpc_blocks.has_blocks()
-            && self.is_grpc_connector_acknowledged()
+            && self.is_grpc_history_acknowledged()
             && Instant::now() < end
         {
             let deadline = self.next_deadline();
@@ -840,22 +829,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             }
         }
         self.grpc_rate_limiter.set_burst_size(1);
-    }
-
-    /// The relay service can have an announcement that kept the gRPC connector
-    /// for the last blocks (see `current_announcement()`)
-    fn announce_after_last_grpc_block(&mut self) {
-        let announcement = self.current_announcement();
-        let is_different = self.connection.as_ref().is_some_and(|connection| {
-            connection.announce_retry_at.is_none()
-                && connection
-                    .acknowledged_announcement
-                    .as_ref()
-                    .is_some_and(|acknowledged| *acknowledged != announcement)
-        });
-        if is_different {
-            self.send_announcement();
-        }
     }
 
     /// The rule for a refused message. `rate_interval` is the interval of
@@ -1234,7 +1207,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// service does not count them as errors of its rate limit.
     fn send_announcement(&mut self) {
         let now = Instant::now();
-        let announcement = self.current_announcement();
+        let announcement = self.announcement.clone();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1255,7 +1228,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn handle_acknowledgement(&mut self, content: AcknowledgementContent) {
         let now = Instant::now();
-        let current_announcement = self.current_announcement();
         let Some(connection) = self.connection.as_mut() else {
             return;
         };
@@ -1296,7 +1268,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         {
             match error_code {
                 None => {
-                    let is_current = announcement == current_announcement;
+                    let is_current = announcement == self.announcement;
                     connection.acknowledged_announcement = Some(announcement);
                     if !is_current {
                         self.send_announcement();
