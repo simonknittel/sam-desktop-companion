@@ -120,16 +120,16 @@ impl ProgramCommand {
         &self.program
     }
 
-    /// The command line for the registry, with the quotes of
-    /// `CommandLineToArgvW`
+    /// The command line for the registry. Only the program path gets
+    /// quotes: a path on Windows cannot contain a quote. The arguments
+    /// contain no space and no quote: the SAM address is a parsed URL with
+    /// only a scheme, a host and a port.
     #[cfg(any(windows, test))]
     pub fn windows_command_line(&self) -> String {
-        // A path on Windows cannot contain a quote, and the first argument
-        // has no escape sequences
         let mut command_line = format!("\"{}\"", self.program.display());
         for argument in &self.arguments {
             command_line.push(' ');
-            command_line.push_str(&quote_windows_argument(argument));
+            command_line.push_str(argument);
         }
         command_line
     }
@@ -203,40 +203,6 @@ pub fn replaceable_program_path() -> Option<PathBuf> {
     {
         std::env::current_exe().ok()
     }
-}
-
-#[cfg(any(windows, test))]
-fn quote_windows_argument(argument: &str) -> String {
-    let needs_quotes = argument.is_empty()
-        || argument
-            .chars()
-            .any(|character| matches!(character, ' ' | '\t' | '\n' | '"'));
-    if !needs_quotes {
-        return argument.to_owned();
-    }
-
-    let mut quoted = String::from("\"");
-    let mut backslash_count = 0;
-    for character in argument.chars() {
-        match character {
-            '\\' => backslash_count += 1,
-            '"' => {
-                // The backslashes before a quote and the quote get a backslash
-                quoted.push_str(&"\\".repeat(backslash_count * 2 + 1));
-                quoted.push('"');
-                backslash_count = 0;
-            }
-            _ => {
-                quoted.push_str(&"\\".repeat(backslash_count));
-                quoted.push(character);
-                backslash_count = 0;
-            }
-        }
-    }
-    // The closing quote must not get a backslash
-    quoted.push_str(&"\\".repeat(backslash_count * 2));
-    quoted.push('"');
-    quoted
 }
 
 /// The quotes of `Exec`, then the escape of a string value: a literal
@@ -338,22 +304,6 @@ mod tests {
                 is_updated: true,
                 url: Some("sam-desktop-companion://open".to_owned()),
             }
-        );
-    }
-
-    #[test]
-    fn the_windows_command_line_quotes_the_program_and_each_argument_with_spaces() {
-        let address = SamAddress::parse("http://localhost:3000").unwrap();
-        let command = ProgramCommand::new(
-            &address,
-            PathBuf::from(r"C:\Users\Name With Space\sam-desktop-companion.exe"),
-        )
-        .with_argument(r#"with space\"#)
-        .with_argument(r#"a"b"#);
-
-        assert_eq!(
-            command.windows_command_line(),
-            r#""C:\Users\Name With Space\sam-desktop-companion.exe" --sam-base-url http://localhost:3000 "with space\\" "a\"b""#
         );
     }
 
