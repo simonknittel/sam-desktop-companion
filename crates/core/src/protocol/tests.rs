@@ -10,9 +10,7 @@ use super::parse::{
     MAXIMUM_ACTION_NAME_LENGTH, MAXIMUM_LIVE_INTERVAL_MILLISECONDS,
     MINIMUM_LIVE_INTERVAL_MILLISECONDS,
 };
-use super::values::{
-    MAXIMUM_ACTION_RESULT_REASON_LENGTH, MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH,
-};
+use super::values::{MAXIMUM_RUNTIME_VERSION_LENGTH, MAXIMUM_TOKEN_LENGTH};
 use super::{
     AcknowledgementErrorCode, ActionRequestContent, ActionResult, CHANNEL_PROTOCOL_VERSION,
     CapabilityId, ConnectorId, DownMessageBody, MessageId, RelayCloseReason, RuntimeKind,
@@ -328,11 +326,6 @@ fn the_limits_agree_with_the_json_schema() {
     assert_eq!(
         content_properties(&schema, "token_renewal")["token"]["maxLength"],
         MAXIMUM_TOKEN_LENGTH
-    );
-
-    assert_eq!(
-        content_properties(&schema, "action_result")["reason"]["anyOf"][0]["pattern"],
-        format!("^[a-z0-9_]{{1,{MAXIMUM_ACTION_RESULT_REASON_LENGTH}}}$")
     );
 
     let definitions = SharedDefinitions::load().expect("the definitions load");

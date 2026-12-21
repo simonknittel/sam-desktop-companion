@@ -1,5 +1,7 @@
 //! The messages of the protocol: the envelope and the content of each type
 
+use std::fmt;
+
 use serde::ser::SerializeStruct;
 use serde::{Serialize, Serializer};
 
@@ -10,8 +12,7 @@ use super::enums::{
     RuntimeKind, UpMessageType,
 };
 use super::values::{
-    ActionResultReason, ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId,
-    RuntimeVersion,
+    ConnectionToken, FeedEntryKey, IsoDateTime, MessageId, RuntimeId, RuntimeVersion,
 };
 
 /// The protocol version of the messages of this program. It is a part of
@@ -188,6 +189,66 @@ pub struct GameContext {
     /// `Version` of `build_manifest.id`, for example `4.10.201.48085`. The
     /// relay service selects the mapping of the fields with it.
     pub game_version: Option<String>,
+}
+
+/// Why an action request did not give `applied`: the reasons of the desktop
+/// companion of `ActionResultReason` of SAM (`actionRequests.ts`). Each text
+/// matches `^[a-z0-9_]{1,64}$` of the protocol.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionResultReason {
+    /// `refused`: the switch of the actions is off
+    ActionsOff,
+    /// `refused`: too many requests wait for the game
+    TooManyRequests,
+    /// `expired`: the time to live ended before the call
+    TimeToLiveEnded,
+    PassphraseMissing,
+    /// The game refused the passphrase
+    PassphraseWrong,
+    GameNotConnected,
+    GameNotAnswered,
+    ResponseNotValid,
+    /// The statuses 2 to 7 of `TriggerGameAction`
+    UnknownAction,
+    ActionMapInactive,
+    RateLimited,
+    Failed,
+    HoldNotAllowed,
+    Filtered,
+    /// A different status of `TriggerGameAction`: `status_<status>`
+    GameStatus(u64),
+    /// A gRPC status other than `OK` of the call: `grpc_status_<status>`
+    GrpcStatus(u32),
+}
+
+impl fmt::Display for ActionResultReason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let text = match self {
+            Self::ActionsOff => "actions_off",
+            Self::TooManyRequests => "too_many_requests",
+            Self::TimeToLiveEnded => "time_to_live_ended",
+            Self::PassphraseMissing => "passphrase_missing",
+            Self::PassphraseWrong => "passphrase_wrong",
+            Self::GameNotConnected => "game_not_connected",
+            Self::GameNotAnswered => "game_not_answered",
+            Self::ResponseNotValid => "response_not_valid",
+            Self::UnknownAction => "unknown_action",
+            Self::ActionMapInactive => "action_map_inactive",
+            Self::RateLimited => "rate_limited",
+            Self::Failed => "failed",
+            Self::HoldNotAllowed => "hold_not_allowed",
+            Self::Filtered => "filtered",
+            Self::GameStatus(status) => return write!(formatter, "status_{status}"),
+            Self::GrpcStatus(status) => return write!(formatter, "grpc_status_{status}"),
+        };
+        formatter.write_str(text)
+    }
+}
+
+impl Serialize for ActionResultReason {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// The answer of the runtime to an `action_request`. The relay service

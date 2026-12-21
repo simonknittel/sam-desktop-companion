@@ -85,5 +85,5 @@ The owner and the citizens with a grant of the owner can trigger the actions of 
   | An answer that is not valid | `failed` | `response_not_valid` |
 
 - The runtime does not send a hold time to the game when the request has none. It sends the hold time also for an action that is not holdable: the game then answers status 6 (`hold_not_allowed`).
-- The channel sends each `action_result` after an acknowledged `announce`, a maximum of 4 results at the same time. It keeps a result without an `ack` for 2 minutes, a maximum of 100 results, and sends it again after a reconnect. For a request with the same `request_id`, the runtime sends the result again for 2 minutes, without a second call to the game.
+- The channel sends each `action_result` after an acknowledged `announce`, a maximum of 4 results at the same time. It keeps a result without an `ack` for 2 minutes, a maximum of 100 results, and sends it again after a reconnect.
 - The runtime writes each request with its result into the local action log (see [Configuration](./configuration.md#action-log)). A failed write shows a note above the tabs. The diagnostics log gets the name of each action and its result, never the passphrase.

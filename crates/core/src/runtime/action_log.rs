@@ -104,7 +104,7 @@ mod tests {
             action_name: action_name.to_owned(),
             hold_milliseconds: None,
             result: ActionResult::Failed,
-            reason: Some(ActionResultReason::parse("rate_limited").unwrap()),
+            reason: Some(ActionResultReason::RateLimited),
         }
     }
 

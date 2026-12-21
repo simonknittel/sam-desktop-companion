@@ -1963,8 +1963,7 @@ fn read_action_log(computer: &TestComputer) -> Vec<Value> {
 
 /// The runtime applies an action of SAM only while the switch is on. It
 /// also sends a name to the game that the shared catalog does not have: only
-/// the game refuses it. A request that the relay service sends again gets
-/// the same result, and a request that waits too long expires. Each request
+/// the game refuses it. A request that waits too long expires. Each request
 /// goes into the action log.
 #[tokio::test]
 async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
@@ -2030,16 +2029,6 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         action_result("failed", Some("unknown_action"))
     );
 
-    // The same request again: the same result, without a second trigger
-    relay.request_action(&lights_on, "v_lights_on", None, 10_000);
-    relay
-        .wait_for(|record| record.action_results_of(&lights_on).len() == 2)
-        .await;
-    assert_eq!(
-        relay.record().action_results_of(&lights_on)[1],
-        action_result("applied", None)
-    );
-
     // The second request waits for the slow answer of the first one, and
     // its time to live ends
     game.change_state(|state| {
@@ -2068,7 +2057,7 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         ]
     );
 
-    // One line for each request, without the request that came again
+    // One line for each request
     let log = read_action_log(&computer);
     let summary: Vec<(&str, &str, Option<&str>)> = log
         .iter()

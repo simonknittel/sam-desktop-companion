@@ -29,9 +29,6 @@ const MAX_UUID: &str = "ffffffff-ffff-ffff-ffff-ffffffffffff";
 /// The length of the hexadecimal SHA-256 hash of a feed entry
 const FEED_ENTRY_KEY_LENGTH: usize = 64;
 
-/// `actionResultReasonSchema` of `protocol.ts`
-pub(super) const MAXIMUM_ACTION_RESULT_REASON_LENGTH: usize = 64;
-
 /// The length of a text in UTF-16 code units. Zod counts the length of a
 /// string in these units (`length` of a JavaScript string).
 pub(crate) fn utf16_length(text: &str) -> usize {
@@ -83,14 +80,6 @@ fn is_runtime_version(text: &str) -> bool {
 
 fn is_connection_token(text: &str) -> bool {
     (1..=MAXIMUM_TOKEN_LENGTH).contains(&utf16_length(text))
-}
-
-/// `^[a-z0-9_]{1,64}$`
-fn is_action_result_reason(text: &str) -> bool {
-    (1..=MAXIMUM_ACTION_RESULT_REASON_LENGTH).contains(&text.len())
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn is_feed_entry_key(text: &str) -> bool {
@@ -274,16 +263,6 @@ checked_text!(
     FeedEntryKey,
     "feed entry key",
     is_feed_entry_key
-);
-
-checked_text!(
-    /// Why an action request did not give `applied`, in snake_case, for
-    /// example `rate_limited` (a status of the game) or `actions_off` (the
-    /// local access layer)
-    #[derive(Debug)]
-    ActionResultReason,
-    "reason of an action result",
-    is_action_result_reason
 );
 
 checked_text!(

@@ -101,11 +101,11 @@ fn create_announcement(definitions: &SharedDefinitions) -> AnnounceContent {
     }
 }
 
-fn create_action_result(request_id: &MessageId, reason: &str) -> ActionResultContent {
+fn create_action_result(request_id: &MessageId, reason: ActionResultReason) -> ActionResultContent {
     ActionResultContent {
         request_id: request_id.clone(),
         result: ActionResult::Failed,
-        reason: Some(ActionResultReason::parse(reason).expect("a valid reason")),
+        reason: Some(reason),
     }
 }
 
@@ -884,7 +884,7 @@ async fn a_slow_connection_gets_only_the_newest_live_frames() {
         stream.send_frame(&channel, byte).await;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    let result = create_action_result(&MessageId::generate(), "rate_limited");
+    let result = create_action_result(&MessageId::generate(), ActionResultReason::RateLimited);
     channel
         .client
         .send_action_result(result.clone())
@@ -1236,7 +1236,7 @@ async fn gives_each_action_request_to_the_caller_and_sends_its_result_until_the_
     );
     assert!(request.received_at >= sent_at);
 
-    let result = create_action_result(&request_id, "rate_limited");
+    let result = create_action_result(&request_id, ActionResultReason::RateLimited);
     channel
         .client
         .send_action_result(result.clone())
@@ -1257,7 +1257,7 @@ async fn sends_an_action_result_without_an_ack_again_after_a_reconnect_and_a_tem
     let mut channel = TestChannel::spawn(&relay, |timings| timings.retry_delay = retry_delay);
     let mut connection = channel.connect(&mut relay).await;
 
-    let result = create_action_result(&MessageId::generate(), "game_not_connected");
+    let result = create_action_result(&MessageId::generate(), ActionResultReason::GameNotConnected);
     channel
         .client
         .send_action_result(result.clone())

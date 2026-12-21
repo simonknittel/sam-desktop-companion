@@ -1381,46 +1381,34 @@ impl RuntimeTask {
         &self,
         request: &ReceivedActionRequest,
         now: Instant,
-    ) -> Option<(ActionResult, &'static str)> {
+    ) -> Option<(ActionResult, ActionResultReason)> {
         let content = &request.content;
         let time_to_live = Duration::from_millis(u64::from(content.time_to_live_milliseconds));
         if now.saturating_duration_since(request.received_at) >= time_to_live {
-            return Some((ActionResult::Expired, "time_to_live_ended"));
+            return Some((ActionResult::Expired, ActionResultReason::TimeToLiveEnded));
         }
         if !lock(&self.layer).are_game_actions_on() {
-            return Some((ActionResult::Refused, "actions_off"));
+            return Some((ActionResult::Refused, ActionResultReason::ActionsOff));
         }
         if self.passphrase.borrow().is_none() {
-            return Some((ActionResult::Failed, "passphrase_missing"));
+            return Some((ActionResult::Failed, ActionResultReason::PassphraseMissing));
         }
         if self.is_passphrase_refused
             || self.grpc_state_value.connection == GrpcConnection::PassphraseWrong
         {
-            return Some((ActionResult::Failed, "passphrase_wrong"));
+            return Some((ActionResult::Failed, ActionResultReason::PassphraseWrong));
         }
         if self.grpc_state_value.connected_address.is_none() {
-            return Some((ActionResult::Failed, "game_not_connected"));
+            return Some((ActionResult::Failed, ActionResultReason::GameNotConnected));
         }
         None
     }
 
-    /// Each request gets one result. A request that the relay service sends
-    /// again gets the same result again.
+    /// Each request gets one result. The relay service sends each request
+    /// once.
     async fn handle_action_request(&mut self, request: ReceivedActionRequest) {
-        let now = Instant::now();
-        let request_id = &request.content.request_id;
-        if let Some(result) = self.actions.remembered_result(request_id, now) {
-            // The channel task stops only when the runtime drops its handle
-            let _ = self.channel.send_action_result(result).await;
-            return;
-        }
-        if self.actions.has_request(request_id) {
-            return;
-        }
-
-        if let Some((result, reason)) = self.check_action(&request, now) {
-            self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
-                .await;
+        if let Some((result, reason)) = self.check_action(&request, Instant::now()) {
+            self.complete_action(&request, result, Some(reason)).await;
             return;
         }
         if !self.actions.enqueue(request.clone()) {
@@ -1428,7 +1416,7 @@ impl RuntimeTask {
             self.complete_action(
                 &request,
                 ActionResult::Refused,
-                ActionResultReason::parse("too_many_requests").ok(),
+                Some(ActionResultReason::TooManyRequests),
             )
             .await;
             return;
@@ -1447,9 +1435,8 @@ impl RuntimeTask {
                 (checked, passphrase, self.grpc_state_value.connected_address)
             else {
                 let (result, reason) =
-                    checked.unwrap_or((ActionResult::Failed, "game_not_connected"));
-                self.complete_action(&request, result, ActionResultReason::parse(reason).ok())
-                    .await;
+                    checked.unwrap_or((ActionResult::Failed, ActionResultReason::GameNotConnected));
+                self.complete_action(&request, result, Some(reason)).await;
                 continue;
             };
 
@@ -1508,7 +1495,6 @@ impl RuntimeTask {
             result,
             reason,
         };
-        self.actions.remember(content.clone(), Instant::now());
 
         let now = Utc::now();
         let received_at = TimeDelta::from_std(request.received_at.elapsed())
@@ -1523,7 +1509,7 @@ impl RuntimeTask {
             action_name: request.content.action_name.clone(),
             hold_milliseconds: request.content.hold_milliseconds,
             result: content.result,
-            reason: content.reason.clone(),
+            reason: content.reason,
         };
         let action_log = self.action_log.clone();
         let written = tokio::task::spawn_blocking(move || action_log.append(&record)).await;

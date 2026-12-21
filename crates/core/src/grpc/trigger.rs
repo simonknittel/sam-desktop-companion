@@ -49,32 +49,28 @@ pub(crate) enum TriggerOutcome {
     ResponseNotValid,
 }
 
-/// A reason of the format of the protocol
-fn reason(text: &str) -> Option<ActionResultReason> {
-    ActionResultReason::parse(text).ok()
-}
-
 impl TriggerOutcome {
     /// The result for SAM (see "TriggerGameAction" of the concept)
     pub(crate) fn to_result(&self) -> (ActionResult, Option<ActionResultReason>) {
         let reason = match self {
             Self::Status(STATUS_OK) => return (ActionResult::Applied, None),
-            Self::Status(2) => reason("unknown_action"),
-            Self::Status(3) => reason("action_map_inactive"),
-            Self::Status(4) => reason("rate_limited"),
-            Self::Status(5) => reason("failed"),
-            Self::Status(6) => reason("hold_not_allowed"),
-            Self::Status(7) => reason("filtered"),
-            Self::Status(status) => reason(&format!("status_{status}")),
-            Self::Unauthenticated => reason("passphrase_wrong"),
-            Self::NotReached => reason("game_not_connected"),
-            Self::NotAnswered => reason("game_not_answered"),
-            Self::GrpcStatus(status) => {
-                reason(&format!("grpc_status_{status}")).or_else(|| reason("response_not_valid"))
-            }
-            Self::ResponseNotValid => reason("response_not_valid"),
+            Self::Status(2) => ActionResultReason::UnknownAction,
+            Self::Status(3) => ActionResultReason::ActionMapInactive,
+            Self::Status(4) => ActionResultReason::RateLimited,
+            Self::Status(5) => ActionResultReason::Failed,
+            Self::Status(6) => ActionResultReason::HoldNotAllowed,
+            Self::Status(7) => ActionResultReason::Filtered,
+            Self::Status(status) => ActionResultReason::GameStatus(*status),
+            Self::Unauthenticated => ActionResultReason::PassphraseWrong,
+            Self::NotReached => ActionResultReason::GameNotConnected,
+            Self::NotAnswered => ActionResultReason::GameNotAnswered,
+            Self::GrpcStatus(status) => status.parse().map_or(
+                ActionResultReason::ResponseNotValid,
+                ActionResultReason::GrpcStatus,
+            ),
+            Self::ResponseNotValid => ActionResultReason::ResponseNotValid,
         };
-        (ActionResult::Failed, reason)
+        (ActionResult::Failed, Some(reason))
     }
 }
 
@@ -242,7 +238,7 @@ mod tests {
     fn maps_the_statuses_of_the_game_to_the_reasons_of_the_result() {
         let reason = |outcome: TriggerOutcome| {
             let (result, reason) = outcome.to_result();
-            (result, reason.map(|reason| reason.as_str().to_owned()))
+            (result, reason.map(|reason| reason.to_string()))
         };
         assert_eq!(
             reason(TriggerOutcome::Status(1)),
