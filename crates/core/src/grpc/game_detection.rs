@@ -36,10 +36,6 @@ pub struct DetectedGame {
     /// that its check refuses: the header rule of the log files for the
     /// environment and the build, the shared definitions for the version.
     pub context: GameContext,
-    /// The environment folder whose `Game.log` changed last. None without an
-    /// environment folder with `Game.log`. It contains the name of the user:
-    /// do not write it into a log.
-    pub environment_folder: Option<PathBuf>,
 }
 
 /// Finds the game before each try of the connector
@@ -62,7 +58,6 @@ impl GameFinder {
         DetectedGame {
             address: self.default_address,
             context: GameContext::default(),
-            environment_folder: None,
         }
     }
 
@@ -98,7 +93,6 @@ impl GameFinder {
                     .version
                     .filter(|version| self.header_rule.game_version_check().accepts(version)),
             },
-            environment_folder: Some(environment_folder),
         }
     }
 }
@@ -157,7 +151,7 @@ fn read_build_manifest(environment_folder: &Path) -> BuildManifest {
 mod tests {
     use std::fs::File;
     use std::net::{Ipv4Addr, SocketAddr};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::time::{Duration, SystemTime};
 
     use super::{DetectedGame, GameFinder};
@@ -212,7 +206,6 @@ mod tests {
         environment: Option<&str>,
         build: Option<&str>,
         version: Option<&str>,
-        environment_folder: Option<PathBuf>,
     ) -> DetectedGame {
         DetectedGame {
             address: SocketAddr::new(DEFAULT_ADDRESS.ip(), port),
@@ -221,7 +214,6 @@ mod tests {
                 game_build: build.map(str::to_owned),
                 game_version: version.map(str::to_owned),
             },
-            environment_folder,
         }
     }
 
@@ -251,13 +243,7 @@ mod tests {
         let installation = folder.path("StarCitizen");
         assert_eq!(
             finder(Some(&installation)).find(),
-            game(
-                2944,
-                Some("PTU"),
-                Some("13248297"),
-                Some(VERSION),
-                Some(installation.join("PTU"))
-            )
+            game(2944, Some("PTU"), Some("13248297"), Some(VERSION))
         );
 
         // A `USER.cfg` without a port, the build as a number, and no version
@@ -270,13 +256,7 @@ mod tests {
         );
         assert_eq!(
             finder(Some(&installation)).find(),
-            game(
-                2942,
-                Some("LIVE"),
-                Some("13220821"),
-                None,
-                Some(installation.join("LIVE"))
-            )
+            game(2942, Some("LIVE"), Some("13220821"), None)
         );
     }
 
@@ -303,23 +283,17 @@ mod tests {
         let installation = folder.path("StarCitizen");
         assert_eq!(
             finder(Some(&installation)).find(),
-            game(
-                2945,
-                Some("TECH-PREVIEW"),
-                Some("13300001"),
-                Some(VERSION),
-                Some(installation.join("TECH-PREVIEW"))
-            )
+            game(2945, Some("TECH-PREVIEW"), Some("13300001"), Some(VERSION))
         );
     }
 
     #[test]
     fn without_an_environment_folder_the_game_has_the_default_port() {
         let folder = TemporaryFolder::new("game-detection");
-        assert_eq!(finder(None).find(), game(2942, None, None, None, None));
+        assert_eq!(finder(None).find(), game(2942, None, None, None));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, None, None, None)
+            game(2942, None, None, None)
         );
 
         // No environment folder has a `Game.log`
@@ -333,7 +307,7 @@ mod tests {
         );
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2942, None, None, None, None)
+            game(2942, None, None, None)
         );
     }
 
@@ -347,17 +321,15 @@ mod tests {
             Some("grpc.client.server.port = 2943"),
             &build_manifest("13220821 hotfix", "4.10.201-hotfix"),
         );
-        // The folder stays, for the row of the environment folder
-        let environment_folder = Some(folder.path("StarCitizen/Live Copy"));
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None, None, environment_folder.clone())
+            game(2943, None, None, None)
         );
 
         write_environment(&folder, "Live Copy", 0, None, "not JSON");
         assert_eq!(
             finder(Some(&folder.path("StarCitizen"))).find(),
-            game(2943, None, None, None, environment_folder)
+            game(2943, None, None, None)
         );
     }
 }

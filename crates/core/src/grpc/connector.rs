@@ -90,7 +90,6 @@ fn refused_end(grpc_status: Option<&str>) -> StreamEnd {
 fn publish(state: &watch::Sender<GrpcConnectorState>, connection: GrpcConnection) -> bool {
     let new_state = GrpcConnectorState {
         connection,
-        connected_folder: None,
         connected_address: None,
     };
     state.send_if_modified(|current| {
@@ -317,7 +316,6 @@ async fn read_stream(
                 tracing::info!("the gRPC connector is connected to the game");
                 output.state.send_modify(|current| {
                     current.connection = GrpcConnection::Connected;
-                    current.connected_folder = game.environment_folder.clone();
                     current.connected_address = Some(game.address);
                 });
             }

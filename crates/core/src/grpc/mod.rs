@@ -18,7 +18,6 @@ mod trigger;
 mod user_configuration;
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
 use std::time::Duration;
 
 pub(crate) use connector::{GrpcConnector, GrpcConnectorOutput};
@@ -148,11 +147,6 @@ pub enum GrpcConnection {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct GrpcConnectorState {
     pub(crate) connection: GrpcConnection,
-    /// The environment folder of the game of the connection. None while the
-    /// connector is not connected, or without an environment folder with
-    /// `Game.log`. It contains the name of the user: do not write it into a
-    /// log.
-    pub(crate) connected_folder: Option<PathBuf>,
     /// The address of the gRPC interface of the game of the connection, for
     /// `TriggerGameAction`. None while the connector is not connected.
     pub(crate) connected_address: Option<SocketAddr>,
