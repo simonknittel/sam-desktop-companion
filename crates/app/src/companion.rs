@@ -946,7 +946,7 @@ impl Companion {
         let login_run: TokioTask<Result<(), LoginError>> = tokio_bridge::spawn(cx, async move {
             let pending = login.start_log_in().await?;
             let manual_url =
-                (!pending.is_browser_started()).then(|| pending.authorize_url().to_owned());
+                (!pending.open_browser().await).then(|| pending.authorize_url().to_owned());
             let _ = manual_url_sender.send(manual_url);
             pending.finish().await
         });

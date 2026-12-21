@@ -7,7 +7,8 @@
 //!
 //! - [`Login::open`] reads the sign-in of the SAM address at the start, with
 //!   the values of [`LoginDefinitions::load`].
-//! - The UI starts a login with [`Login::start_log_in`], shows
+//! - The UI starts a login with [`Login::start_log_in`], opens the browser
+//!   with [`PendingLogin::open_browser`], shows
 //!   [`PendingLogin::authorize_url`] as a link when the browser did not
 //!   start, and waits for [`PendingLogin::finish`]. [`Login::state`] tells
 //!   each change.

@@ -186,19 +186,6 @@ impl StoreWriter {
     }
 }
 
-async fn open_browser(url: String) -> bool {
-    let started = tokio::time::timeout(
-        BROWSER_START_TIMEOUT,
-        tokio::task::spawn_blocking(move || open::that_detached(url)),
-    )
-    .await;
-    let is_started = matches!(started, Ok(Ok(Ok(()))));
-    if !is_started {
-        tracing::warn!("the system browser did not start");
-    }
-    is_started
-}
-
 pub(super) struct LoginInner {
     address: SamAddress,
     client: OAuthClient,
@@ -501,8 +488,8 @@ impl Login {
         self.inner.state.subscribe()
     }
 
-    /// Opens the consent page of SAM in the system browser and listens for
-    /// the redirect. A new login replaces a login that did not finish.
+    /// Listens for the redirect of the browser. A new login replaces a login
+    /// that did not finish.
     pub async fn start_log_in(&self) -> Result<PendingLogin, LoginError> {
         if self.inner.state.borrow().status == LoginStatus::SignedIn {
             return Err(LoginError::AlreadySignedIn);
@@ -530,14 +517,12 @@ impl Login {
         }
 
         tracing::info!("the login started");
-        let is_browser_started = open_browser(authorize_url.to_string()).await;
         Ok(PendingLogin {
             inner: Arc::clone(&self.inner),
             attempt,
             listener,
             secrets,
             authorize_url: authorize_url.into(),
-            is_browser_started,
         })
     }
 
@@ -566,7 +551,6 @@ pub struct PendingLogin {
     listener: LoopbackListener,
     secrets: AuthorizationSecrets,
     authorize_url: String,
-    is_browser_started: bool,
 }
 
 impl PendingLogin {
@@ -576,8 +560,20 @@ impl PendingLogin {
         &self.authorize_url
     }
 
-    pub fn is_browser_started(&self) -> bool {
-        self.is_browser_started
+    /// Opens the consent page of SAM in the system browser. False when the
+    /// browser did not start.
+    pub async fn open_browser(&self) -> bool {
+        let url = self.authorize_url.clone();
+        let started = tokio::time::timeout(
+            BROWSER_START_TIMEOUT,
+            tokio::task::spawn_blocking(move || open::that_detached(url)),
+        )
+        .await;
+        let is_started = matches!(started, Ok(Ok(Ok(()))));
+        if !is_started {
+            tracing::warn!("the system browser did not start");
+        }
+        is_started
     }
 
     /// Waits for the redirect at most `LOGIN_TIME_LIMIT`, and exchanges the
