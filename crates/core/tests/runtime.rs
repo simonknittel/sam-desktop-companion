@@ -784,6 +784,13 @@ async fn serve_trigger(
     };
     // The prefix of the framing: not compressed, and the length
     assert_eq!(request[0], 0);
+    assert_eq!(
+        usize::try_from(u32::from_be_bytes([
+            request[1], request[2], request[3], request[4]
+        ]))
+        .expect("a length"),
+        request.len() - 5
+    );
     let (status, delay) = {
         let mut state = state.lock().expect("the state of the game");
         state.triggers.push(decode_trigger(&request[5..]));

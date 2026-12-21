@@ -28,7 +28,12 @@ pub enum PassphraseNotValidError {
 /// A passphrase with a valid format. Its `Debug` output does not contain the
 /// passphrase. The same value for each copy.
 #[derive(Clone, PartialEq, Eq)]
-pub struct GameTelemetryPassphrase(Arc<str>);
+pub struct GameTelemetryPassphrase {
+    text: Arc<str>,
+    /// `Bearer <passphrase>`. HTTP/2 does not compress a sensitive value
+    /// into its header table.
+    authorization: HeaderValue,
+}
 
 impl GameTelemetryPassphrase {
     /// Removes the spaces and the line breaks around the text, for example
@@ -47,20 +52,22 @@ impl GameTelemetryPassphrase {
         {
             return Err(PassphraseNotValidError::Character);
         }
-        Ok(Self(Arc::from(text)))
+        let mut authorization = HeaderValue::from_str(&format!("Bearer {text}"))
+            .map_err(|_| PassphraseNotValidError::Character)?;
+        authorization.set_sensitive(true);
+        Ok(Self {
+            text: Arc::from(text),
+            authorization,
+        })
     }
 
     /// For the credential store only
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
     }
 
-    /// `Bearer <passphrase>`. HTTP/2 does not compress a sensitive value
-    /// into its header table.
-    pub(crate) fn authorization_value(&self) -> Option<HeaderValue> {
-        let mut value = HeaderValue::from_str(&format!("Bearer {}", self.0)).ok()?;
-        value.set_sensitive(true);
-        Some(value)
+    pub(crate) fn authorization_value(&self) -> HeaderValue {
+        self.authorization.clone()
     }
 }
 
@@ -79,10 +86,10 @@ mod tests {
         let passphrase = GameTelemetryPassphrase::parse(" amber-falcon-river\r\n").unwrap();
         assert_eq!(passphrase.as_str(), "amber-falcon-river");
         assert_eq!(
-            passphrase.authorization_value().unwrap(),
+            passphrase.authorization_value(),
             "Bearer amber-falcon-river"
         );
-        assert!(passphrase.authorization_value().unwrap().is_sensitive());
+        assert!(passphrase.authorization_value().is_sensitive());
         assert_eq!(format!("{passphrase:?}"), "GameTelemetryPassphrase(..)");
     }
 
