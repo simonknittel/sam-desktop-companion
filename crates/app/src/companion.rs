@@ -48,8 +48,7 @@ pub struct ProgramStart {
     pub settings_file: SettingsFile,
     pub settings: Settings,
     pub runtime_version: RuntimeVersion,
-    /// None when the shared definitions have no valid open URL
-    pub url_scheme: Option<UrlScheme>,
+    pub url_scheme: UrlScheme,
 }
 
 /// Why the runtime of the signed-in citizen does not run
@@ -149,7 +148,7 @@ pub struct Companion {
     settings: Settings,
     is_settings_save_failed: bool,
     runtime_version: RuntimeVersion,
-    url_scheme: Option<UrlScheme>,
+    url_scheme: UrlScheme,
     login: Login,
     login_state: LoginState,
     login_attempt: Option<LoginAttempt>,
@@ -779,7 +778,7 @@ impl Companion {
             return;
         }
         self.is_background_notification_pending = true;
-        let settings_url = self.url_scheme.as_ref().map(UrlScheme::settings_url);
+        let settings_url = self.url_scheme.settings_url();
         let shown = self.show_notification(Notification::BackgroundRun, settings_url, cx);
         cx.spawn(async move |this, cx| {
             let result = shown.await;
@@ -803,7 +802,7 @@ impl Companion {
     /// The state of the login changes only once for each ended sign-in. On
     /// Windows, a click opens the window.
     pub fn notify_sign_in_ended(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let open_url = self.url_scheme.open_url();
         let shown = self.show_notification(Notification::SignInEnded, open_url, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
@@ -823,7 +822,7 @@ impl Companion {
         }
         self.settings.update_notification_version = Some(version_text);
         self.save_settings();
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let open_url = self.url_scheme.open_url();
         let shown = self.show_notification(Notification::UpdateAvailable(version), open_url, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
@@ -837,7 +836,7 @@ impl Companion {
     /// service refuses a version only once for each run of the runtime. On
     /// Windows, a click opens the window with the button of the update.
     pub fn notify_update_necessary(&self, cx: &mut Context<Self>) {
-        let open_url = self.url_scheme.as_ref().map(UrlScheme::open_url);
+        let open_url = self.url_scheme.open_url();
         let shown = self.show_notification(Notification::UpdateNecessary, open_url, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
@@ -850,18 +849,13 @@ impl Companion {
     fn show_notification(
         &self,
         notification: Notification,
-        click_url: Option<String>,
+        click_url: String,
         cx: &mut Context<Self>,
     ) -> Task<std::io::Result<()>> {
         let address = self.address.clone();
         let settings_folder = self.settings_folder.path().to_path_buf();
         cx.background_spawn(async move {
-            notification::show(
-                notification,
-                &address,
-                &settings_folder,
-                click_url.as_deref(),
-            )
+            notification::show(notification, &address, &settings_folder, &click_url)
         })
     }
 

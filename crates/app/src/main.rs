@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_core::login::{Login, LoginDefinitions};
-use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
+use companion_core::protocol::RuntimeVersion;
 use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
     SingleCopyLockError, start_diagnostics_log,
@@ -66,7 +66,10 @@ enum StartProblem {
     NoAddress(SamAddressError),
     NoSettingsFolder,
     /// A different copy holds the lock of the settings folder
-    AlreadyRunning(SettingsFolder),
+    AlreadyRunning {
+        settings_folder: SettingsFolder,
+        window_request: Option<WindowRequest>,
+    },
     NotStarted,
 }
 
@@ -84,7 +87,7 @@ impl StartProblem {
             Self::NoSettingsFolder => {
                 "Der Ordner für die Einstellungen konnte nicht angelegt werden.".to_owned()
             }
-            Self::AlreadyRunning(_) => format!(
+            Self::AlreadyRunning { .. } => format!(
                 "Der {PROGRAM_NAME} läuft schon. Öffne ihn über sein Symbol im Infobereich der Taskleiste."
             ),
             Self::NotStarted => {
@@ -99,6 +102,7 @@ impl StartProblem {
 /// Keep it while the program runs
 struct PreparedProgram {
     start: ProgramStart,
+    window_request: Option<WindowRequest>,
     tokio: TokioRuntime,
     lock: SingleCopyLock,
     diagnostics_log: Option<DiagnosticsLog>,
@@ -109,11 +113,11 @@ struct PreparedProgram {
 /// selects a tab. Each other URL of the scheme (also a URL that a website
 /// changed) acts like a start without a URL. The program does not write a
 /// URL into the log.
-fn window_request(arguments: &Arguments, url_scheme: Option<&UrlScheme>) -> Option<WindowRequest> {
-    let is_settings_url = match (&arguments.url, url_scheme) {
-        (Some(argument), Some(url_scheme)) => url_scheme.is_settings_url(argument),
-        _ => false,
-    };
+fn window_request(arguments: &Arguments, url_scheme: &UrlScheme) -> Option<WindowRequest> {
+    let is_settings_url = arguments
+        .url
+        .as_deref()
+        .is_some_and(|argument| url_scheme.is_settings_url(argument));
     if is_settings_url {
         Some(WindowRequest::ShowSettings)
     } else if arguments.is_autostart {
@@ -123,11 +127,11 @@ fn window_request(arguments: &Arguments, url_scheme: Option<&UrlScheme>) -> Opti
     }
 }
 
-fn prepare(
-    arguments: &Arguments,
-    window_request: Option<WindowRequest>,
-    url_scheme: Option<UrlScheme>,
-) -> Result<PreparedProgram, StartProblem> {
+fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
+    // Before the lock: a second start gives its window request to the
+    // running copy
+    let url_scheme = UrlScheme::load().ok_or(StartProblem::NotStarted)?;
+    let window_request = window_request(arguments, &url_scheme);
     let address = match &arguments.base_url {
         Some(base_url) => SamAddress::parse(base_url),
         None => SamAddress::from_environment(),
@@ -138,7 +142,10 @@ fn prepare(
     let lock = match settings_folder.lock_single_copy() {
         Ok(lock) => lock,
         Err(SingleCopyLockError::AlreadyRunning) => {
-            return Err(StartProblem::AlreadyRunning(settings_folder));
+            return Err(StartProblem::AlreadyRunning {
+                settings_folder,
+                window_request,
+            });
         }
         Err(SingleCopyLockError::NotUsable(_)) => return Err(StartProblem::NotStarted),
     };
@@ -187,6 +194,7 @@ fn prepare(
             runtime_version,
             url_scheme,
         },
+        window_request,
         tokio,
         lock,
         diagnostics_log,
@@ -453,10 +461,7 @@ fn run_program(
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
-    match &program.url_scheme {
-        Some(url_scheme) => register_url_scheme(url_scheme.clone(), program.address.clone(), cx),
-        None => tracing::error!("the shared definitions have no valid open URL"),
-    }
+    register_url_scheme(program.url_scheme.clone(), program.address.clone(), cx);
     start_updater(program.address.clone(), is_updated, cx);
     let companion = cx.new(|cx| Companion::new(program, cx));
     cx.set_global(GlobalCompanion(companion.clone()));
@@ -549,15 +554,10 @@ fn show_start_problem(text: String) {
 
 fn main() {
     let arguments = Arguments::parse(std::env::args_os());
-    let url_scheme = SharedDefinitions::load()
-        .ok()
-        .as_ref()
-        .and_then(UrlScheme::new);
-    let window_request = window_request(&arguments, url_scheme.as_ref());
-
-    match prepare(&arguments, window_request, url_scheme) {
+    match prepare(&arguments) {
         Ok(PreparedProgram {
             start,
+            window_request,
             tokio,
             lock,
             diagnostics_log,
@@ -589,7 +589,11 @@ fn main() {
         }
         Err(problem) => {
             let text = problem.text();
-            if let StartProblem::AlreadyRunning(settings_folder) = problem {
+            if let StartProblem::AlreadyRunning {
+                settings_folder,
+                window_request,
+            } = problem
+            {
                 // A start with the operating system while the program runs
                 // already ends without a message
                 let Some(request) = window_request else {

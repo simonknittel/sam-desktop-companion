@@ -37,8 +37,11 @@ pub struct UrlScheme {
 }
 
 impl UrlScheme {
-    /// None when the open URL is not a URL of the scheme
-    pub fn new(definitions: &SharedDefinitions) -> Option<Self> {
+    /// From the shared definitions that are compiled into the program. None
+    /// when their open URL is not a URL of their scheme: a defect of the
+    /// program.
+    pub fn load() -> Option<Self> {
+        let definitions = SharedDefinitions::load().ok()?;
         let open_url = Url::parse(definitions.desktop_companion_open_url()).ok()?;
         if open_url.scheme() != definitions.desktop_companion_url_scheme() {
             return None;
@@ -237,14 +240,9 @@ mod tests {
 
     use super::*;
 
-    fn url_scheme() -> UrlScheme {
-        let definitions = SharedDefinitions::load().unwrap();
-        UrlScheme::new(&definitions).unwrap()
-    }
-
     #[test]
     fn only_the_settings_url_selects_a_tab() {
-        let url_scheme = url_scheme();
+        let url_scheme = UrlScheme::load().unwrap();
         let scheme = url_scheme.scheme().to_owned();
 
         for url in [
