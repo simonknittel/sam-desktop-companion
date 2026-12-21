@@ -5,14 +5,12 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::atomic_file::path_with_suffix;
+use crate::atomic_file::{path_with_suffix, retry_while_locked};
 
-/// Antivirus programs can lock a new file for a short time
 const RENAME_ATTEMPTS: u32 = 5;
 const RENAME_RETRY_DELAY: Duration = Duration::from_millis(500);
 
@@ -66,16 +64,7 @@ pub(crate) fn file_sha256(path: &Path) -> io::Result<String> {
 }
 
 fn rename_with_retries(from: &Path, to: &Path) -> io::Result<()> {
-    let mut attempt = 1;
-    loop {
-        match fs::rename(from, to) {
-            Err(error) if attempt < RENAME_ATTEMPTS && error.kind() != io::ErrorKind::NotFound => {
-                attempt += 1;
-                thread::sleep(RENAME_RETRY_DELAY);
-            }
-            result => return result,
-        }
-    }
+    retry_while_locked(RENAME_ATTEMPTS, RENAME_RETRY_DELAY, || fs::rename(from, to))
 }
 
 /// Replaces `program_file` with `new_file` from the same folder. After an
@@ -131,16 +120,9 @@ pub fn remove_leftover_files(program_file: &Path) -> io::Result<()> {
 #[cfg(windows)]
 fn remove_previous_program(program_file: &Path) -> io::Result<()> {
     let previous_program = previous_program_path(program_file);
-    let mut attempt = 1;
-    loop {
-        match remove_if_present(&previous_program) {
-            Err(_) if attempt < REMOVAL_ATTEMPTS => {
-                attempt += 1;
-                thread::sleep(REMOVAL_RETRY_DELAY);
-            }
-            result => return result,
-        }
-    }
+    retry_while_locked(REMOVAL_ATTEMPTS, REMOVAL_RETRY_DELAY, || {
+        remove_if_present(&previous_program)
+    })
 }
 
 #[cfg(test)]
