@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use url::Url;
 
+use super::credential_store::{CredentialStore, RefreshTokenStore};
 use super::pkce::{AuthorizationSecrets, create_code_challenge};
 use super::redirect::{AuthorizationError, RedirectCheck, check_redirect};
 use super::*;

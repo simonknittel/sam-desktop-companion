@@ -427,7 +427,7 @@ impl Login {
     }
 
     /// With a different store of the refresh token, for example in a test
-    pub async fn open_with_store(
+    pub(crate) async fn open_with_store(
         address: SamAddress,
         definitions: LoginDefinitions,
         store: Option<Arc<dyn RefreshTokenStore>>,

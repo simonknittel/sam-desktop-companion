@@ -31,8 +31,7 @@ mod tests;
 
 pub use connection_token::{HttpConnectionTokenSource, IdentityError, SignedInIdentity};
 pub use credential_store::{
-    CredentialStore, CredentialStoreError, RefreshTokenStore, load_game_telemetry_passphrase,
-    save_game_telemetry_passphrase,
+    CredentialStoreError, load_game_telemetry_passphrase, save_game_telemetry_passphrase,
 };
 pub use definitions::LoginDefinitions;
 pub use oauth::{SamRequestError, TokenRequestError};

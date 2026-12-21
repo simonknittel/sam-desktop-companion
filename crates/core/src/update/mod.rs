@@ -5,6 +5,8 @@
 
 mod manifest;
 mod program_file;
+#[cfg(test)]
+mod tests;
 mod version;
 
 use std::io;
@@ -16,12 +18,12 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::OnceCell;
 use url::Url;
 
-pub use manifest::{AvailableUpdate, KeyNotValidError, ManifestError, Platform, TrustedKeys};
+pub use manifest::{AvailableUpdate, KeyNotValidError, ManifestError};
 pub use program_file::remove_leftover_files;
 pub use version::ReleaseVersion;
 
 use crate::http::{client_builder, read_body};
-use manifest::{ReleaseFile, read_manifest};
+use manifest::{Platform, ReleaseFile, TrustedKeys, read_manifest};
 #[cfg(not(windows))]
 use program_file::copy_permissions;
 use program_file::{create_download_file, download_path, file_sha256, replace_program_file};
@@ -125,7 +127,7 @@ pub struct UpdateClient {
 
 impl UpdateClient {
     /// `base_url`: the folder of the release files
-    pub fn new(
+    fn new(
         mut base_url: Url,
         trusted_keys: TrustedKeys,
         platform: Platform,

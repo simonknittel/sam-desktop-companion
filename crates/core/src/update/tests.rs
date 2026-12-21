@@ -1,15 +1,11 @@
 //! The check and the installation of an update against a local web server.
 //!
 //! The fixtures have a signature of a test key: `minisign -S` with the
-//! secret key of `fixtures/update/test-key.pub`. The secret key is not in the
+//! secret key of `fixtures/test-key.pub`. The secret key is not in the
 //! repository. To change a fixture, make a new test key pair with
 //! `minisign -G -W`, replace `test-key.pub`, and sign each manifest again.
 //! `release-manifest.json.other-key.minisig` has the signature of a
 //! different key.
-
-// Always true for an integration test. Clippy then accepts `unwrap()` also
-// in the helper functions (see `clippy.toml`).
-#![cfg(test)]
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -17,9 +13,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use companion_core::update::{
-    CheckError, InstallError, ManifestError, Platform, ReleaseVersion, TrustedKeys, UpdateClient,
-};
 use futures_util::stream;
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, StreamBody};
@@ -31,18 +24,20 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use url::Url;
 
-const TEST_KEY: &str = include_str!("fixtures/update/test-key.pub");
-const MANIFEST: &str = include_str!("fixtures/update/release-manifest.json");
-const SIGNATURE: &str = include_str!("fixtures/update/release-manifest.json.minisig");
-const OTHER_KEY_SIGNATURE: &str =
-    include_str!("fixtures/update/release-manifest.json.other-key.minisig");
-const SCHEMA_2_MANIFEST: &str = include_str!("fixtures/update/release-manifest-schema-2.json");
-const SCHEMA_2_SIGNATURE: &str =
-    include_str!("fixtures/update/release-manifest-schema-2.json.minisig");
-const OTHER_PLATFORM_MANIFEST: &str =
-    include_str!("fixtures/update/release-manifest-other-platform.json");
+use super::{
+    CheckError, InstallError, ManifestError, Platform, ReleaseVersion, TrustedKeys, UpdateClient,
+};
+use crate::test_support::TemporaryFolder;
+
+const TEST_KEY: &str = include_str!("fixtures/test-key.pub");
+const MANIFEST: &str = include_str!("fixtures/release-manifest.json");
+const SIGNATURE: &str = include_str!("fixtures/release-manifest.json.minisig");
+const OTHER_KEY_SIGNATURE: &str = include_str!("fixtures/release-manifest.json.other-key.minisig");
+const SCHEMA_2_MANIFEST: &str = include_str!("fixtures/release-manifest-schema-2.json");
+const SCHEMA_2_SIGNATURE: &str = include_str!("fixtures/release-manifest-schema-2.json.minisig");
+const OTHER_PLATFORM_MANIFEST: &str = include_str!("fixtures/release-manifest-other-platform.json");
 const OTHER_PLATFORM_SIGNATURE: &str =
-    include_str!("fixtures/update/release-manifest-other-platform.json.minisig");
+    include_str!("fixtures/release-manifest-other-platform.json.minisig");
 
 /// The program file of the manifests: its size and its SHA-256 are in each
 /// manifest
@@ -116,26 +111,6 @@ fn create_response(file: Option<Vec<u8>>) -> Response<BoxBody<Bytes, Infallible>
     Response::new(BodyExt::boxed(StreamBody::new(frames)))
 }
 
-/// A folder in the temporary folder that the drop removes
-struct TemporaryFolder(PathBuf);
-
-impl TemporaryFolder {
-    fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "companion-core-update-{name}-{}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TemporaryFolder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
 #[tokio::test]
 async fn offers_only_a_newer_release_with_a_signature_of_a_trusted_key() {
     let releases = FakeReleases::start().await;
@@ -185,9 +160,9 @@ async fn offers_only_a_newer_release_with_a_signature_of_a_trusted_key() {
 /// On Linux, the program file is the AppImage, and it stays executable
 #[tokio::test]
 async fn replaces_the_program_file_only_with_the_file_of_the_manifest() {
-    let folder = TemporaryFolder::new("install");
+    let folder = TemporaryFolder::new("update-install");
     let platform = Platform::current().unwrap();
-    let program_file = folder.0.join(platform.file_name());
+    let program_file = folder.path(platform.file_name());
     fs::write(&program_file, CURRENT_PROGRAM).unwrap();
     #[cfg(unix)]
     {
@@ -202,7 +177,7 @@ async fn replaces_the_program_file_only_with_the_file_of_the_manifest() {
         let error = client.install(&program_file).await.unwrap_err();
         assert_eq!(fs::read(&program_file).unwrap(), CURRENT_PROGRAM);
         // Without the download
-        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(folder.root()).unwrap().count(), 1);
         error
     };
     let mut other_program = NEW_PROGRAM.to_vec();

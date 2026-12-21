@@ -30,7 +30,7 @@ pub struct CredentialStoreError;
 
 /// The storage of the refresh token of one SAM address. The methods block,
 /// thus the login calls them in a blocking thread.
-pub trait RefreshTokenStore: Send + Sync + 'static {
+pub(crate) trait RefreshTokenStore: Send + Sync + 'static {
     /// `None` when the store has no refresh token
     fn load(&self) -> Result<Option<String>, CredentialStoreError>;
     fn save(&self, refresh_token: &str) -> Result<(), CredentialStoreError>;
@@ -41,7 +41,7 @@ pub trait RefreshTokenStore: Send + Sync + 'static {
 /// The entry of a SAM address in the credential store of the operating
 /// system
 #[derive(Debug)]
-pub struct CredentialStore {
+pub(crate) struct CredentialStore {
     entry: Entry,
 }
 

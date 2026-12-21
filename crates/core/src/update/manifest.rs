@@ -43,7 +43,7 @@ pub struct KeyNotValidError;
 
 /// The operating system and the processor of a program file
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Platform {
+pub(super) enum Platform {
     WindowsX86_64,
     LinuxX86_64,
 }
@@ -79,7 +79,7 @@ impl Platform {
 
 /// The public keys that the program accepts for the signature of a manifest
 #[derive(Clone, Debug)]
-pub struct TrustedKeys(Vec<PublicKey>);
+pub(super) struct TrustedKeys(Vec<PublicKey>);
 
 impl TrustedKeys {
     /// The compiled-in keys of the releases
@@ -88,7 +88,7 @@ impl TrustedKeys {
     }
 
     /// Each text is the content of a `.pub` file of minisign
-    pub fn from_public_key_files(files: &[&str]) -> Result<Self, KeyNotValidError> {
+    pub(super) fn from_public_key_files(files: &[&str]) -> Result<Self, KeyNotValidError> {
         files
             .iter()
             .map(|file| PublicKey::decode(file).map_err(|_| KeyNotValidError))
