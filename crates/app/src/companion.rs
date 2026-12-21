@@ -770,8 +770,7 @@ impl Companion {
 
     /// Tells the owner with a notification of the operating system that the
     /// program runs in the background, only the first time. A failed
-    /// notification is tried again at the next run in the background. On
-    /// Windows, a click opens the settings URL.
+    /// notification is tried again at the next run in the background.
     pub fn notify_background_run(&mut self, cx: &mut Context<Self>) {
         if self.settings.background_notification_shown_at.is_some()
             || self.is_background_notification_pending
@@ -780,7 +779,7 @@ impl Companion {
         }
         self.is_background_notification_pending = true;
         let notification = Notification::BackgroundRun;
-        let shown = self.show_notification(notification, self.url_scheme.settings_url(), cx);
+        let shown = self.show_notification(notification, cx);
         cx.spawn(async move |this, cx| {
             let result = shown.await;
             let _ = this.update(cx, |companion, _| {
@@ -811,10 +810,9 @@ impl Companion {
         self.notify(Notification::UpdateAvailable(version), cx);
     }
 
-    /// Shows a notification of the operating system. On Windows, a click
-    /// opens the window.
+    /// A notification that did not show goes only into the log
     pub fn notify(&self, notification: Notification, cx: &mut Context<Self>) {
-        let shown = self.show_notification(notification, self.url_scheme.open_url(), cx);
+        let shown = self.show_notification(notification, cx);
         cx.spawn(async move |_, _| {
             if let Err(error) = shown.await {
                 tracing::warn!(%error, ?notification, "a notification did not show");
@@ -823,12 +821,13 @@ impl Companion {
         .detach();
     }
 
+    /// On Windows, a click opens the window
     fn show_notification(
         &self,
         notification: Notification,
-        click_url: String,
         cx: &mut Context<Self>,
     ) -> Task<std::io::Result<()>> {
+        let click_url = self.url_scheme.open_url();
         let address = self.address.clone();
         let settings_folder = self.settings_folder.path().to_path_buf();
         cx.background_spawn(async move {

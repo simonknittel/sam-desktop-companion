@@ -1,13 +1,7 @@
 //! The URL scheme of the desktop companion (decision 37 of the Remote Control
 //! Program): a link in SAM opens the window of the program. Each website can
-//! open such a link, thus a URL only shows the window:
-//!
-//! - the settings URL (the open URL of the shared definitions with the path
-//!   `/settings`) shows the window with the tab "Einstellungen". A click on
-//!   the notification of the first run in the background opens it on
-//!   Windows.
-//! - each other URL of the scheme, also the open URL, shows the window like
-//!   a start without a URL.
+//! open such a link, thus the program ignores the URL: each URL of the scheme
+//! shows the window like a start without a URL.
 //!
 //! The program registers the scheme for the user at each start. One scheme
 //! has one program: the last start wins, also for a different SAM address.
@@ -20,20 +14,10 @@ use url::Url;
 
 use crate::command_line::{ProgramCommand, display_name};
 
-/// The path of the settings URL after the path of the open URL
-const SETTINGS_PATH: &str = "/settings";
-
-/// The path without a trailing slash
-fn path_without_trailing_slash(url: &Url) -> &str {
-    let path = url.path();
-    path.strip_suffix('/').unwrap_or(path)
-}
-
-/// The URL scheme of the shared definitions with its settings URL
+/// The URL scheme of the shared definitions with its open URL
 #[derive(Clone, Debug)]
 pub struct UrlScheme {
     open_url: Url,
-    settings_url: Url,
 }
 
 impl UrlScheme {
@@ -43,18 +27,8 @@ impl UrlScheme {
     pub fn load() -> Option<Self> {
         let definitions = SharedDefinitions::load().ok()?;
         let open_url = Url::parse(definitions.desktop_companion_open_url()).ok()?;
-        if open_url.scheme() != definitions.desktop_companion_url_scheme() {
-            return None;
-        }
-        let mut settings_url = open_url.clone();
-        settings_url.set_path(&format!(
-            "{}{SETTINGS_PATH}",
-            path_without_trailing_slash(&open_url)
-        ));
-        Some(Self {
-            open_url,
-            settings_url,
-        })
+        (open_url.scheme() == definitions.desktop_companion_url_scheme())
+            .then_some(Self { open_url })
     }
 
     pub fn scheme(&self) -> &str {
@@ -63,22 +37,6 @@ impl UrlScheme {
 
     pub fn open_url(&self) -> String {
         self.open_url.to_string()
-    }
-
-    pub fn settings_url(&self) -> String {
-        self.settings_url.to_string()
-    }
-
-    /// True for the settings URL, also with a trailing slash. A different
-    /// host, a different path, a query or a fragment makes it a different
-    /// URL.
-    pub fn is_settings_url(&self, argument: &str) -> bool {
-        let Ok(mut url) = Url::parse(argument.trim()) else {
-            return false;
-        };
-        let path = path_without_trailing_slash(&url).to_owned();
-        url.set_path(&path);
-        url == self.settings_url
     }
 
     /// Registers the scheme for the user, without the rights of an
@@ -241,39 +199,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_settings_url_selects_a_tab() {
-        let url_scheme = UrlScheme::load().unwrap();
-        let scheme = url_scheme.scheme().to_owned();
-
-        for url in [
-            format!("{scheme}://open/settings"),
-            format!("{scheme}://open/settings/"),
-            format!("{}://open/settings", scheme.to_uppercase()),
-            url_scheme.settings_url(),
-        ] {
-            assert!(url_scheme.is_settings_url(&url), "{url}");
-        }
-
-        for other in [
-            format!("{scheme}://open"),
-            format!("{scheme}://open/settings/start"),
-            format!("{scheme}://open/settings?tab=1"),
-            format!("{scheme}://open/settings#start"),
-            format!("{scheme}://open/Settings"),
-            format!("{scheme}://open/settingsx"),
-            format!("{scheme}://open/settings//"),
-            format!("{scheme}://settings"),
-            format!("{scheme}://user@open/settings"),
-            format!("{scheme}://open:1/settings"),
-            format!("{scheme}:open/settings"),
-            "https://open/settings".to_owned(),
-            "not a URL".to_owned(),
-        ] {
-            assert!(!url_scheme.is_settings_url(&other), "{other}");
-        }
-    }
-
-    #[test]
     fn the_scheme_handler_starts_the_program_with_the_url() {
         let address = SamAddress::parse("http://localhost:3000").unwrap();
         let windows_command = ProgramCommand::new(&address, PathBuf::from(r"C:\Programs\sam.exe"));
@@ -285,7 +210,7 @@ mod tests {
         );
         assert_eq!(
             desktop_entry(
-                "sam-desktop-companion",
+                UrlScheme::load().unwrap().scheme(),
                 &display_name(&address),
                 &linux_command
             ),

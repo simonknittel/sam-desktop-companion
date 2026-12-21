@@ -32,15 +32,13 @@ pub struct Arguments {
     pub is_autostart: bool,
     pub base_url: Option<String>,
     pub is_updated: bool,
-    /// The first argument without `--`: the URL of a link (see
-    /// `url_scheme`). Do not write it into a log: a website gives it.
-    pub url: Option<String>,
 }
 
 impl Arguments {
-    /// Ignores unknown arguments and arguments that are not valid Unicode.
-    /// The parse stops at the URL: the entries of the operating system put
-    /// it last, and on Windows a URL with a quote adds arguments after it.
+    /// Ignores unknown arguments. The parse stops at the first argument
+    /// without `--` (the URL of a link, see `url_scheme`) and at an argument
+    /// that is not valid Unicode. The entries of the operating system put the
+    /// URL last, and on Windows a URL with a quote adds arguments after it.
     pub fn parse(arguments: impl IntoIterator<Item = OsString>) -> Self {
         let mut parsed = Self::default();
         let mut arguments = arguments.into_iter().skip(1);
@@ -52,10 +50,7 @@ impl Arguments {
                     parsed.base_url = arguments.next().and_then(|value| value.into_string().ok());
                 }
                 Some(value) if value.starts_with("--") => {}
-                url => {
-                    parsed.url = url.map(str::to_owned);
-                    break;
-                }
+                _ => break,
             }
         }
         parsed
@@ -302,7 +297,6 @@ mod tests {
                 is_autostart: false,
                 base_url: Some("http://localhost:3000".to_owned()),
                 is_updated: true,
-                url: Some("sam-desktop-companion://open".to_owned()),
             }
         );
     }

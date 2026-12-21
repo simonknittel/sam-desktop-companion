@@ -25,7 +25,7 @@ use crate::texts::UPDATE_NECESSARY_TEXT;
 pub enum Notification {
     /// The first run in the background: the window closed, or the program
     /// started with the operating system, each while the run in the tray is
-    /// on. A click opens the tab "Einstellungen" (Windows).
+    /// on. A click opens the window (Windows).
     BackgroundRun,
     /// The sign-in ended while the window was closed. A click opens the
     /// window (Windows).
