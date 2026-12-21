@@ -37,7 +37,7 @@ const MAXIMUM_REQUEST_BYTES: usize = 64 * 1024;
 /// Each local program can connect to the port. A browser opens up to 6
 /// connections to one host. The listener closes each connection above the
 /// limit at once.
-pub(super) const MAXIMUM_CONNECTIONS: usize = 16;
+const MAXIMUM_CONNECTIONS: usize = 16;
 
 /// After an error of `accept()`, for example with too many open files
 const ACCEPT_ERROR_DELAY: Duration = Duration::from_millis(100);

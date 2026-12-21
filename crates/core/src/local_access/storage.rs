@@ -17,14 +17,8 @@ use crate::text_file::read_small_file;
 /// A file of a different version gives the defaults
 const STORAGE_VERSION: u32 = 1;
 
-/// Far above the number of log entry types (50 in 2026-11)
-const MAXIMUM_STORED_TYPE_RULES: usize = 1_000;
-
-/// The longest type has 33 characters
-const MAXIMUM_TYPE_LENGTH: usize = 100;
-
-/// Far above a file with the maximum number of rules (about 100 KB), so
-/// that a broken file cannot fill the memory
+/// Far above a file with all log entry types (about 5 KB), so that a
+/// broken file cannot fill the memory. The layer ignores the unknown types.
 const MAXIMUM_FILE_BYTES: u64 = 1024 * 1024;
 
 const MAXIMUM_CITIZEN_ID_LENGTH: usize = 100;
@@ -150,17 +144,11 @@ fn validate(stored: StoredFile) -> Result<StoredRules, LoadProblem> {
     if stored.version != STORAGE_VERSION {
         return Err(LoadProblem::InvalidValue("version"));
     }
-    if stored.log_entry_types.len() > MAXIMUM_STORED_TYPE_RULES {
-        return Err(LoadProblem::InvalidValue("log_entry_types"));
-    }
 
     let turned_on_at_by_type = stored
         .log_entry_types
         .into_iter()
         .map(|rule| {
-            if rule.entry_type.len() > MAXIMUM_TYPE_LENGTH {
-                return Err(LoadProblem::InvalidValue("type"));
-            }
             Ok((
                 rule.entry_type,
                 to_time(&rule.turned_on_at, "turned_on_at")?,

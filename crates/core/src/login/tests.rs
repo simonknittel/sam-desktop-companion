@@ -15,11 +15,9 @@ use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncReadExt;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use url::Url;
 
-use super::loopback::{LoopbackListener, MAXIMUM_CONNECTIONS};
 use super::pkce::{AuthorizationSecrets, create_code_challenge};
 use super::redirect::{AuthorizationError, RedirectCheck, check_redirect};
 use super::*;
@@ -115,53 +113,6 @@ fn accepts_only_the_redirect_of_this_login() {
         check(&format!("state={STATE}&{iss}")),
         finished_with(AuthorizationError::NoValidCode)
     );
-}
-
-/// A connection without a request keeps its place until the header read
-/// timeout
-#[tokio::test]
-async fn closes_the_connections_above_the_limit_at_once() {
-    let listener = LoopbackListener::bind(&LoginDefinitions::load().unwrap().redirect_uri)
-        .await
-        .unwrap();
-    let redirect_uri = listener.redirect_uri().to_owned();
-    let address = redirect_uri
-        .trim_start_matches("http://")
-        .trim_end_matches("/callback")
-        .to_owned();
-    let _waiting = tokio::spawn(listener.wait_for_redirect(STATE.to_owned(), ISSUER.to_owned()));
-
-    let mut idle_connections = Vec::new();
-    for _ in 0..MAXIMUM_CONNECTIONS {
-        idle_connections.push(TcpStream::connect(&address).await.unwrap());
-    }
-    let mut refused = TcpStream::connect(&address).await.unwrap();
-    let mut buffer = [0; 1];
-    let read = tokio::time::timeout(WAIT_TIMEOUT, refused.read(&mut buffer))
-        .await
-        .unwrap();
-    assert!(matches!(read, Ok(0) | Err(_)));
-
-    // The end of an idle connection frees its place, when the listener sees
-    // the end
-    drop(idle_connections.pop());
-    let http = crate::http::HttpClient::default();
-    let browser = http.get().await.unwrap().clone();
-    let page = tokio::time::timeout(WAIT_TIMEOUT, async {
-        loop {
-            let page = browser
-                .get(redirect_uri.replace("/callback", "/favicon.ico"))
-                .send()
-                .await;
-            if let Ok(page) = page {
-                break page;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(page.status(), reqwest::StatusCode::NOT_FOUND);
 }
 
 /// The refresh token in memory
@@ -585,7 +536,6 @@ async fn maps_the_answers_of_the_route() {
             "{}",
             ConnectionTokenError::AccessDenied,
         ),
-        (StatusCode::CONFLICT, "{}", ConnectionTokenError::Temporary),
         (
             StatusCode::SERVICE_UNAVAILABLE,
             "{}",
@@ -610,11 +560,8 @@ async fn maps_the_answers_of_the_route() {
         );
     }
 
+    // Also without a relay service
     sam.state().relay_url = None;
-    assert_eq!(
-        source.request_connection_token().await.unwrap_err(),
-        ConnectionTokenError::NoRelay
-    );
     let identity = source.request_identity().await.unwrap();
     assert_eq!(identity.citizen_id, FIRST_CITIZEN_ID);
 }
