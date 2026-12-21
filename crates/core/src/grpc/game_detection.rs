@@ -20,7 +20,7 @@ use crate::log_file::{
     list_environment_folders,
 };
 use crate::protocol::GameContext;
-use crate::text_file::{read_small_file, split_byte_order_mark};
+use crate::text_file::{read_small_file, strip_byte_order_mark};
 
 /// Far above the size of a `build_manifest.id` (approximately 400 bytes)
 const MAXIMUM_BUILD_MANIFEST_BYTES: u64 = 64 * 1024;
@@ -132,8 +132,7 @@ fn read_build_manifest(environment_folder: &Path) -> BuildManifest {
     ) else {
         return BuildManifest::default();
     };
-    let (_, json) = split_byte_order_mark(&file);
-    let Ok(manifest) = serde_json::from_slice::<Value>(json) else {
+    let Ok(manifest) = serde_json::from_slice::<Value>(strip_byte_order_mark(&file)) else {
         return BuildManifest::default();
     };
     let data = &manifest["Data"];

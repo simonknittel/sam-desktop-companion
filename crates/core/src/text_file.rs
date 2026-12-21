@@ -7,14 +7,11 @@ use std::io::{self, Read};
 use std::path::Path;
 
 /// The byte order mark of UTF-8
-pub(crate) const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
+const BYTE_ORDER_MARK: &[u8] = b"\xEF\xBB\xBF";
 
-/// The byte order mark of UTF-8 and the rest of the file
-pub(crate) fn split_byte_order_mark(file: &[u8]) -> (&[u8], &[u8]) {
-    match file.strip_prefix(BYTE_ORDER_MARK) {
-        Some(text) => (BYTE_ORDER_MARK, text),
-        None => (&[], file),
-    }
+/// The bytes without a byte order mark of UTF-8 at their start
+pub(crate) fn strip_byte_order_mark(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(bytes)
 }
 
 /// Reads a small file in full. A larger file gives an error of the kind

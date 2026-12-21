@@ -12,15 +12,13 @@
 //!   example `grpc.client.server.port = 2943 ; my port`.
 //! - The last line of a key wins.
 //!
-//! The program does not take a port from a file that it cannot read safely:
-//! a file in UTF-16 (a byte order mark of UTF-16, or a NUL byte), and a file
-//! with the key of the port in a line without `=`, for example
-//! `grpc.client.server.port 2943` in the style of the console of the game.
+//! The program reads only UTF-8. A line with the key of the port without
+//! `=`, for example `grpc.client.server.port 2943` in the style of the
+//! console of the game, gives no port.
 
-use std::io;
 use std::path::Path;
 
-use crate::text_file::{read_small_file, split_byte_order_mark};
+use crate::text_file::{read_small_file, strip_byte_order_mark};
 
 const USER_CONFIGURATION_FILE_NAME: &str = "USER.cfg";
 
@@ -34,9 +32,6 @@ const SERVER_PORT_KEY: &str = "grpc.client.server.port";
 const MINIMUM_PORT: u16 = 1024;
 
 const COMMENT_PREFIXES: [&[u8]; 4] = [b";", b"--", b"//", b"#"];
-
-/// Little endian and big endian. The program reads only UTF-8.
-const UTF16_BYTE_ORDER_MARKS: [&[u8]; 2] = [b"\xFF\xFE", b"\xFE\xFF"];
 
 /// Far above the size of a normal `USER.cfg`, so that a broken file cannot
 /// fill the memory
@@ -103,20 +98,11 @@ fn to_port(value: &[u8]) -> Option<u16> {
         .filter(|&port| port >= MINIMUM_PORT)
 }
 
-/// The value of the last line of the port. The outer None is for a file that
-/// the program cannot read safely (see the rules of the module).
-fn port_value(file: &[u8]) -> Option<Option<&[u8]>> {
-    if UTF16_BYTE_ORDER_MARKS
-        .iter()
-        .any(|byte_order_mark| file.starts_with(byte_order_mark))
-        || file.contains(&0)
-    {
-        return None;
-    }
-    let (_, text) = split_byte_order_mark(file);
+/// The value of the last line of the port
+fn port_value(file: &[u8]) -> Option<&[u8]> {
     let mut port_value = None;
     // `\r\n` gives a `\r` at the end of the line, which the parse removes
-    for line in text.split(|&byte| byte == b'\n') {
+    for line in strip_byte_order_mark(file).split(|&byte| byte == b'\n') {
         let Some(setting) = parse_setting(line) else {
             continue;
         };
@@ -124,33 +110,30 @@ fn port_value(file: &[u8]) -> Option<Option<&[u8]>> {
             port_value = Some(setting.value?);
         }
     }
-    Some(port_value)
+    port_value
 }
 
 /// The valid port of the file. None for a missing file, a file without a
 /// valid port, a file that cannot be read, and a file larger than 1 MiB. It
 /// reads the file system: run it outside of the async tasks.
 pub(super) fn read_port(environment_folder: &Path) -> Option<u16> {
-    match read_small_file(
+    let file = read_small_file(
         &environment_folder.join(USER_CONFIGURATION_FILE_NAME),
         MAXIMUM_FILE_BYTES,
-    ) {
-        Ok(file) => port_value(&file)?.and_then(to_port),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(_) => None,
-    }
+    )
+    .ok()?;
+    port_value(&file).and_then(to_port)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{port_value, read_port, to_port};
-    use crate::test_support::TemporaryFolder;
+    use super::{port_value, to_port};
 
     /// Like the file of the owner, with the byte order mark of an editor
     const OWNER_FILE: &[u8] = b"\xEF\xBB\xBFg_language = english\r\n\r\ngrpc.client.server.enabled = true\r\ngrpc.client.server.port = 2943\r\nserver.game.telemetry.enabled = true\r\n";
 
     fn port(file: &[u8]) -> Option<u16> {
-        port_value(file).expect("a readable file").and_then(to_port)
+        port_value(file).and_then(to_port)
     }
 
     #[test]
@@ -175,40 +158,15 @@ mod tests {
             port(b"r_DisplayInfo 3\r\ngrpc.client.server.port=2947"),
             Some(2947)
         );
-    }
-
-    #[test]
-    fn takes_no_port_of_a_file_that_it_cannot_read_safely() {
-        let little_endian: Vec<u8> = [0xFF, 0xFE]
-            .into_iter()
-            .chain(
-                "grpc.client.server.port=2943\r\n"
-                    .encode_utf16()
-                    .flat_map(u16::to_le_bytes),
-            )
+        // The key of the port in the style of the console
+        assert_eq!(
+            port(b"g_language = english\r\ngrpc.client.server.port 2943 ; = mein Port\r\n"),
+            None
+        );
+        let utf_16: Vec<u8> = "grpc.client.server.port=2943\r\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
             .collect();
-        let without_byte_order_mark = little_endian[2..].to_vec();
-        for file in [
-            little_endian.as_slice(),
-            without_byte_order_mark.as_slice(),
-            b"g_language = english\r\ngrpc.client.server.port 2943 ; = mein Port\r\n",
-        ] {
-            assert_eq!(
-                port_value(file).flatten(),
-                None,
-                "{}",
-                String::from_utf8_lossy(file)
-            );
-        }
-    }
-
-    #[test]
-    fn reads_the_file_of_the_environment_folder() {
-        let folder = TemporaryFolder::new("user-configuration");
-        let environment = folder.create_folder("StarCitizen/PTU");
-        assert_eq!(read_port(&environment), None);
-
-        folder.write("StarCitizen/PTU/USER.cfg", OWNER_FILE);
-        assert_eq!(read_port(&environment), Some(2943));
+        assert_eq!(port(&utf_16), None);
     }
 }

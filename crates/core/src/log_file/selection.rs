@@ -10,7 +10,7 @@ use chrono::{
 
 use super::iso_date::find_timestamp_at_start;
 use super::reader::LogFile;
-use crate::text_file::BYTE_ORDER_MARK;
+use crate::text_file::strip_byte_order_mark;
 
 /// The file system does not tell the exact time span of a session. After a
 /// crash, the time of the last change was up to 59 minutes older than the
@@ -148,7 +148,7 @@ fn system_time_to_utc(time: SystemTime) -> Option<DateTime<Utc>> {
 /// same failure for its lines.
 fn read_session_start_from_content(file: &impl LogFile) -> Option<DateTime<Utc>> {
     let bytes = file.read_bytes(0..FIRST_LINE_BYTE_COUNT).ok()?;
-    let content = String::from_utf8_lossy(bytes.strip_prefix(BYTE_ORDER_MARK).unwrap_or(&bytes));
+    let content = String::from_utf8_lossy(strip_byte_order_mark(&bytes));
     let iso_date = find_timestamp_at_start(&content)?;
     DateTime::parse_from_rfc3339(iso_date)
         .ok()
