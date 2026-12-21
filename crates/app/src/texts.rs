@@ -267,7 +267,7 @@ pub fn login_error_text(error: &LoginError) -> &'static str {
         | LoginError::TokenRequest(TokenRequestError::Request(error)) => {
             sam_request_error_text(*error)
         }
-        LoginError::RandomNotAvailable(_) | LoginError::ListenerNotAvailable => {
+        LoginError::NotStartable => {
             "Die Anmeldung konnte auf diesem Rechner nicht gestartet werden. Starte den SAM Desktop Companion neu und versuche es erneut."
         }
         LoginError::TimedOut => "Die Anmeldung hat zu lange gedauert. Versuche es erneut.",

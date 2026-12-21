@@ -10,14 +10,16 @@ use tokio::time::Instant;
 use url::Url;
 
 use super::connection_token::{HttpConnectionTokenSource, SignedInIdentity};
-use super::credential_store::{CredentialStore, CredentialStoreError, RefreshTokenStore};
+use super::credential_store::{
+    CredentialStore, CredentialStoreError, RefreshTokenStore, run_blocking,
+};
 use super::definitions::{LoginDefinitions, LoopbackRedirectUri};
 use super::loopback::LoopbackListener;
 use super::oauth::{
     self, AccessToken, AuthorizationServer, OAuthClient, RefreshToken, SamRequestError,
     TokenAnswer, TokenRequestError,
 };
-use super::pkce::{AuthorizationSecrets, RandomNotAvailableError};
+use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationError;
 use crate::http::HttpClient;
 use crate::protocol::RuntimeId;
@@ -26,9 +28,6 @@ use crate::settings::SamAddress;
 /// The time for the consent in the browser, also for a login to Discord
 /// before it. The code of SAM is valid for 10 minutes.
 const LOGIN_TIME_LIMIT: Duration = Duration::from_secs(10 * 60);
-
-/// The Secret Service can ask the user to unlock the credential store
-const CREDENTIAL_STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const BROWSER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -71,10 +70,10 @@ pub enum LoginError {
     AlreadySignedIn,
     #[error(transparent)]
     Request(#[from] SamRequestError),
-    #[error(transparent)]
-    RandomNotAvailable(#[from] RandomNotAvailableError),
-    #[error("the program cannot listen for the redirect of the browser")]
-    ListenerNotAvailable,
+    /// The random generator of the operating system or the listener for the
+    /// redirect of the browser is not available
+    #[error("the login cannot start on this computer")]
+    NotStartable,
     #[error("the login did not end within the time limit")]
     TimedOut,
     #[error(transparent)]
@@ -134,16 +133,6 @@ impl CachedAccessToken {
 struct Tokens {
     refresh_token: Option<RefreshToken>,
     access_token: Option<CachedAccessToken>,
-}
-
-/// The stores block, and a timeout does not stop a write
-pub(super) async fn run_blocking<Output: Send + 'static>(
-    task: impl FnOnce() -> Result<Output, CredentialStoreError> + Send + 'static,
-) -> Result<Output, CredentialStoreError> {
-    match tokio::time::timeout(CREDENTIAL_STORE_TIMEOUT, tokio::task::spawn_blocking(task)).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) | Err(_) => Err(CredentialStoreError),
-    }
 }
 
 /// Writes the refresh token one write after the other. A write that started
@@ -497,10 +486,10 @@ impl Login {
         let attempt = self.inner.login_attempt.fetch_add(1, Ordering::SeqCst) + 1;
 
         let server = self.inner.authorization_server().await?;
-        let secrets = AuthorizationSecrets::create()?;
+        let secrets = AuthorizationSecrets::create().map_err(|_| LoginError::NotStartable)?;
         let listener = LoopbackListener::bind(&self.inner.redirect_uri)
             .await
-            .map_err(|_| LoginError::ListenerNotAvailable)?;
+            .map_err(|_| LoginError::NotStartable)?;
         let authorize_url = oauth::create_authorization_url(
             server,
             &self.inner.client,

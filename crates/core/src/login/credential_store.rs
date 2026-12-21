@@ -4,12 +4,15 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use keyring_core::Entry;
 
-use super::session::run_blocking;
 use crate::grpc::GameTelemetryPassphrase;
 use crate::settings::SamAddress;
+
+/// The Secret Service can ask the user to unlock the credential store
+const CREDENTIAL_STORE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The service of the entries. The user of an entry of a refresh token is
 /// the SAM address, thus each SAM address has its own entry.
@@ -52,13 +55,6 @@ fn open_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
     Ok(zbus_secret_service_keyring_store::Store::new()?)
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-fn open_store() -> keyring_core::Result<Arc<keyring_core::CredentialStore>> {
-    Err(keyring_core::Error::NotSupportedByStore(
-        "the program supports only Windows and Linux".to_owned(),
-    ))
-}
-
 /// On Windows, `Local` keeps the entry on this computer: a roaming profile
 /// must not copy it to a different computer, because each refresh token is
 /// valid for one use. On Linux, the label shows in the tools of the Secret
@@ -71,21 +67,39 @@ fn create_modifiers(label: &str) -> HashMap<&'static str, &str> {
     }
 }
 
-/// Blocks: on Linux, it connects to the Secret Service
-fn open_entry(user: &str, label: &str) -> Result<Entry, CredentialStoreError> {
-    let store = open_store().map_err(|_| CredentialStoreError)?;
-    store
-        .build(CREDENTIAL_SERVICE, user, Some(&create_modifiers(label)))
-        .map_err(|_| CredentialStoreError)
+/// The stores block, and a timeout does not stop a write
+pub(super) async fn run_blocking<Output: Send + 'static>(
+    task: impl FnOnce() -> Result<Output, CredentialStoreError> + Send + 'static,
+) -> Result<Output, CredentialStoreError> {
+    match tokio::time::timeout(CREDENTIAL_STORE_TIMEOUT, tokio::task::spawn_blocking(task)).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) | Err(_) => Err(CredentialStoreError),
+    }
 }
 
 impl CredentialStore {
     /// Blocks: on Linux, it connects to the Secret Service
     pub fn open(address: &SamAddress) -> Result<Self, CredentialStoreError> {
-        let label = format!("{CREDENTIAL_SERVICE} ({address})");
-        Ok(Self {
-            entry: open_entry(address.issuer(), &label)?,
-        })
+        Self::open_entry(
+            address.issuer(),
+            &format!("{CREDENTIAL_SERVICE} ({address})"),
+        )
+    }
+
+    /// The entry of the passphrase of Game Telemetry. Blocks like `open()`.
+    fn open_passphrase() -> Result<Self, CredentialStoreError> {
+        Self::open_entry(
+            PASSPHRASE_USER,
+            &format!("{CREDENTIAL_SERVICE} ({PASSPHRASE_USER})"),
+        )
+    }
+
+    fn open_entry(user: &str, label: &str) -> Result<Self, CredentialStoreError> {
+        let store = open_store().map_err(|_| CredentialStoreError)?;
+        let entry = store
+            .build(CREDENTIAL_SERVICE, user, Some(&create_modifiers(label)))
+            .map_err(|_| CredentialStoreError)?;
+        Ok(Self { entry })
     }
 }
 
@@ -116,15 +130,7 @@ impl RefreshTokenStore for CredentialStore {
 /// when the store has no passphrase, or a passphrase that is not valid.
 pub async fn load_game_telemetry_passphrase()
 -> Result<Option<GameTelemetryPassphrase>, CredentialStoreError> {
-    let text = run_blocking(|| {
-        let entry = open_entry(PASSPHRASE_USER, &passphrase_label())?;
-        match entry.get_password() {
-            Ok(text) => Ok(Some(text)),
-            Err(keyring_core::Error::NoEntry) => Ok(None),
-            Err(_) => Err(CredentialStoreError),
-        }
-    })
-    .await?;
+    let text = run_blocking(|| CredentialStore::open_passphrase()?.load()).await?;
     let Some(text) = text else {
         return Ok(None);
     };
@@ -142,14 +148,5 @@ pub async fn load_game_telemetry_passphrase()
 pub async fn save_game_telemetry_passphrase(
     passphrase: GameTelemetryPassphrase,
 ) -> Result<(), CredentialStoreError> {
-    run_blocking(move || {
-        open_entry(PASSPHRASE_USER, &passphrase_label())?
-            .set_password(passphrase.as_str())
-            .map_err(|_| CredentialStoreError)
-    })
-    .await
-}
-
-fn passphrase_label() -> String {
-    format!("{CREDENTIAL_SERVICE} ({PASSPHRASE_USER})")
+    run_blocking(move || CredentialStore::open_passphrase()?.save(passphrase.as_str())).await
 }

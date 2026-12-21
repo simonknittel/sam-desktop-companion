@@ -7,27 +7,19 @@ use std::fmt;
 
 use subtle::ConstantTimeEq;
 
+use super::oauth::secret_text;
+
 /// Longer than a code of SAM (43 characters)
 const MAXIMUM_CODE_LENGTH: usize = 1_024;
 
 /// Longer than each error code of RFC 6749
 const MAXIMUM_ERROR_CODE_LENGTH: usize = 64;
 
-/// The code of the redirect. Its `Debug` output does not contain the code.
-#[derive(Clone, PartialEq, Eq)]
-pub(crate) struct AuthorizationCode(String);
-
-impl AuthorizationCode {
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for AuthorizationCode {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AuthorizationCode(..)")
-    }
-}
+secret_text!(
+    /// The code of the redirect. Its `Debug` output does not contain the
+    /// code.
+    AuthorizationCode
+);
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum AuthorizationError {

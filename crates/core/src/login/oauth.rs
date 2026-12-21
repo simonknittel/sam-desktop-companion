@@ -115,6 +115,8 @@ macro_rules! secret_text {
     };
 }
 
+pub(super) use secret_text;
+
 secret_text!(
     /// Only in memory. Its `Debug` output does not contain the token.
     AccessToken

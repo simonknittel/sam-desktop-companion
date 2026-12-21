@@ -36,7 +36,6 @@ pub use credential_store::{
 };
 pub use definitions::LoginDefinitions;
 pub use oauth::{SamRequestError, TokenRequestError};
-pub use pkce::RandomNotAvailableError;
 pub use redirect::AuthorizationError;
 pub use session::{
     CredentialStoreProblem, LogOutError, Login, LoginError, LoginState, LoginStatus, PendingLogin,
