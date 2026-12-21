@@ -108,6 +108,8 @@ pub(crate) struct GrpcBlockQueue {
     limits: GrpcFrameLimits,
     /// The length of a block
     block_duration: Duration,
+    /// A waiting block goes away after this time
+    buffer_duration: Duration,
     stream: Option<Stream>,
     open_block: Option<OpenBlock>,
     /// The oldest block first. Only one block at a time waits for its `ack`:
@@ -121,10 +123,15 @@ pub(crate) struct GrpcBlockQueue {
 }
 
 impl GrpcBlockQueue {
-    pub(crate) fn new(limits: &GrpcFrameLimits, block_duration: Duration) -> Self {
+    pub(crate) fn new(
+        limits: &GrpcFrameLimits,
+        block_duration: Duration,
+        buffer_duration: Duration,
+    ) -> Self {
         Self {
             limits: limits.clone(),
             block_duration,
+            buffer_duration,
             stream: None,
             open_block: None,
             blocks: AcknowledgedQueue::default(),
@@ -243,11 +250,10 @@ impl GrpcBlockQueue {
     }
 
     fn remove_old_blocks(&mut self, now: Instant) {
-        let maximum_age = Duration::from_millis(self.limits.buffer_milliseconds);
         let mut removed_frame_count = 0;
         let waiting = &mut self.blocks.waiting;
         while let Some(block) = waiting.front()
-            && (now.saturating_duration_since(block.first_received_at) > maximum_age
+            && (now.saturating_duration_since(block.first_received_at) > self.buffer_duration
                 || waiting.len() > MAXIMUM_WAITING_BLOCK_COUNT)
         {
             removed_frame_count += block.frame_count;
@@ -398,6 +404,7 @@ mod tests {
         GrpcBlockQueue::new(
             limits,
             Duration::from_millis(limits.history_block_milliseconds),
+            Duration::from_millis(limits.buffer_milliseconds),
         )
     }
 

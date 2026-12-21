@@ -369,6 +369,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             grpc_blocks: GrpcBlockQueue::new(
                 definitions.grpc_frame_limits(),
                 timings.grpc_history_block_duration,
+                timings.grpc_buffer_duration,
             ),
             last_grpc_frame: None,
             definitions,

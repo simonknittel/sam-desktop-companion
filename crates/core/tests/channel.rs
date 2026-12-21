@@ -784,13 +784,12 @@ async fn the_open_grpc_block_goes_up_before_the_end_of_the_channel() {
 /// leaves the announcement also without them
 #[tokio::test]
 async fn the_grpc_connector_leaves_the_announcement_when_the_last_frames_are_too_old() {
+    let buffer = Duration::from_secs(1);
     let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |_| {});
-    let buffer = Duration::from_millis(channel.definitions.grpc_frame_limits().buffer_milliseconds);
-    let Some(old_time) = Instant::now().checked_sub(buffer + Duration::from_secs(60)) else {
-        // Windows started less than 11 minutes ago
-        return;
-    };
+    let mut channel = TestChannel::spawn(&relay, |timings| timings.grpc_buffer_duration = buffer);
+    let old_time = Instant::now()
+        .checked_sub(buffer * 2)
+        .expect("the computer runs for 2 seconds");
     let stream = TestStream::new();
     let mut connection = channel.connect(&mut relay).await;
     stream.send_frame(&channel, 1).await;

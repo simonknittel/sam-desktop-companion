@@ -89,6 +89,8 @@ pub struct ChannelTimings {
     pub key_page_timeout: Duration,
     /// The length of a frame block of the gRPC connector
     pub grpc_history_block_duration: Duration,
+    /// The frames of the gRPC connector wait this time for a connection
+    pub grpc_buffer_duration: Duration,
 }
 
 impl ChannelTimings {
@@ -110,6 +112,9 @@ impl ChannelTimings {
             key_page_timeout: browser_runtime::KEY_PAGE_TIMEOUT,
             grpc_history_block_duration: Duration::from_millis(
                 definitions.grpc_frame_limits().history_block_milliseconds,
+            ),
+            grpc_buffer_duration: Duration::from_millis(
+                definitions.grpc_frame_limits().buffer_milliseconds,
             ),
         }
     }
