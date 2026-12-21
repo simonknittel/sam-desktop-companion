@@ -211,8 +211,8 @@ fn the_enums_agree_with_the_shared_definitions() {
             .all(|name| name.len() <= MAXIMUM_ACTION_NAME_LENGTH)
     );
 
-    // The log file connector sends the types of the patterns. The schema
-    // also has the retired types, which a runtime of an older release sends
+    // The log file connector sends the types of the patterns. The schema and
+    // the patterns leave out the retired types.
     let pattern_types: BTreeSet<String> = rules()
         .entry_types()
         .map(|(entry_type, _)| entry_type.to_owned())
@@ -221,7 +221,7 @@ fn the_enums_agree_with_the_shared_definitions() {
     let mut schema_types = BTreeSet::new();
     collect_schema_values(log_entry_schema(&schema), "type", &mut schema_types);
     assert!(!pattern_types.is_empty());
-    assert!(pattern_types.is_subset(&schema_types));
+    assert_eq!(pattern_types, schema_types);
 }
 
 /// The check of a nullable text in the schema
