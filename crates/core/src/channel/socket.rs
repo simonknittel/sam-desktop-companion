@@ -8,21 +8,19 @@ use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::stream::{FuturesUnordered, SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use rustls::ClientConfig;
 use tokio::net::TcpStream;
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::protocol::ValueNotValidError;
-use crate::tls::{TlsConfigurationError, load_client_configuration};
+use crate::tls::{TlsConfigurationError, client_configuration};
 
 /// Longer than a `wss://` URL of a host. The same limit as the browser runtime.
 const MAXIMUM_RELAY_URL_LENGTH: usize = 2_048;
@@ -108,24 +106,6 @@ pub(crate) enum OpenSocketError {
     Handshake,
 }
 
-/// The TLS configuration of the client. The channel makes it at the first
-/// `wss` connection, because the read of the root certificates takes some
-/// time, and a connection to the local stack (`ws`) does not need it.
-#[derive(Default)]
-pub(crate) struct TlsConfiguration {
-    client_configuration: OnceCell<Arc<ClientConfig>>,
-}
-
-impl TlsConfiguration {
-    async fn get(&self) -> Result<Arc<ClientConfig>, OpenSocketError> {
-        self.client_configuration
-            .get_or_try_init(|| async { load_client_configuration().await.map(Arc::new) })
-            .await
-            .cloned()
-            .map_err(OpenSocketError::from)
-    }
-}
-
 /// Alternates the address families, and starts with the family of the first
 /// address of the DNS answer (section 4 of RFC 8305)
 fn interleave_address_families(addresses: Vec<SocketAddr>) -> VecDeque<SocketAddr> {
@@ -201,15 +181,12 @@ async fn connect_tcp(relay_url: &RelayUrl) -> Result<TcpStream, OpenSocketError>
 }
 
 /// Opens the connection: TCP, TLS for `wss`, and the WebSocket handshake. The
-/// channel bounds the time with the handshake timeout.
-pub(crate) fn open_socket(
-    relay_url: RelayUrl,
-    tls_configuration: Arc<TlsConfiguration>,
-    maximum_message_bytes: usize,
-) -> OpenSocketFuture {
+/// channel bounds the time with the handshake timeout. A connection to the
+/// local stack (`ws`) does not read the root certificates.
+pub(crate) fn open_socket(relay_url: RelayUrl, maximum_message_bytes: usize) -> OpenSocketFuture {
     Box::pin(async move {
         let connector = if relay_url.is_secure() {
-            Connector::Rustls(tls_configuration.get().await?)
+            Connector::Rustls(client_configuration().await?)
         } else {
             Connector::Plain
         };

@@ -29,8 +29,8 @@ use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
 use super::live_lane::LiveLane;
 use super::rate_limiter::RateLimiter;
 use super::socket::{
-    OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, TlsConfiguration, WebSocket,
-    open_socket, split_socket,
+    OpenSocketError, OpenSocketFuture, SocketReader, SocketWriter, WebSocket, open_socket,
+    split_socket,
 };
 use super::timings::{
     ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, LAST_GRPC_BLOCKS_TIMEOUT, TOKEN_REQUEST_TIMEOUT,
@@ -278,7 +278,6 @@ fn close_reason_of_token_error(error: ConnectionTokenError) -> Option<ChannelClo
 pub(super) struct ChannelTask<Source> {
     definitions: Arc<SharedDefinitions>,
     token_source: Arc<Source>,
-    tls_configuration: Arc<TlsConfiguration>,
     runtime_id: RuntimeId,
     runtime_version: RuntimeVersion,
     timings: ChannelTimings,
@@ -374,7 +373,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             last_grpc_frame: None,
             definitions,
             token_source: Arc::new(token_source),
-            tls_configuration: Arc::new(TlsConfiguration::default()),
             runtime_id,
             runtime_version,
             timings,
@@ -988,7 +986,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
         let socket = open_socket(
             grant.relay_url,
-            Arc::clone(&self.tls_configuration),
             self.definitions.relay_limits().maximum_message_bytes,
         );
         let handshake_deadline =
