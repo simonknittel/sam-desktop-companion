@@ -29,8 +29,8 @@ pub use log_entry_hash::create_log_entry_hash;
 pub use selection::EntryWindow;
 
 pub(crate) use file_system::{
-    BUILD_MANIFEST_FILE_NAME, LIVE_LOG_FILE_NAME, LOG_FOLDER_READ_INTERVAL, LogFileListing,
-    list_environment_folders, list_log_files,
+    BUILD_MANIFEST_FILE_NAME, LIVE_LOG_FILE_NAME, LogFileListing, list_environment_folders,
+    list_log_files,
 };
 pub(crate) use header::{HeaderField, LogFileHeaderRule};
 pub(crate) use reader::{LogFileReader, RawMatch};

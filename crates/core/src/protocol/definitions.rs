@@ -1,7 +1,7 @@
 //! The shared definitions of SAM in `shared/definitions/`: the close codes,
 //! the rules to connect again, the catalog, the limits of the frames
-//! of the gRPC connector, the limits of the action requests and the limits
-//! of the relay service.
+//! of the gRPC connector, the limits of the action requests, the limits
+//! of the relay service and the limits of the runtimes.
 //!
 //! The loader ignores values that this program does not know, for example a
 //! new runtime kind or a new capability: a runtime of an older release does
@@ -57,6 +57,8 @@ struct CatalogFile {
     capabilities: Vec<CapabilityEntry>,
     connectors: Vec<ConnectorEntry>,
     relay_limits: RelayLimits,
+    runtime_limits: RuntimeLimits,
+    action_result_wait_milliseconds: u64,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
 }
@@ -176,6 +178,29 @@ pub struct RelayLimits {
     pub maximum_feed_entry_key_pages_per_check: u32,
     pub feed_entry_key_request_interval_milliseconds: u64,
     pub feed_entry_key_request_burst_size: u32,
+    /// The rate of the `announce` messages of one connection: one in each
+    /// interval, with a burst. The relay service counts each refused
+    /// `announce` as an error.
+    pub announce_interval_milliseconds: u64,
+    pub announce_burst_size: u32,
+}
+
+/// The limits that all runtimes share, from `RUNTIME_LIMITS` of
+/// `catalog.ts`
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct RuntimeLimits {
+    pub token_request_timeout_milliseconds: u64,
+    /// Before the next attempt after a failed token renewal, a refused
+    /// `announce`, or a message that the relay service refused with a
+    /// temporary error
+    pub retry_delay_milliseconds: u64,
+    pub first_reconnect_delay_milliseconds: u64,
+    pub maximum_reconnect_delay_milliseconds: u64,
+    /// For each page of a request for the keys of the own entries
+    pub own_entry_keys_timeout_milliseconds: u64,
+    /// The own log entries that a runtime keeps in its memory
+    pub maximum_own_entries: usize,
+    pub log_folder_read_interval_milliseconds: u64,
 }
 
 /// The shared definitions. `load()` makes sure that each value of the enums
@@ -190,6 +215,8 @@ pub struct SharedDefinitions {
     grpc_frame_limits: GrpcFrameLimits,
     connectors: [ConnectorDefinition; ConnectorId::ALL.len()],
     relay_limits: RelayLimits,
+    runtime_limits: RuntimeLimits,
+    action_result_wait_milliseconds: u64,
     desktop_companion_url_scheme: String,
     desktop_companion_open_url: String,
     game_action_limits: ActionLimits,
@@ -381,6 +408,8 @@ impl SharedDefinitions {
             grpc_frame_limits,
             connectors,
             relay_limits: catalog.relay_limits,
+            runtime_limits: catalog.runtime_limits,
+            action_result_wait_milliseconds: catalog.action_result_wait_milliseconds,
             desktop_companion_url_scheme: catalog.desktop_companion_url_scheme,
             desktop_companion_open_url: catalog.desktop_companion_open_url,
             game_action_limits,
@@ -429,6 +458,17 @@ impl SharedDefinitions {
 
     pub fn relay_limits(&self) -> &RelayLimits {
         &self.relay_limits
+    }
+
+    pub fn runtime_limits(&self) -> &RuntimeLimits {
+        &self.runtime_limits
+    }
+
+    /// The relay service waits this time from the send of an action request
+    /// for its result: the time to live and a grace time. It ignores a later
+    /// result (decision 65).
+    pub fn action_result_wait_milliseconds(&self) -> u64 {
+        self.action_result_wait_milliseconds
     }
 
     /// The URL scheme that opens the desktop companion (decision 37)

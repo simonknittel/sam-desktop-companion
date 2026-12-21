@@ -59,7 +59,6 @@ pub use snapshot::{
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
-use crate::log_file::LOG_FOLDER_READ_INTERVAL;
 use crate::protocol::{
     CitizenId, RuntimeId, RuntimeVersion, SharedDefinitions, SharedDefinitionsError,
 };
@@ -87,8 +86,8 @@ pub struct RuntimeConfiguration {
     pub timings: Option<RuntimeTimings>,
 }
 
-/// The times of the runtime. `new()` gives the times of the browser runtime
-/// and of the protocol. A test can make them shorter.
+/// The times of the runtime. `new()` gives the times of the shared
+/// definitions. A test can make them shorter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeTimings {
     pub read_interval: Duration,
@@ -99,7 +98,11 @@ pub struct RuntimeTimings {
 impl RuntimeTimings {
     pub fn new(definitions: &SharedDefinitions) -> Self {
         Self {
-            read_interval: LOG_FOLDER_READ_INTERVAL,
+            read_interval: Duration::from_millis(
+                definitions
+                    .runtime_limits()
+                    .log_folder_read_interval_milliseconds,
+            ),
             channel: ChannelTimings::new(definitions),
             grpc: GrpcTimings::new(),
         }

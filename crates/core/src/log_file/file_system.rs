@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use super::reader::LogFile;
 
@@ -24,10 +24,6 @@ pub(crate) const BUILD_MANIFEST_FILE_NAME: &str = "build_manifest.id";
 /// The name of the installation folder in the folder of the launcher
 /// (`Roberts Space Industries`)
 const INSTALLATION_FOLDER_NAME: &str = "StarCitizen";
-
-/// The interval of the reads of the log folder, like
-/// `LOG_FOLDER_READ_INTERVAL_MILLISECONDS` of the browser runtime
-pub const LOG_FOLDER_READ_INTERVAL: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileSystemLogFile {

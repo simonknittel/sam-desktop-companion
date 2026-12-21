@@ -20,11 +20,12 @@ use crate::protocol::{
     AnnounceContent, AnnouncedConnector, BinaryUpMessage, CapabilityId, ConnectionToken,
     ConnectorId, DownMessageBody, FeedEntriesContent, FeedEntriesSource, FeedEntryKey,
     FeedEntryKeysContent, FeedEntryKeysRequestContent, HeartbeatContent, HelloContent,
-    LiveLaneContent, MessageId, RelayCloseReason, RuntimeId, RuntimeKind, RuntimeVersion,
-    SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
+    LiveLaneContent, MessageId, RelayCloseReason, RelayLimits, RuntimeId, RuntimeKind,
+    RuntimeVersion, SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody,
+    parse_down_message,
 };
 
-use super::action_results::{ActionResultQueue, KeptResult, action_result_lifetime};
+use super::action_results::{ActionResultQueue, KeptResult};
 use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
 use super::live_lane::LiveLane;
 use super::rate_limiter::RateLimiter;
@@ -33,8 +34,8 @@ use super::socket::{
     split_socket,
 };
 use super::timings::{
-    ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL, LAST_GRPC_BLOCKS_TIMEOUT, TOKEN_REQUEST_TIMEOUT,
-    handshake_timeout, heartbeat_interval, write_timeout,
+    LAST_GRPC_BLOCKS_TIMEOUT, handshake_timeout, heartbeat_interval, token_request_timeout,
+    write_timeout,
 };
 use super::upload_queue::{QueuedBatch, UploadQueue};
 use super::{
@@ -103,13 +104,13 @@ struct Connection {
 }
 
 impl Connection {
-    fn new(token_request: TokenRequest) -> Self {
+    fn new(token_request: TokenRequest, relay_limits: &RelayLimits) -> Self {
         Self {
             // One less of burst than the relay service accepts, like the
             // uploads
             announce_rate_limiter: RateLimiter::new(
-                ANNOUNCE_INTERVAL,
-                ANNOUNCE_BURST_SIZE.saturating_sub(1),
+                Duration::from_millis(relay_limits.announce_interval_milliseconds),
+                relay_limits.announce_burst_size.saturating_sub(1),
             ),
             token_requested_at: token_request.requested_at,
             stage: ConnectionStage::RequestingToken(token_request),
@@ -361,7 +362,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .saturating_sub(1),
         );
 
-        let action_result_lifetime = action_result_lifetime(definitions.game_action_limits());
+        // The time to live of the request started before the push of its
+        // result, thus the relay service ignores the result after this time
+        let action_result_lifetime =
+            Duration::from_millis(definitions.action_result_wait_milliseconds());
 
         Self {
             queue: UploadQueue::default(),
@@ -956,21 +960,22 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
 
     fn request_token(&self) -> TokenRequest {
         let token_source = Arc::clone(&self.token_source);
+        let timeout = token_request_timeout(self.definitions.runtime_limits());
         TokenRequest {
             requested_at: Instant::now(),
             future: Box::pin(async move {
-                tokio::time::timeout(
-                    TOKEN_REQUEST_TIMEOUT,
-                    token_source.request_connection_token(),
-                )
-                .await
-                .unwrap_or(Err(ConnectionTokenError::Temporary))
+                tokio::time::timeout(timeout, token_source.request_connection_token())
+                    .await
+                    .unwrap_or(Err(ConnectionTokenError::Temporary))
             }),
         }
     }
 
     fn start_attempt(&mut self) {
-        self.connection = Some(Connection::new(self.request_token()));
+        self.connection = Some(Connection::new(
+            self.request_token(),
+            self.definitions.relay_limits(),
+        ));
         self.state.status = ChannelStatus::Connecting;
         self.publish_state();
     }

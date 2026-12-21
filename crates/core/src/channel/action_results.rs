@@ -3,17 +3,10 @@
 //! `welcome`, until the relay service ignores it (decision 65 of the concept
 //! of SAM).
 
-use std::time::Duration;
-
 use tokio::time::Instant;
 
 use super::acknowledged_queue::AcknowledgedQueue;
-use crate::protocol::{ActionLimits, ActionResultContent};
-
-/// `ACTION_RESULT_GRACE_MILLISECONDS` of `actionRequests.ts` of SAM: the
-/// relay service ignores a result after the time to live of its request plus
-/// this time
-const ACTION_RESULT_GRACE: Duration = Duration::from_secs(2);
+use crate::protocol::ActionResultContent;
 
 /// The relay service limits the action requests, thus few results wait.
 /// Above the limit, the oldest result does not go up.
@@ -22,13 +15,6 @@ const MAXIMUM_KEPT_ACTION_RESULTS: usize = 100;
 /// The results without an `ack` on the connection. The data lane of the
 /// relay service holds 8 messages.
 const MAXIMUM_SENT_ACTION_RESULTS: usize = 4;
-
-/// A result without an `ack` after this time from its push does not go up.
-/// The time to live of the request started before the push, thus the relay
-/// service ignores the result after this time.
-pub(super) fn action_result_lifetime(limits: &ActionLimits) -> Duration {
-    Duration::from_millis(u64::from(limits.time_to_live_milliseconds)) + ACTION_RESULT_GRACE
-}
 
 #[derive(Clone, Debug)]
 pub(super) struct KeptResult {

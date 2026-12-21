@@ -5,15 +5,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::commands::OlderEntriesRequestId;
-use super::entry_store::MAXIMUM_OWN_ENTRIES;
 use crate::local_access::LocalAccessLayer;
 use crate::log_file::RawMatch;
 use crate::protocol::{IsoDateTime, LogEntry};
-
-/// The outbox holds entries of the store, thus its limit is the limit of the
-/// store. Above it, the oldest entries stay on the computer, for example
-/// after a long time without a connection.
-const MAXIMUM_OUTBOX_ENTRIES: usize = MAXIMUM_OWN_ENTRIES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UploadKind {
@@ -46,15 +40,26 @@ fn to_log_entry(entry: &RawMatch) -> Option<LogEntry> {
 /// the rules of the local access layer apply again right before each send (a
 /// type that the owner turned off stops its entries), and a large request
 /// for older entries does not fill the queue of the channel.
-#[derive(Default)]
 pub(crate) struct Outbox {
     entries: VecDeque<(Arc<RawMatch>, UploadKind)>,
     /// The outbox dropped entries since it was last empty. Thus the
     /// diagnostics log gets one warning, not one for each read.
     has_dropped_entries: bool,
+    /// The outbox holds entries of the store, thus its limit is the limit of
+    /// the store. Above it, the oldest entries stay on the computer, for
+    /// example after a long time without a connection.
+    maximum_entries: usize,
 }
 
 impl Outbox {
+    pub fn new(maximum_entries: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            has_dropped_entries: false,
+            maximum_entries,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
@@ -70,7 +75,7 @@ impl Outbox {
     pub fn add(&mut self, entries: impl IntoIterator<Item = Arc<RawMatch>>, kind: UploadKind) {
         self.entries
             .extend(entries.into_iter().map(|entry| (entry, kind)));
-        let excess_count = self.entries.len().saturating_sub(MAXIMUM_OUTBOX_ENTRIES);
+        let excess_count = self.entries.len().saturating_sub(self.maximum_entries);
         if excess_count == 0 {
             return;
         }
@@ -78,7 +83,7 @@ impl Outbox {
         if !self.has_dropped_entries {
             self.has_dropped_entries = true;
             tracing::warn!(
-                limit = MAXIMUM_OUTBOX_ENTRIES,
+                limit = self.maximum_entries,
                 "the queue of the upload is full: the oldest entries stay on the computer"
             );
         }

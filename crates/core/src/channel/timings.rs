@@ -2,53 +2,16 @@
 
 use std::time::Duration;
 
-use crate::protocol::{RelayLimits, SharedDefinitions};
-
-/// `CHANNEL_CLIENT_LIMITS` of the browser runtime
-/// (`packages/remote-control-program-runtime/src/channel/channelLimits.ts` of
-/// SAM). The shared definitions do not contain these values.
-mod browser_runtime {
-    use std::time::Duration;
-
-    /// The same time as the token request of the wiki editor
-    pub const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
-
-    /// From the renewal (60 seconds after the token) to the end of the grace
-    /// time (150 seconds after the token), this gives 9 attempts, and the
-    /// client stays below the error limit of the relay service
-    pub const RETRY_DELAY: Duration = Duration::from_secs(10);
-
-    pub const FIRST_RECONNECT_DELAY: Duration = Duration::from_secs(1);
-
-    /// After 5 failed attempts in sequence (31 seconds)
-    pub const MAXIMUM_RECONNECT_DELAY: Duration = Duration::from_secs(30);
-
-    /// `ownEntryKeysTimeoutMilliseconds`: the interval of the requests, one
-    /// query of the database, and a reconnect after a short loss of the
-    /// connection (the first delay, the token request and the handshake)
-    pub const KEY_PAGE_TIMEOUT: Duration = Duration::from_secs(30);
-}
-
-/// `CONTROL_MESSAGE_RATES.announce` of the relay service
-/// (`apps/relay/src/relayConnection.ts` of SAM): the rate of the `announce`
-/// messages of one connection, one in each interval, with a burst. The
-/// shared definitions do not contain these values. The relay service counts
-/// each refused `announce` as an error.
-mod relay_service {
-    use std::time::Duration;
-
-    pub const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(1);
-
-    pub const ANNOUNCE_BURST_SIZE: u32 = 5;
-}
+use crate::protocol::{RelayLimits, RuntimeLimits, SharedDefinitions};
 
 /// The longest wait for the `ack` of the last frame blocks, before the channel
 /// closes its connection. It is shorter than the time that the program waits
 /// for the runtime at a quit (`QUIT_TIMEOUT` of `companion.rs`).
 pub(super) const LAST_GRPC_BLOCKS_TIMEOUT: Duration = Duration::from_secs(1);
 
-pub(super) use browser_runtime::TOKEN_REQUEST_TIMEOUT;
-pub(super) use relay_service::{ANNOUNCE_BURST_SIZE, ANNOUNCE_INTERVAL};
+pub(super) fn token_request_timeout(runtime_limits: &RuntimeLimits) -> Duration {
+    Duration::from_millis(runtime_limits.token_request_timeout_milliseconds)
+}
 
 /// From the start of the connection to the `welcome`
 pub(super) fn handshake_timeout(relay_limits: &RelayLimits) -> Duration {
@@ -96,6 +59,7 @@ pub struct ChannelTimings {
 impl ChannelTimings {
     pub fn new(definitions: &SharedDefinitions) -> Self {
         let relay_limits = definitions.relay_limits();
+        let runtime_limits = definitions.runtime_limits();
         Self {
             token_renewal_interval: Duration::from_millis(
                 relay_limits.token_renewal_interval_milliseconds,
@@ -106,10 +70,16 @@ impl ChannelTimings {
             token_renewal_grace: Duration::from_millis(
                 relay_limits.token_renewal_grace_milliseconds,
             ),
-            retry_delay: browser_runtime::RETRY_DELAY,
-            first_reconnect_delay: browser_runtime::FIRST_RECONNECT_DELAY,
-            maximum_reconnect_delay: browser_runtime::MAXIMUM_RECONNECT_DELAY,
-            key_page_timeout: browser_runtime::KEY_PAGE_TIMEOUT,
+            retry_delay: Duration::from_millis(runtime_limits.retry_delay_milliseconds),
+            first_reconnect_delay: Duration::from_millis(
+                runtime_limits.first_reconnect_delay_milliseconds,
+            ),
+            maximum_reconnect_delay: Duration::from_millis(
+                runtime_limits.maximum_reconnect_delay_milliseconds,
+            ),
+            key_page_timeout: Duration::from_millis(
+                runtime_limits.own_entry_keys_timeout_milliseconds,
+            ),
             grpc_history_block_duration: Duration::from_millis(
                 definitions.grpc_frame_limits().history_block_milliseconds,
             ),

@@ -22,7 +22,7 @@ pub(crate) use binary_messages::{
 };
 pub use definitions::{
     ActionLimits, CapabilityDefinition, ConnectorDefinition, FeedLimits, GrpcFrameLimits,
-    RelayLimits, SharedDefinitions, SharedDefinitionsError,
+    RelayLimits, RuntimeLimits, SharedDefinitions, SharedDefinitionsError,
 };
 pub use enums::{
     AcknowledgementErrorCode, ActionResult, CapabilityId, ConnectorId, RelayCloseReason,

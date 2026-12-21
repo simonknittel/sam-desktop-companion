@@ -9,22 +9,31 @@ use chrono::{DateTime, Utc};
 
 use crate::log_file::RawMatch;
 
-/// `MAXIMUM_OWN_ENTRIES` of the browser runtime. The entries of 14 days of
-/// play are usually far below it. One entry uses less than 2 KB.
-pub(crate) const MAXIMUM_OWN_ENTRIES: usize = 50_000;
-
-/// Above the limit, the store removes the oldest entries down to 90 % of the
-/// limit. Thus it sorts the entries only one time for many new entries.
-const ENTRIES_KEPT_AFTER_PRUNE: usize = MAXIMUM_OWN_ENTRIES / 10 * 9;
-
 /// The own entries of the installation folder, by their key
-#[derive(Default)]
 pub(crate) struct OwnEntryStore {
     entries: HashMap<String, Arc<RawMatch>>,
     pruned_until: Option<DateTime<Utc>>,
+    /// `maximum_own_entries` of the runtime limits. The entries of 14 days
+    /// of play are usually far below it. One entry uses less than 2 KB.
+    maximum_entries: usize,
 }
 
 impl OwnEntryStore {
+    pub fn new(maximum_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            pruned_until: None,
+            maximum_entries,
+        }
+    }
+
+    /// Above the limit, the store removes the oldest entries down to 90 % of
+    /// the limit. Thus it sorts the entries only one time for many new
+    /// entries.
+    fn kept_after_prune(&self) -> usize {
+        self.maximum_entries / 10 * 9
+    }
+
     /// The time of the newest entry that left the store above its limit. The
     /// store can miss entries up to this time, and the reader does not read
     /// them again. None: no entry left the store.
@@ -64,14 +73,14 @@ impl OwnEntryStore {
     /// Removes the oldest entries above the limit. True when it removed
     /// entries.
     fn prune(&mut self) -> bool {
-        if self.entries.len() <= MAXIMUM_OWN_ENTRIES {
+        if self.entries.len() <= self.maximum_entries {
             return false;
         }
 
         let mut entries_by_age: Vec<&Arc<RawMatch>> = self.entries.values().collect();
         entries_by_age.sort_by_key(|entry| (entry.event_at, entry.line_number));
         let pruned_entries: Vec<Arc<RawMatch>> = entries_by_age
-            [..self.entries.len() - ENTRIES_KEPT_AFTER_PRUNE]
+            [..self.entries.len() - self.kept_after_prune()]
             .iter()
             .map(|entry| Arc::clone(entry))
             .collect();
@@ -94,7 +103,7 @@ impl OwnEntryStore {
 mod tests {
     use chrono::{DateTime, TimeDelta};
 
-    use super::{ENTRIES_KEPT_AFTER_PRUNE, MAXIMUM_OWN_ENTRIES, OwnEntryStore};
+    use super::OwnEntryStore;
     use crate::log_file::RawMatch;
 
     fn raw_match(second: usize) -> RawMatch {
@@ -114,16 +123,18 @@ mod tests {
     /// The count of older entries refuses a window that can miss entries
     #[test]
     fn removes_the_oldest_entries_above_the_limit_and_tells_their_time() {
-        let mut store = OwnEntryStore::default();
-        let added = store.append((0..MAXIMUM_OWN_ENTRIES).map(raw_match).collect());
-        assert_eq!(added.len(), MAXIMUM_OWN_ENTRIES);
+        const MAXIMUM_ENTRIES: usize = 1_000;
+        let mut store = OwnEntryStore::new(MAXIMUM_ENTRIES);
+        let added = store.append((0..MAXIMUM_ENTRIES).map(raw_match).collect());
+        assert_eq!(added.len(), MAXIMUM_ENTRIES);
         assert!(store.pruned_until().is_none());
 
         // A match that the store has does not count
-        let added = store.append(vec![raw_match(0), raw_match(MAXIMUM_OWN_ENTRIES)]);
-        let removed_count = MAXIMUM_OWN_ENTRIES + 1 - ENTRIES_KEPT_AFTER_PRUNE;
+        let added = store.append(vec![raw_match(0), raw_match(MAXIMUM_ENTRIES)]);
+        let kept_count = 900;
+        let removed_count = MAXIMUM_ENTRIES + 1 - kept_count;
         assert_eq!(added.len(), 1);
-        assert_eq!(store.values().count(), ENTRIES_KEPT_AFTER_PRUNE);
+        assert_eq!(store.values().count(), kept_count);
         assert_eq!(
             store.pruned_until(),
             Some(raw_match(removed_count - 1).event_at)

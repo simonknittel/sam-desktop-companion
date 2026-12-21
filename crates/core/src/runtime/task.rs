@@ -439,6 +439,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
     };
     let channel_entry_limit =
         BATCHES_IN_CHANNEL * definitions.log_entries_limits().maximum_entries_per_batch;
+    let maximum_own_entries = definitions.runtime_limits().maximum_own_entries;
     let announcement = create_announcement(
         &definitions,
         &source,
@@ -476,7 +477,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         commands: command_receiver,
         folder_state,
         folder_generation: 0,
-        store: OwnEntryStore::default(),
+        store: OwnEntryStore::new(maximum_own_entries),
         oldest_session_start: None,
         has_completed_read: false,
         layer_problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
@@ -485,7 +486,7 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         is_read_requested: false,
         read_at: None,
         channel_state: ChannelState::default(),
-        outbox: Outbox::default(),
+        outbox: Outbox::new(maximum_own_entries),
         ledger: ChannelLedger::default(),
         older: OlderEntriesStage::default(),
         last_older_request_number: 0,
