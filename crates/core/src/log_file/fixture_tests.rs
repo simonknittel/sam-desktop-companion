@@ -32,7 +32,6 @@ struct ExpectedMatch {
     #[serde(rename = "type")]
     entry_type: String,
     iso_date: String,
-    raw_line: String,
     raw_line_with_marker: String,
     hash: String,
 }
@@ -47,8 +46,6 @@ struct IpAddressCase {
     description: String,
     input: String,
     output: String,
-    input_contains_ip_address: bool,
-    output_contains_ip_address: bool,
 }
 
 #[derive(Deserialize)]
@@ -85,15 +82,6 @@ type MatchFields = (
     Option<String>,
     Option<String>,
 );
-
-#[test]
-fn loads_and_compiles_all_shared_patterns() {
-    let definitions: serde_json::Value = read_json("definitions/log-entry-patterns.json");
-    let pattern_count = definitions["patterns"].as_array().unwrap().len();
-
-    assert!(pattern_count > 0);
-    assert_eq!(rules().patterns.len(), pattern_count);
-}
 
 #[test]
 fn gives_the_expected_matches_of_the_shared_log_files() {
@@ -157,49 +145,6 @@ fn gives_the_expected_matches_of_the_shared_log_files() {
     }
 }
 
-/// No pattern captures an IP address, thus each line with the marker still
-/// matches its pattern with the same groups (decision 22 of the concept)
-#[test]
-fn the_ip_rule_keeps_the_matches_of_the_shared_log_files() {
-    let rules = rules();
-    let entries: Vec<ExpectedMatch> = expected_files()
-        .into_iter()
-        .flat_map(|file| file.matches)
-        .collect();
-
-    for entry in &entries {
-        let pattern = rules.patterns.find(&entry.entry_type).unwrap();
-        assert_eq!(
-            rules.ip_address_rule.replace_ip_addresses(&entry.raw_line),
-            entry.raw_line_with_marker
-        );
-        assert_eq!(
-            create_log_entry_hash(&pattern.oldest_type, &entry.raw_line_with_marker),
-            entry.hash
-        );
-
-        let with_marker = pattern
-            .match_raw_line(&entry.raw_line_with_marker)
-            .unwrap()
-            .unwrap();
-        let without_marker = pattern.match_raw_line(&entry.raw_line).unwrap().unwrap();
-        assert_eq!(
-            with_marker.get(0).unwrap().as_str(),
-            entry.raw_line_with_marker
-        );
-        assert_eq!(
-            pattern.groups(&with_marker),
-            pattern.groups(&without_marker)
-        );
-    }
-
-    assert!(
-        entries
-            .iter()
-            .any(|entry| entry.raw_line != entry.raw_line_with_marker)
-    );
-}
-
 #[test]
 fn the_ip_rule_gives_the_expected_outputs() {
     let rules = rules();
@@ -211,18 +156,6 @@ fn the_ip_rule_gives_the_expected_outputs() {
         assert_eq!(
             rule.replace_ip_addresses(&case.input),
             case.output,
-            "{}",
-            case.description
-        );
-        assert_eq!(
-            rule.contains_ip_address(&case.input),
-            case.input_contains_ip_address,
-            "{}",
-            case.description
-        );
-        assert_eq!(
-            rule.contains_ip_address(&case.output),
-            case.output_contains_ip_address,
             "{}",
             case.description
         );

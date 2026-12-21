@@ -43,23 +43,6 @@ impl LogEntryPattern {
     ) -> Result<Option<Captures<'text, str>>, fancy_regex::Error> {
         self.raw_line_expression.captures(raw_line)
     }
-
-    /// The named groups that took part in the match
-    #[cfg(test)]
-    pub fn groups(
-        &self,
-        captures: &Captures<'_, str>,
-    ) -> std::collections::BTreeMap<String, String> {
-        self.line_expression
-            .capture_names()
-            .flatten()
-            .filter_map(|name| {
-                captures
-                    .name(name)
-                    .map(|group| (name.to_owned(), group.as_str().to_owned()))
-            })
-            .collect()
-    }
 }
 
 #[derive(Debug)]
@@ -196,11 +179,6 @@ impl LogEntryPatterns {
         }
 
         Ok(Self { patterns, markers })
-    }
-
-    #[cfg(test)]
-    pub fn len(&self) -> usize {
-        self.patterns.len()
     }
 
     pub fn get(&self, index: usize) -> Option<&LogEntryPattern> {
