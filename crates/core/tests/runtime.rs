@@ -1393,7 +1393,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     let OlderEntriesState::WaitingForConfirmation {
         request_id,
         entry_count,
-        counts_by_type,
+        has_new_types,
         ..
     } = snapshot.older_entries
     else {
@@ -1401,10 +1401,7 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
     };
     // The relay service has the first line, and `joinPu` is off
     assert_eq!(entry_count, 2);
-    assert_eq!(
-        counts_by_type,
-        BTreeMap::from([("fineNotification".to_owned(), 2)])
-    );
+    assert!(!has_new_types);
     let key_request = relay.record().key_requests.first().cloned();
     assert_eq!(
         key_request.map(|request| request.end),
@@ -1412,6 +1409,24 @@ async fn a_request_for_older_entries_shows_the_count_and_uploads_only_after_the_
             line_at(3) + TimeDelta::milliseconds(1)
         )))
     );
+
+    // The count has no entries of a type that the owner turns on after it
+    runtime.send(RuntimeCommand::SetLogEntryTypes {
+        entry_types: vec!["joinPu".to_owned()],
+        is_on: true,
+    });
+    runtime
+        .wait_for(|snapshot| {
+            matches!(
+                snapshot.older_entries,
+                OlderEntriesState::WaitingForConfirmation {
+                    entry_count: 2,
+                    has_new_types: true,
+                    ..
+                }
+            )
+        })
+        .await;
 
     tokio::time::sleep(SETTLE_TIME).await;
     assert!(relay.record().received.is_empty());

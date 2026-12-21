@@ -136,13 +136,18 @@ enum OlderEntriesStage {
         id: OlderEntriesRequestId,
         window: EntryWindow,
         entries: Vec<Arc<RawMatch>>,
+        uncounted_types: HashSet<String>,
         relay_check: KeyCheck,
     },
     WaitingForConfirmation {
         id: OlderEntriesRequestId,
         window: EntryWindow,
         entries: Vec<Arc<RawMatch>>,
+        /// The counted entries by the oldest version of their type, also of
+        /// the types that are off now
         counts_by_type: BTreeMap<String, usize>,
+        /// The oldest versions of the types that were off at the count
+        uncounted_types: HashSet<String>,
     },
 }
 
@@ -187,6 +192,7 @@ impl OlderEntriesStage {
                 id,
                 window,
                 counts_by_type,
+                uncounted_types,
                 ..
             } => OlderEntriesState::WaitingForConfirmation {
                 request_id: *id,
@@ -196,7 +202,9 @@ impl OlderEntriesStage {
                     .filter(|(rule_type, _)| layer.is_log_entry_type_on(rule_type))
                     .map(|(_, count)| count)
                     .sum(),
-                counts_by_type: counts_by_type.clone(),
+                has_new_types: uncounted_types
+                    .iter()
+                    .any(|rule_type| layer.is_log_entry_type_on(rule_type)),
             },
         }
     }
@@ -1253,13 +1261,22 @@ impl RuntimeTask {
             return;
         }
 
-        let entries: Vec<Arc<RawMatch>> = {
+        let (entries, uncounted_types) = {
             let layer = lock(&self.layer);
-            self.store
+            let entries: Vec<Arc<RawMatch>> = self
+                .store
                 .values()
                 .filter(|entry| layer.is_older_entry(entry, &window))
                 .cloned()
-                .collect()
+                .collect();
+            let uncounted_types = self
+                .rules
+                .entry_types()
+                .map(|(_, rule_type)| rule_type)
+                .filter(|rule_type| !layer.is_log_entry_type_on(rule_type))
+                .map(str::to_owned)
+                .collect();
+            (entries, uncounted_types)
         };
         self.older = match create_key_query(&entries) {
             Some(query) => OlderEntriesStage::CheckingRelay {
@@ -1267,12 +1284,14 @@ impl RuntimeTask {
                 window,
                 relay_check: KeyCheck::spawn(&self.channel, query),
                 entries,
+                uncounted_types,
             },
             None => OlderEntriesStage::WaitingForConfirmation {
                 id,
                 window,
                 counts_by_type: count_by_rule_type(&self.rules, &entries),
                 entries,
+                uncounted_types,
             },
         };
     }
@@ -1282,6 +1301,7 @@ impl RuntimeTask {
             id,
             window,
             entries,
+            uncounted_types,
             ..
         } = std::mem::take(&mut self.older)
         else {
@@ -1304,6 +1324,7 @@ impl RuntimeTask {
             window,
             counts_by_type: count_by_rule_type(&self.rules, &entries),
             entries,
+            uncounted_types,
         };
     }
 

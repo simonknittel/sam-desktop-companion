@@ -18,7 +18,7 @@ mod title_bar;
 mod update_notes;
 mod update_section;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use companion_core::grpc::PassphraseNotValidError;
@@ -187,9 +187,6 @@ pub struct MainWindow {
     first_day_input: Entity<InputState>,
     last_day_input: Entity<InputState>,
     date_range_error: Option<DateRangeError>,
-    /// The types (oldest versions) that were on at the start of the last
-    /// count of the older entries
-    counted_types: Option<BTreeSet<String>>,
     /// The passphrase of Game Telemetry until the owner saves it
     passphrase_input: Entity<InputState>,
     /// The text of the field is not a valid passphrase. Until the next
@@ -270,7 +267,6 @@ impl MainWindow {
             first_day_input,
             last_day_input,
             date_range_error: None,
-            counted_types: None,
             passphrase_input,
             passphrase_error: None,
             _subscriptions: subscriptions,
