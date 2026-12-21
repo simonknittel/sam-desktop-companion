@@ -12,12 +12,12 @@
 //! [`ChannelClient`], reads the state from a `watch` channel, and receives the
 //! events of the uploads from an `mpsc` channel.
 
+mod acknowledged_queue;
 mod action_results;
 mod grpc_block_queue;
 mod live_lane;
 mod packed_frames;
 mod rate_limiter;
-mod sent_batches;
 mod socket;
 mod task;
 mod timings;
@@ -276,8 +276,8 @@ enum ChannelCommand {
         answer: oneshot::Sender<Result<Vec<FeedEntryKey>, FeedEntryKeysError>>,
     },
     /// The result of an action request. The channel keeps it until its
-    /// `ack`, also across a reconnect, for a short time (see
-    /// `action_results.rs`).
+    /// `ack`, also across a reconnect, until the relay service ignores it
+    /// (see `action_results.rs`).
     SendActionResult(ActionResultContent),
 }
 

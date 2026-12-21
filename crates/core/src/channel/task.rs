@@ -24,7 +24,7 @@ use crate::protocol::{
     SharedDefinitions, TokenRenewalContent, UpMessage, UpMessageBody, parse_down_message,
 };
 
-use super::action_results::{ActionResultQueue, KeptResult};
+use super::action_results::{ActionResultQueue, KeptResult, action_result_lifetime};
 use super::grpc_block_queue::{GrpcBlockQueue, GrpcFrameBlock};
 use super::live_lane::LiveLane;
 use super::rate_limiter::RateLimiter;
@@ -305,6 +305,7 @@ pub(super) struct ChannelTask<Source> {
     key_requests: VecDeque<KeyRequest>,
     /// The results of the action requests until their `ack`
     action_results: ActionResultQueue,
+    action_result_lifetime: Duration,
     connection: Option<Connection>,
     failed_attempt_count: u32,
     reconnect_at: Option<Instant>,
@@ -360,8 +361,10 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 .saturating_sub(1),
         );
 
+        let action_result_lifetime = action_result_lifetime(definitions.game_action_limits());
+
         Self {
-            queue: UploadQueue::new(Arc::clone(&definitions)),
+            queue: UploadQueue::default(),
             grpc_blocks: GrpcBlockQueue::new(
                 definitions.grpc_frame_limits(),
                 timings.grpc_history_block_duration,
@@ -386,6 +389,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             key_request_rate_limiter,
             key_requests: VecDeque::new(),
             action_results: ActionResultQueue::default(),
+            action_result_lifetime,
             connection: None,
             failed_attempt_count: 0,
             reconnect_at: None,
@@ -590,7 +594,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             return;
         }
 
-        let too_large_entry_count = self.queue.add(&source, entries);
+        let too_large_entry_count = self.queue.add(&self.definitions, &source, entries);
         if too_large_entry_count > 0 {
             self.report_dropped(too_large_entry_count);
         }
@@ -929,7 +933,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// After a change of the connection or of the local access layer
     fn apply_access_change(&mut self) {
         let mut remaining_batches = VecDeque::new();
-        for batch in self.queue.take_waiting() {
+        for batch in std::mem::take(&mut self.queue.waiting) {
             if self.is_upload_permitted(&batch.source) {
                 remaining_batches.push_back(batch);
             } else {
@@ -943,7 +947,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
                 permitted_batches.push_back(batch);
             }
         }
-        self.queue.restore_waiting(permitted_batches);
+        self.queue.waiting = permitted_batches;
         self.send_waiting_batches();
         self.send_grpc_blocks();
     }
@@ -1084,7 +1088,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     }
 
     fn send_action_result(&mut self, content: ActionResultContent) {
-        if !self.action_results.push(content, Instant::now()) {
+        let kept_until = Instant::now() + self.action_result_lifetime;
+        if !self.action_results.push(content, kept_until) {
             tracing::warn!("too many action results wait: the oldest result does not go up");
         }
         self.send_action_results();
@@ -1378,7 +1383,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         let now = Instant::now();
         let mut remaining_batches = VecDeque::new();
 
-        for mut batch in self.queue.take_waiting() {
+        for mut batch in std::mem::take(&mut self.queue.waiting) {
             if self.upload_at.is_some() || !announcement.is_feed_source_announced(&batch.source) {
                 remaining_batches.push_back(batch);
                 continue;
@@ -1404,7 +1409,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.queue.mark_sent(message.id, batch);
         }
 
-        self.queue.restore_waiting(remaining_batches);
+        self.queue.waiting = remaining_batches;
     }
 
     fn request_feed_entry_keys(
@@ -1575,7 +1580,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
     /// Call it after `close_connection()`, which puts the batches without an
     /// `ack` back into the queue.
     fn drop_queue(&mut self) {
-        for batch in self.queue.take_waiting() {
+        for batch in std::mem::take(&mut self.queue.waiting) {
             self.report_dropped(batch.entries.len());
         }
         self.grpc_blocks.clear();

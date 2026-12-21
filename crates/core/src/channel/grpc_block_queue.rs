@@ -2,7 +2,6 @@
 //! wait for the connection, and the block that waits for its `ack`. The rules
 //! are in "gRPC connector" of `docs/connectors.md`.
 
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +10,7 @@ use chrono::{DateTime, Utc};
 use tokio::time::Instant;
 
 use super::ObservedGrpcFrame;
+use super::acknowledged_queue::AcknowledgedQueue;
 use super::packed_frames::{PackedFrames, fits_compressed, packed_length, to_clock_time};
 use crate::protocol::{
     BinaryUpMessage, ConnectorDefinition, GameContext, GrpcFrameBlockDescription, GrpcFrameLimits,
@@ -110,11 +110,9 @@ pub(crate) struct GrpcBlockQueue {
     block_duration: Duration,
     stream: Option<Stream>,
     open_block: Option<OpenBlock>,
-    /// The oldest block first
-    waiting_blocks: VecDeque<GrpcFrameBlock>,
-    /// Only one block at a time waits for its `ack`: SAM needs the blocks in
-    /// their order, also after a refusal
-    sent_block: Option<(MessageId, GrpcFrameBlock)>,
+    /// The oldest block first. Only one block at a time waits for its `ack`:
+    /// SAM needs the blocks in their order, also after a refusal.
+    blocks: AcknowledgedQueue<GrpcFrameBlock>,
     dropped: DroppedFrameCounts,
     /// The repeated frames since the last clear, for one info line at the
     /// clear. The game repeats frames often (in the main menu 15 times each
@@ -129,8 +127,7 @@ impl GrpcBlockQueue {
             block_duration,
             stream: None,
             open_block: None,
-            waiting_blocks: VecDeque::new(),
-            sent_block: None,
+            blocks: AcknowledgedQueue::default(),
             dropped: DroppedFrameCounts::default(),
             repeated_count: 0,
         }
@@ -138,7 +135,7 @@ impl GrpcBlockQueue {
 
     /// Also a block that waits for its `ack`
     pub(crate) fn has_blocks(&self) -> bool {
-        self.open_block.is_some() || !self.waiting_blocks.is_empty() || self.sent_block.is_some()
+        self.open_block.is_some() || !self.blocks.is_empty()
     }
 
     pub(crate) fn push(&mut self, frame: &ObservedGrpcFrame) {
@@ -234,7 +231,7 @@ impl GrpcBlockQueue {
             return;
         };
 
-        self.waiting_blocks.push_back(GrpcFrameBlock {
+        self.blocks.waiting.push_back(GrpcFrameBlock {
             stream_id: stream.id.clone(),
             game: Arc::clone(&stream.game),
             first_sequence: block.first_sequence,
@@ -248,17 +245,19 @@ impl GrpcBlockQueue {
     fn remove_old_blocks(&mut self, now: Instant) {
         let maximum_age = Duration::from_millis(self.limits.buffer_milliseconds);
         let mut removed_frame_count = 0;
-        while let Some(block) = self.waiting_blocks.front()
+        let waiting = &mut self.blocks.waiting;
+        while let Some(block) = waiting.front()
             && (now.saturating_duration_since(block.first_received_at) > maximum_age
-                || self.waiting_blocks.len() > MAXIMUM_WAITING_BLOCK_COUNT)
+                || waiting.len() > MAXIMUM_WAITING_BLOCK_COUNT)
         {
             removed_frame_count += block.frame_count;
-            self.waiting_blocks.pop_front();
+            waiting.pop_front();
         }
 
         self.dropped.too_old += removed_frame_count as u64;
         let has_later_frames = self
-            .waiting_blocks
+            .blocks
+            .waiting
             .iter()
             .map(|block| block.frame_count)
             .chain(
@@ -275,10 +274,10 @@ impl GrpcBlockQueue {
 
     /// The earliest time of the next block. None while no block can go up.
     pub(crate) fn next_block_at(&self) -> Option<Instant> {
-        if self.sent_block.is_some() {
+        if self.blocks.sent_count() > 0 {
             return None;
         }
-        if let Some(block) = self.waiting_blocks.front() {
+        if let Some(block) = self.blocks.waiting.front() {
             return Some(block.first_received_at);
         }
         self.open_block.as_ref().map(|block| self.end_of(block))
@@ -287,50 +286,41 @@ impl GrpcBlockQueue {
     /// The oldest block. Closes the open block when no other block waits.
     pub(crate) fn take_next(&mut self, now: Instant) -> Option<GrpcFrameBlock> {
         self.remove_old_blocks(now);
-        if self.waiting_blocks.is_empty() {
+        if self.blocks.waiting.is_empty() {
             self.close_open_block();
         }
         self.log_dropped();
-        self.waiting_blocks.pop_front()
+        self.blocks.waiting.pop_front()
     }
 
     pub(crate) fn mark_sent(&mut self, message_id: MessageId, block: GrpcFrameBlock) {
-        self.sent_block = Some((message_id, block));
+        self.blocks.mark_sent(message_id, block);
     }
 
     /// Removes the block of an `ack`. None for a different message.
     pub(crate) fn take_sent(&mut self, message_id: &MessageId) -> Option<GrpcFrameBlock> {
-        self.sent_block
-            .take_if(|(sent_message_id, _)| sent_message_id == message_id)
-            .map(|(_, block)| block)
+        self.blocks.take_sent(message_id)
     }
 
     /// Puts a refused block back, to send it again. The next frame goes into
     /// a block, also when it is a repeat: SAM reads the current values from
     /// it when it lost its memory, for example after a restart.
     pub(crate) fn return_to_front(&mut self, block: GrpcFrameBlock) {
-        self.waiting_blocks.push_front(block);
+        self.blocks.return_to_front(block);
         self.forget_last_frame();
     }
 
     /// At the end of a connection. SAM stores each frame once, thus a resend
     /// is safe.
     pub(crate) fn return_sent(&mut self) {
-        if let Some((_, block)) = self.sent_block.take() {
-            self.return_to_front(block);
-        }
+        self.blocks.return_sent();
         self.forget_last_frame();
     }
 
     /// While the upload is not permitted, no frame waits. The next frame
     /// starts a new stream.
     pub(crate) fn clear(&mut self) {
-        let waiting_count: usize = self
-            .waiting_blocks
-            .drain(..)
-            .chain(self.sent_block.take().map(|(_, block)| block))
-            .map(|block| block.frame_count)
-            .sum();
+        let waiting_count: usize = self.blocks.drain().map(|block| block.frame_count).sum();
         let open_count = self
             .open_block
             .take()
