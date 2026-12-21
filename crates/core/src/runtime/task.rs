@@ -476,7 +476,8 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         store: OwnEntryStore::default(),
         oldest_session_start: None,
         has_completed_read: false,
-        problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
+        layer_problem: load_problem.map(|_| RuntimeProblem::LocalAccessNotLoaded),
+        is_action_log_not_written: false,
         read: None,
         is_read_requested: false,
         read_at: None,
@@ -528,7 +529,10 @@ struct RuntimeTask {
 
     /// A read since the last start read all files of its windows
     has_completed_read: bool,
-    problem: Option<RuntimeProblem>,
+    /// `LocalAccessNotLoaded` or `LocalAccessNotSaved`
+    layer_problem: Option<RuntimeProblem>,
+    /// The last write of the action log failed
+    is_action_log_not_written: bool,
     read: Option<ReadJob>,
     /// A read starts right after the read in flight
     is_read_requested: bool,
@@ -665,7 +669,10 @@ impl RuntimeTask {
 
         RuntimeSnapshot {
             status,
-            problem: self.problem,
+            // The rules of the owner can be lost: the more serious problem
+            problem: self.layer_problem.or(self
+                .is_action_log_not_written
+                .then_some(RuntimeProblem::ActionLogNotWritten)),
             channel: self.channel_state,
             installation_folder: self.folder_state.clone(),
             log_entry_types,
@@ -697,21 +704,12 @@ impl RuntimeTask {
     fn update_layer(&mut self, change: impl FnOnce(&mut LocalAccessLayer) -> io::Result<()>) {
         let result = change(&mut lock(&self.layer));
         match result {
-            Ok(()) => {
-                if matches!(
-                    self.problem,
-                    Some(
-                        RuntimeProblem::LocalAccessNotSaved | RuntimeProblem::LocalAccessNotLoaded
-                    )
-                ) {
-                    self.problem = None;
-                }
-            }
+            Ok(()) => self.layer_problem = None,
             Err(error) => {
-                if self.problem != Some(RuntimeProblem::LocalAccessNotSaved) {
+                if self.layer_problem != Some(RuntimeProblem::LocalAccessNotSaved) {
                     tracing::warn!(kind = ?error.kind(), "the local access layer was not saved");
                 }
-                self.problem = Some(RuntimeProblem::LocalAccessNotSaved);
+                self.layer_problem = Some(RuntimeProblem::LocalAccessNotSaved);
             }
         }
     }
@@ -1498,21 +1496,17 @@ impl RuntimeTask {
         };
         let action_log = self.action_log.clone();
         let written = tokio::task::spawn_blocking(move || action_log.append(&record)).await;
-        match written {
-            Ok(Ok(())) => {
-                if self.problem == Some(RuntimeProblem::ActionLogNotWritten) {
-                    self.problem = None;
-                }
-            }
+        self.is_action_log_not_written = match written {
+            Ok(Ok(())) => false,
             Ok(Err(error)) => {
                 tracing::warn!(kind = ?error.kind(), "the action log was not written");
-                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+                true
             }
             Err(_) => {
                 tracing::error!("the write of the action log stopped with a panic");
-                self.problem = Some(RuntimeProblem::ActionLogNotWritten);
+                true
             }
-        }
+        };
 
         // The debug format escapes a line break: the protocol limits only the
         // length of the name

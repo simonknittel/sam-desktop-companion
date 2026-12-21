@@ -17,8 +17,9 @@ use crate::log_file::EntryWindow;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeSnapshot {
     pub status: RuntimeStatus,
-    /// The last problem that the other fields do not show. None when there
-    /// is no problem.
+    /// The most serious problem that the other fields do not show: a problem
+    /// of the local access layer before `ActionLogNotWritten`. None when
+    /// there is no problem.
     pub problem: Option<RuntimeProblem>,
     /// The connection to SAM. The status `Ended` with its `close_reason`
     /// tells why nothing goes up, for example `ChannelCloseReason::NoRelay`
