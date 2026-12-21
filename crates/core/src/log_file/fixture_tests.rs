@@ -1,6 +1,7 @@
 //! The tests with the shared test data of SAM (see `shared/fixtures/README.md`).
 //! The Rust connector must give the same results as the TypeScript connector.
 
+use std::iter;
 use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDateTime, SecondsFormat};
@@ -8,6 +9,7 @@ use serde::Deserialize;
 
 use super::file_system::{FileSystemLogFile, find_installation_folder, list_log_files};
 use super::log_entry_hash::create_log_entry_hash;
+use super::patterns::LogEntryPattern;
 use super::reader::{LogFile, LogFileReader};
 use super::selection::session_start_from_file_name;
 use super::test_support::{rules, shared_path};
@@ -62,6 +64,18 @@ struct HashCase {
     oldest_type: String,
     raw_line_with_marker: String,
     hash: String,
+}
+
+#[derive(Deserialize)]
+struct LogEntrySamplesFile {
+    cases: Vec<LogEntrySample>,
+}
+
+#[derive(Deserialize)]
+struct LogEntrySample {
+    #[serde(rename = "type")]
+    entry_type: String,
+    line: String,
 }
 
 #[derive(Deserialize)]
@@ -202,6 +216,89 @@ fn the_hash_gives_the_expected_values() {
             "{}",
             case.description
         );
+    }
+}
+
+/// The end of the whole match of the line, or None
+fn raw_line_match_end(pattern: &LogEntryPattern, line: &str) -> Option<usize> {
+    let captures = pattern.match_raw_line(line).unwrap()?;
+    let whole_match = captures.get(0).unwrap();
+    (whole_match.start() == 0).then_some(whole_match.end())
+}
+
+/// The matches of the pattern in the text, like `matchAll` of JavaScript.
+/// Each pattern starts with `^`, thus the test tries each line start, like
+/// the reader.
+fn find_matches<'text>(pattern: &LogEntryPattern, text: &'text str) -> Vec<&'text str> {
+    let line_starts = iter::once(0).chain(text.char_indices().filter_map(|(index, character)| {
+        matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}')
+            .then_some(index + character.len_utf8())
+    }));
+    let mut matches = Vec::new();
+    let mut end_of_last_match = 0;
+    for start in line_starts {
+        if start < end_of_last_match || start > text.len() {
+            continue;
+        }
+        if let Some(captures) = pattern.match_at(text, start).unwrap() {
+            let whole_match = captures.get(0).unwrap();
+            end_of_last_match = whole_match.end();
+            matches.push(whole_match.as_str());
+        }
+    }
+    matches
+}
+
+#[test]
+fn each_pattern_matches_its_sample_and_no_other_sample() {
+    let rules = rules();
+    let patterns = &rules.patterns;
+    let samples = read_json::<LogEntrySamplesFile>("fixtures/log-entry-samples/cases.json").cases;
+    let patterns_with_sample: Vec<(usize, &LogEntryPattern, &LogEntrySample)> = samples
+        .iter()
+        // A retired type has a sample, but no pattern
+        .filter_map(|sample| {
+            let index = patterns
+                .iter()
+                .position(|pattern| pattern.entry_type == sample.entry_type)?;
+            Some((index, patterns.get(index)?, sample))
+        })
+        .collect();
+    assert_eq!(patterns_with_sample.len(), patterns.iter().count());
+
+    for &(index, pattern, sample) in &patterns_with_sample {
+        let line = sample.line.as_str();
+        let entry_type = &sample.entry_type;
+        // Else a stored entry of the older version cannot move to the newer
+        // version
+        for version in iter::once(index).chain(pattern.newer_versions.iter().copied()) {
+            let version = patterns.get(version).unwrap();
+            assert_eq!(
+                raw_line_match_end(version, line),
+                Some(line.len()),
+                "{} with the sample of {entry_type}",
+                version.entry_type
+            );
+        }
+
+        let (marker, _) = patterns
+            .markers()
+            .iter()
+            .find(|(_, indexes)| indexes.contains(&index))
+            .unwrap();
+        let first_line = line.split('\n').next().unwrap();
+        assert!(first_line.contains(marker.as_str()), "{entry_type}");
+
+        // The other versions of the type can match the same lines
+        let text: String = samples
+            .iter()
+            .filter(|other| {
+                other.entry_type == *entry_type
+                    || rules.oldest_type(&other.entry_type) != Some(pattern.oldest_type.as_str())
+            })
+            .map(|other| format!("{}\r\n", other.line))
+            .collect();
+        assert_eq!(find_matches(pattern, &text), [line], "{entry_type}");
     }
 }
 
