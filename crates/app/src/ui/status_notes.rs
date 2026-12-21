@@ -9,7 +9,7 @@ use super::MainWindow;
 use super::components::note;
 use crate::texts::{
     NoteTone, SETTINGS_NOT_SAVED_TEXT, close_reason_note, preparation_problem_text,
-    runtime_problem_text, shown_close_reason,
+    runtime_problem_text,
 };
 
 impl MainWindow {
@@ -22,7 +22,7 @@ impl MainWindow {
             );
         }
         if let Some(snapshot) = companion.snapshot() {
-            if let Some(reason) = shown_close_reason(&snapshot.channel) {
+            if let Some(reason) = snapshot.channel.close_reason {
                 let (tone, text) = close_reason_note(reason);
                 notes.push(if companion.is_update_necessary() {
                     self.render_update_necessary_note(tone, text, cx)

@@ -29,7 +29,6 @@ use gpui_kit::{
 
 use crate::autostart;
 use crate::notification::{self, Notification};
-use crate::texts::shown_close_reason;
 use crate::third_party_licenses;
 use crate::tokio_bridge::{self, TokioTask};
 use crate::url_scheme::UrlScheme;
@@ -189,7 +188,7 @@ pub struct UpdateNecessary;
 impl EventEmitter<UpdateNecessary> for Companion {}
 
 fn is_update_necessary(snapshot: &RuntimeSnapshot) -> bool {
-    shown_close_reason(&snapshot.channel)
+    snapshot.channel.close_reason
         == Some(ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary))
 }
 
