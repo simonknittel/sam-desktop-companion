@@ -7,6 +7,7 @@
 
 mod common;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -29,7 +30,7 @@ use companion_core::protocol::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
@@ -335,7 +336,10 @@ struct TestChannel {
     definitions: Arc<SharedDefinitions>,
     client: ChannelClient,
     events: ChannelEvents,
-    state: watch::Receiver<ChannelState>,
+    /// The state of the last `StateChanged` event
+    state: ChannelState,
+    /// The events other than `StateChanged` that `wait_for_state()` received
+    other_events: VecDeque<ChannelEvent>,
     permissions: Arc<TestPermissions>,
 }
 
@@ -364,9 +368,10 @@ impl TestChannel {
 
         Self {
             definitions,
-            state: client.state(),
             client,
             events,
+            state: ChannelState::default(),
+            other_events: VecDeque::new(),
             permissions,
         }
     }
@@ -397,21 +402,51 @@ impl TestChannel {
         tokio::time::sleep(SETTLE_TIME).await;
     }
 
+    /// The current state when it matches the condition, else the next state
+    /// that matches
     async fn wait_for_state(
         &mut self,
-        condition: impl FnMut(&ChannelState) -> bool,
+        mut condition: impl FnMut(&ChannelState) -> bool,
     ) -> ChannelState {
-        *timeout(WAIT_TIMEOUT, self.state.wait_for(condition))
-            .await
-            .expect("the state in time")
-            .expect("the channel runs")
+        timeout(WAIT_TIMEOUT, async {
+            while !condition(&self.state) {
+                match self.events.recv().await.expect("the channel runs") {
+                    ChannelEvent::StateChanged(state) => self.state = state,
+                    event => self.other_events.push_back(event),
+                }
+            }
+            self.state
+        })
+        .await
+        .expect("the state in time")
     }
 
+    /// The state after the events that arrived
+    fn current_state(&mut self) -> ChannelState {
+        while let Ok(event) = self.events.try_recv() {
+            match event {
+                ChannelEvent::StateChanged(state) => self.state = state,
+                event => self.other_events.push_back(event),
+            }
+        }
+        self.state
+    }
+
+    /// The next event other than `StateChanged`
     async fn next_event(&mut self) -> ChannelEvent {
-        timeout(WAIT_TIMEOUT, self.events.recv())
-            .await
-            .expect("an event in time")
-            .expect("the channel runs")
+        if let Some(event) = self.other_events.pop_front() {
+            return event;
+        }
+        timeout(WAIT_TIMEOUT, async {
+            loop {
+                match self.events.recv().await.expect("the channel runs") {
+                    ChannelEvent::StateChanged(state) => self.state = state,
+                    event => return event,
+                }
+            }
+        })
+        .await
+        .expect("an event in time")
     }
 
     /// Connects through the handshake and the announcement
@@ -990,7 +1025,7 @@ async fn renews_the_token_over_the_open_connection() {
     }
 
     // The accepted renewals moved the expiry of the token
-    assert_eq!(channel.state.borrow().status, ChannelStatus::Connected);
+    assert_eq!(channel.current_state().status, ChannelStatus::Connected);
     let renewal = connection.receive().await;
     assert_eq!(renewal.message_type, "token_renewal");
 }
@@ -1131,7 +1166,6 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
     channel
         .wait_for_state(ChannelState::is_program_turned_off)
         .await;
-    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 
     let entries = create_log_entries(&channel.definitions, 10, 1);
     channel
@@ -1146,24 +1180,6 @@ async fn removes_the_entries_while_the_program_is_turned_off() {
 
     // The program can be on again: the channel tries again
     relay.next_connection().await.receive().await;
-}
-
-/// The runtime stops the automatic upload at this event, also when it reads
-/// the state only after the reconnect
-#[tokio::test]
-async fn tells_the_switch_also_when_a_reconnect_replaced_the_state() {
-    let mut relay = FakeRelay::start(load_definitions()).await;
-    let mut channel = TestChannel::spawn(&relay, |_| {});
-
-    let mut connection = channel.connect(&mut relay).await;
-    connection.close(RelayCloseReason::ProgramTurnedOff).await;
-    relay.next_connection().await.welcome().await;
-    channel
-        .wait_for_state(|state| state.status == ChannelStatus::Connected)
-        .await;
-
-    assert!(!channel.state.borrow().is_program_turned_off());
-    assert_eq!(channel.next_event().await, ChannelEvent::ProgramTurnedOff);
 }
 
 /// The relay service accepts one `announce` each second with a burst of 5,

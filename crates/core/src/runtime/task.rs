@@ -372,8 +372,7 @@ async fn sleep_until(deadline: Option<Instant>) {
 
 enum Event {
     Command(Option<RuntimeCommand>),
-    /// False when the channel task does not run any more
-    ChannelState(bool),
+    /// None when the channel task does not run any more
     Channel(Option<ChannelEvent>),
     Read(Result<FolderRead, JoinError>),
     OlderEntriesKeys(Result<RelayKeys, JoinError>),
@@ -468,7 +467,6 @@ pub(super) fn spawn<Source: ConnectionTokenSource>(
         channel_entry_limit,
         type_categories,
         layer,
-        channel_state_receiver: channel.state(),
         channel,
         channel_events,
         is_channel_running: true,
@@ -516,7 +514,6 @@ struct RuntimeTask {
     /// The channel reads the layer before each send
     layer: Arc<Mutex<LocalAccessLayer>>,
     channel: ChannelClient,
-    channel_state_receiver: watch::Receiver<ChannelState>,
     channel_events: ChannelEvents,
     is_channel_running: bool,
     commands: mpsc::UnboundedReceiver<RuntimeCommand>,
@@ -537,7 +534,7 @@ struct RuntimeTask {
     is_read_requested: bool,
     read_at: Option<Instant>,
 
-    /// The last state that the runtime handled
+    /// The state of the last `StateChanged` event of the channel
     channel_state: ChannelState,
     /// The entries that wait for the connection, only in memory
     outbox: Outbox,
@@ -574,9 +571,6 @@ impl RuntimeTask {
         loop {
             let event = tokio::select! {
                 command = self.commands.recv() => Event::Command(command),
-                changed = self.channel_state_receiver.changed(), if self.is_channel_running => {
-                    Event::ChannelState(changed.is_ok())
-                }
                 event = self.channel_events.recv(), if self.is_channel_running => {
                     Event::Channel(event)
                 }
@@ -596,10 +590,12 @@ impl RuntimeTask {
         }
 
         // The drop of the handle ends the channel task, and the channel task
-        // closes its connection. `RuntimeHandle::quit` returns after it.
-        let mut channel_state = self.channel_state_receiver.clone();
+        // closes its connection. Its events end at its end.
+        // `RuntimeHandle::quit` returns after it.
+        let (_, closed_events) = mpsc::unbounded_channel();
+        let mut channel_events = std::mem::replace(&mut self.channel_events, closed_events);
         drop(self);
-        while channel_state.changed().await.is_ok() {}
+        while channel_events.recv().await.is_some() {}
     }
 
     async fn handle_event(&mut self, event: Event) -> NextStep {
@@ -607,11 +603,7 @@ impl RuntimeTask {
             Event::Command(Some(command)) => return self.handle_command(command).await,
             // All handles of the runtime are dropped
             Event::Command(None) => return NextStep::Quit,
-            Event::ChannelState(true) => {
-                let state = *self.channel_state_receiver.borrow_and_update();
-                self.handle_channel_state(state).await;
-            }
-            Event::ChannelState(false) | Event::Channel(None) => self.is_channel_running = false,
+            Event::Channel(None) => self.is_channel_running = false,
             Event::Channel(Some(event)) => self.handle_channel_event(event).await,
             Event::Read(read) => self.handle_read(read).await,
             Event::OlderEntriesKeys(keys) => self.handle_older_entries_keys(keys),
@@ -736,15 +728,9 @@ impl RuntimeTask {
         let _ = self.channel.update_announcement(announcement).await;
     }
 
-    /// The newest state of the channel, also when the runtime did not handle
-    /// it yet
-    fn current_channel_state(&self) -> ChannelState {
-        *self.channel_state_receiver.borrow()
-    }
-
-    /// The relay service sent the `welcome` of the current connection, in
-    /// the last state that the runtime handled. Until then, also during a
-    /// reconnect, the new entries wait in the outbox.
+    /// The relay service sent the `welcome` of the current connection.
+    /// Until then, also during a reconnect, the new entries wait in the
+    /// outbox.
     fn is_welcomed(&self) -> bool {
         self.channel_state.status == ChannelStatus::Connected
     }
@@ -752,7 +738,7 @@ impl RuntimeTask {
     /// False when the channel ended: no relay service, a refused token, or an
     /// ended login
     fn can_upload(&self) -> bool {
-        self.current_channel_state().status != ChannelStatus::Ended
+        self.channel_state.status != ChannelStatus::Ended
     }
 
     /// Connects to SAM and starts the gRPC connector, also without an
@@ -819,14 +805,7 @@ impl RuntimeTask {
         self.outbox.clear();
 
         if self.channel.disconnect().await.is_ok() {
-            // Each later state of the channel is from after the disconnect.
-            // Thus the start does not take a `welcome` of the previous
-            // folder.
-            let _ = self
-                .channel_state_receiver
-                .wait_for(|state| state.status == ChannelStatus::Idle)
-                .await;
-            self.channel_state = *self.channel_state_receiver.borrow_and_update();
+            self.handle_channel_events_until_idle().await;
         }
         self.expire_older_entries_request();
         // An upload of older entries ends here when the channel had none of
@@ -1131,8 +1110,29 @@ impl RuntimeTask {
         self.flush_outbox().await;
     }
 
+    /// Handles the events of the channel in their order up to the state after
+    /// a disconnect. Each later event is from after the disconnect. Thus the
+    /// start does not take a `welcome` of the previous folder.
+    async fn handle_channel_events_until_idle(&mut self) {
+        while let Some(event) = self.channel_events.recv().await {
+            let is_idle = matches!(
+                event,
+                ChannelEvent::StateChanged(state) if state.status == ChannelStatus::Idle
+            );
+            self.handle_channel_event(event).await;
+            if is_idle {
+                return;
+            }
+        }
+        self.is_channel_running = false;
+    }
+
     async fn handle_channel_event(&mut self, event: ChannelEvent) {
         match event {
+            ChannelEvent::StateChanged(state) => {
+                self.handle_channel_state(state).await;
+                return;
+            }
             ChannelEvent::EntriesAccepted { entry_count } => {
                 let settled = self.ledger.settle(entry_count);
                 if let OlderEntriesStage::Shown(OlderEntriesState::Uploading {
@@ -1152,10 +1152,6 @@ impl RuntimeTask {
             ChannelEvent::EntriesDropped { entry_count } => {
                 self.ledger.settle(entry_count);
             }
-            ChannelEvent::ProgramTurnedOff => {
-                self.handle_program_turned_off().await;
-                return;
-            }
             ChannelEvent::ActionRequested(request) => {
                 self.handle_action_request(request).await;
                 return;
@@ -1163,17 +1159,6 @@ impl RuntimeTask {
         }
 
         self.flush_outbox().await;
-    }
-
-    /// The switch stops the automatic upload also when the runtime did not
-    /// see the state with `program_turned_off`. Then the relay state follows
-    /// the current state of the channel again, because the channel can
-    /// already be connected again: then the runtime reads live from now on.
-    async fn handle_program_turned_off(&mut self) {
-        lock(&self.layer).set_relay_state(RelayUploadState::Stopped, Utc::now());
-
-        let state = self.current_channel_state();
-        self.handle_channel_state(state).await;
     }
 
     /// Reads the log files of the window and prepares the request: the

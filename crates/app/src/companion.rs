@@ -281,9 +281,7 @@ impl Companion {
             RuntimeSlot::Ready(runtime) => match runtime.snapshot.channel.status {
                 ChannelStatus::Connected => ConnectionState::Connected,
                 ChannelStatus::Ended => ConnectionState::NotConnected,
-                ChannelStatus::Idle
-                | ChannelStatus::Connecting
-                | ChannelStatus::WaitingForReconnect => ConnectionState::Connecting,
+                ChannelStatus::Idle | ChannelStatus::Connecting => ConnectionState::Connecting,
             },
             RuntimeSlot::Failed { .. } => ConnectionState::NotConnected,
             RuntimeSlot::None | RuntimeSlot::Preparing { .. } => ConnectionState::Connecting,

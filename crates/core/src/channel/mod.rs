@@ -9,8 +9,8 @@
 //! frames of the gRPC connector, and the action requests with their results.
 //!
 //! The channel runs in its own tokio task. The caller sends commands through
-//! [`ChannelClient`], reads the state from a `watch` channel, and receives the
-//! events of the uploads from an `mpsc` channel.
+//! [`ChannelClient`], and receives the changes of the state and the events of
+//! the uploads in their order from an `mpsc` channel.
 
 mod acknowledged_queue;
 mod action_results;
@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use tokio::runtime::Handle;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 
 use crate::protocol::{
@@ -137,13 +137,11 @@ pub enum ChannelStatus {
     /// `connect()` did not start the client, or `disconnect()` stopped it
     #[default]
     Idle,
-    /// The client gets a token, opens the connection and waits for the
-    /// `welcome`
+    /// The client waits for the delay before the next attempt, gets a
+    /// token, opens the connection or waits for the `welcome`
     Connecting,
     /// The relay service sent the `welcome`
     Connected,
-    /// The client waits for the delay before the next attempt
-    WaitingForReconnect,
     /// The client does not connect again, for example after
     /// `update_necessary` (see `close_reason`), and removed the entries of
     /// the queue. `connect()` starts a new attempt.
@@ -196,24 +194,23 @@ pub struct ReceivedActionRequest {
 /// Each entry that the channel got leaves it with one event
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelEvent {
+    /// The state changed. After a disconnect, the channel always sends the
+    /// state, also when it did not change.
+    StateChanged(ChannelState),
     /// The relay service accepted the entries
     EntriesAccepted { entry_count: usize },
     /// The entries do not go up: the switch of the organization or the local
     /// access layer, a refusal of the relay service, an entry that does not
     /// fit into one message, or the end of the channel
     EntriesDropped { entry_count: usize },
-    /// The relay service refused or closed the connection with
-    /// `program_turned_off`. The `watch` channel of the state keeps only the
-    /// newest state, thus a reconnect can replace the state with this reason
-    /// before the caller reads it. This event always arrives.
-    ProgramTurnedOff,
     /// The relay service requests an action. The caller answers each
     /// request with [`ChannelClient::send_action_result`].
     ActionRequested(ReceivedActionRequest),
 }
 
-/// The events of the uploads. An unbounded channel, because the channel task
-/// must not wait for the caller. The uploads bound the number of events.
+/// The states and the events of the uploads. An unbounded channel, because
+/// the channel task must not wait for the caller. The uploads and the delays
+/// of the reconnects bound the number of events.
 pub type ChannelEvents = mpsc::UnboundedReceiver<ChannelEvent>;
 
 /// A request for the keys of the own `log_entries` that the relay service
@@ -291,7 +288,6 @@ pub struct ChannelStoppedError;
 #[derive(Clone)]
 pub struct ChannelClient {
     commands: mpsc::Sender<ChannelCommand>,
-    state: watch::Receiver<ChannelState>,
 }
 
 impl ChannelClient {
@@ -303,25 +299,13 @@ impl ChannelClient {
         token_source: Source,
     ) -> (Self, ChannelEvents) {
         let (commands, command_receiver) = mpsc::channel(COMMAND_CAPACITY);
-        let (state_sender, state) = watch::channel(ChannelState::default());
         let (event_sender, events) = mpsc::unbounded_channel();
 
-        let channel_task = task::ChannelTask::new(
-            configuration,
-            token_source,
-            command_receiver,
-            state_sender,
-            event_sender,
-        );
+        let channel_task =
+            task::ChannelTask::new(configuration, token_source, command_receiver, event_sender);
         runtime.spawn(channel_task.run());
 
-        (Self { commands, state }, events)
-    }
-
-    /// A receiver of the state. `changed()` and `wait_for()` tell about each
-    /// change.
-    pub fn state(&self) -> watch::Receiver<ChannelState> {
-        self.state.clone()
+        (Self { commands }, events)
     }
 
     async fn send_command(&self, command: ChannelCommand) -> Result<(), ChannelStoppedError> {

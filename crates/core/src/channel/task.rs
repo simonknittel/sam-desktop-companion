@@ -11,7 +11,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use chrono::Utc;
 use futures_util::StreamExt;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::{self, Message};
 
@@ -284,9 +284,11 @@ pub(super) struct ChannelTask<Source> {
     timings: ChannelTimings,
     permitted_uploads: Arc<dyn PermittedUploads>,
     commands: mpsc::Receiver<ChannelCommand>,
-    state_sender: watch::Sender<ChannelState>,
     events: mpsc::UnboundedSender<ChannelEvent>,
     state: ChannelState,
+    /// The state of the last `StateChanged` event. None: the next event
+    /// sends the state also without a change.
+    published_state: Option<ChannelState>,
     announcement: AnnounceContent,
     queue: UploadQueue,
     /// `log_entries` is the only feed capability of the catalog
@@ -321,7 +323,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         configuration: ChannelConfiguration,
         token_source: Source,
         commands: mpsc::Receiver<ChannelCommand>,
-        state_sender: watch::Sender<ChannelState>,
         events: mpsc::UnboundedSender<ChannelEvent>,
     ) -> Self {
         let ChannelConfiguration {
@@ -378,9 +379,9 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             timings,
             permitted_uploads,
             commands,
-            state_sender,
             events,
             state: ChannelState::default(),
+            published_state: Some(ChannelState::default()),
             announcement,
             upload_interval,
             upload_rate_limiter,
@@ -518,13 +519,13 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         }
     }
 
-    fn publish_state(&self) {
-        let state = self.state;
-        self.state_sender.send_if_modified(|current| {
-            let is_changed = *current != state;
-            *current = state;
-            is_changed
-        });
+    fn publish_state(&mut self) {
+        if self.published_state == Some(self.state) {
+            return;
+        }
+        self.published_state = Some(self.state);
+        // The caller can drop the receiver of the events
+        let _ = self.events.send(ChannelEvent::StateChanged(self.state));
     }
 
     fn report_dropped(&self, entry_count: usize) {
@@ -558,6 +559,8 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
         self.drop_queue();
         self.state.status = ChannelStatus::Idle;
         self.state.close_reason = None;
+        // The caller waits for this state
+        self.published_state = None;
         self.publish_state();
         self.fail_key_requests(FeedEntryKeysError::Stopped);
     }
@@ -1423,9 +1426,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             match self.state.status {
                 ChannelStatus::Idle => Some(FeedEntryKeysError::Stopped),
                 ChannelStatus::Ended => Some(FeedEntryKeysError::Ended),
-                ChannelStatus::Connecting
-                | ChannelStatus::Connected
-                | ChannelStatus::WaitingForReconnect => None,
+                ChannelStatus::Connecting | ChannelStatus::Connected => None,
             }
         };
         if let Some(error) = error {
@@ -1629,7 +1630,7 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.failed_attempt_count = self.failed_attempt_count.saturating_add(1);
             self.reconnect_at =
                 Some(Instant::now() + self.timings.reconnect_delay(self.failed_attempt_count));
-            self.state.status = ChannelStatus::WaitingForReconnect;
+            self.state.status = ChannelStatus::Connecting;
             self.state.close_reason = reason.or(self.state.close_reason);
             if self.state.is_program_turned_off() {
                 self.fail_key_requests(FeedEntryKeysError::TurnedOff);
@@ -1641,15 +1642,6 @@ impl<Source: ConnectionTokenSource> ChannelTask<Source> {
             self.fail_key_requests(FeedEntryKeysError::Ended);
         }
         self.publish_state();
-        if reason
-            == Some(ChannelCloseReason::Relay(
-                RelayCloseReason::ProgramTurnedOff,
-            ))
-        {
-            // The caller can drop the receiver of the events
-            let _ = self.events.send(ChannelEvent::ProgramTurnedOff);
-        }
-
         self.apply_access_change();
     }
 }
