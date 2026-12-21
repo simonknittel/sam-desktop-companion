@@ -1,16 +1,17 @@
 //! The tests with the shared test data of SAM (see `shared/fixtures/README.md`).
 //! The Rust connector must give the same results as the TypeScript connector.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{NaiveDateTime, SecondsFormat};
 use serde::Deserialize;
 
-use super::file_system::FileSystemLogFile;
+use super::file_system::{FileSystemLogFile, find_installation_folder, list_log_files};
 use super::log_entry_hash::create_log_entry_hash;
-use super::reader::LogFileReader;
+use super::reader::{LogFile, LogFileReader};
 use super::selection::session_start_from_file_name;
 use super::test_support::{rules, shared_path};
+use crate::test_support::TemporaryFolder;
 
 #[derive(Deserialize)]
 struct ExpectedMatchesFile {
@@ -61,6 +62,26 @@ struct HashCase {
     oldest_type: String,
     raw_line_with_marker: String,
     hash: String,
+}
+
+#[derive(Deserialize)]
+struct FolderLayoutsFile {
+    cases: Vec<FolderLayout>,
+}
+
+#[derive(Deserialize)]
+struct FolderLayout {
+    description: String,
+    files: Vec<String>,
+    selections: Vec<FolderSelection>,
+}
+
+/// Without `browser_runtime`: the values of the browser runtime
+#[derive(Deserialize)]
+struct FolderSelection {
+    selected_folder: String,
+    environment_folders: Vec<String>,
+    log_files: Vec<String>,
 }
 
 fn read_json<Value: for<'json> Deserialize<'json>>(relative_path: &str) -> Value {
@@ -181,5 +202,54 @@ fn the_hash_gives_the_expected_values() {
             "{}",
             case.description
         );
+    }
+}
+
+#[test]
+fn finds_the_log_files_of_each_shared_folder_layout() {
+    let layouts = read_json::<FolderLayoutsFile>("fixtures/log-folder-layouts/cases.json").cases;
+    assert!(!layouts.is_empty());
+
+    for layout in layouts {
+        let root = TemporaryFolder::new("folder-layout");
+        for file in &layout.files {
+            root.write(file, "");
+        }
+        let paths = |relative_paths: &[String]| -> Vec<PathBuf> {
+            let mut paths: Vec<PathBuf> = relative_paths
+                .iter()
+                .map(|relative_path| root.path(relative_path))
+                .collect();
+            paths.sort();
+            paths
+        };
+
+        for selection in &layout.selections {
+            let description = format!("{}: {}", layout.description, selection.selected_folder);
+            let Some(installation) =
+                find_installation_folder(&root.path(&selection.selected_folder))
+            else {
+                assert!(selection.environment_folders.is_empty(), "{description}");
+                assert!(selection.log_files.is_empty(), "{description}");
+                continue;
+            };
+            let listing = list_log_files(&installation).unwrap();
+            assert_eq!(
+                listing.environment_folders,
+                paths(&selection.environment_folders),
+                "{description}"
+            );
+            let mut files: Vec<PathBuf> = listing
+                .files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            files.sort();
+            assert_eq!(files, paths(&selection.log_files), "{description}");
+            assert_eq!(listing.failed_file_count, 0, "{description}");
+        }
+
+        assert_eq!(find_installation_folder(&root.path("missing folder")), None);
+        assert!(list_log_files(&root.path("missing folder")).is_err());
     }
 }

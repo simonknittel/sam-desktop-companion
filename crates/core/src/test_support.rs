@@ -29,12 +29,6 @@ impl TemporaryFolder {
         self.0.join(relative_path)
     }
 
-    pub(crate) fn create_folder(&self, relative_path: &str) -> PathBuf {
-        let path = self.path(relative_path);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
-
     /// Also makes the folder of the file
     pub(crate) fn write(&self, relative_path: &str, content: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(relative_path);
