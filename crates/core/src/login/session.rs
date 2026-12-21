@@ -39,8 +39,6 @@ const ACCESS_TOKEN_RENEWAL_MARGIN: Duration = Duration::from_secs(60);
 pub enum LoginStatus {
     #[default]
     SignedOut,
-    /// The system browser shows the consent page of SAM
-    LoggingIn,
     SignedIn,
     /// The sign-in ended without a log-out in the program, for example after
     /// a sign-out in SAM or after 31 days without a refresh. The owner must
@@ -523,27 +521,20 @@ impl Login {
             &secrets,
         );
 
-        let mut result = Ok(());
-        self.inner.state.send_if_modified(|state| {
-            if state.status == LoginStatus::SignedIn {
-                result = Err(LoginError::AlreadySignedIn);
-                return false;
-            }
-            if self.inner.login_attempt.load(Ordering::SeqCst) != attempt {
-                result = Err(LoginError::Replaced);
-                return false;
-            }
-            state.status = LoginStatus::LoggingIn;
-            true
-        });
-        result?;
+        // A different login or a log-out during the preparation
+        if self.inner.state.borrow().status == LoginStatus::SignedIn {
+            return Err(LoginError::AlreadySignedIn);
+        }
+        if self.inner.login_attempt.load(Ordering::SeqCst) != attempt {
+            return Err(LoginError::Replaced);
+        }
 
         tracing::info!("the login started");
         let is_browser_started = open_browser(authorize_url.to_string()).await;
         Ok(PendingLogin {
             inner: Arc::clone(&self.inner),
             attempt,
-            listener: Some(listener),
+            listener,
             secrets,
             authorize_url: authorize_url.into(),
             is_browser_started,
@@ -572,8 +563,7 @@ impl Login {
 pub struct PendingLogin {
     inner: Arc<LoginInner>,
     attempt: u64,
-    /// `None` only during `finish()`
-    listener: Option<LoopbackListener>,
+    listener: LoopbackListener,
     secrets: AuthorizationSecrets,
     authorize_url: String,
     is_browser_started: bool,
@@ -592,7 +582,7 @@ impl PendingLogin {
 
     /// Waits for the redirect at most `LOGIN_TIME_LIMIT`, and exchanges the
     /// code for the tokens. The browser then shows the result.
-    pub async fn finish(mut self) -> Result<(), LoginError> {
+    pub async fn finish(self) -> Result<(), LoginError> {
         let result = self.wait_and_sign_in().await;
         match &result {
             Ok(()) => tracing::info!("the login succeeded"),
@@ -601,45 +591,36 @@ impl PendingLogin {
         result
     }
 
-    async fn wait_and_sign_in(&mut self) -> Result<(), LoginError> {
-        let listener = self.listener.take().ok_or(LoginError::Replaced)?;
-        let server = self.inner.authorization_server().await?.clone();
+    async fn wait_and_sign_in(self) -> Result<(), LoginError> {
+        let Self {
+            inner,
+            attempt,
+            listener,
+            secrets,
+            ..
+        } = self;
+        let server = inner.authorization_server().await?.clone();
         let redirect_uri = listener.redirect_uri().to_owned();
 
         let (result, browser_answer) = tokio::time::timeout(
             LOGIN_TIME_LIMIT,
-            listener.wait_for_redirect(self.secrets.state.clone(), server.issuer.clone()),
+            listener.wait_for_redirect(secrets.state.clone(), server.issuer.clone()),
         )
         .await
         .map_err(|_| LoginError::TimedOut)?;
         let code = result?;
 
         let answer = oauth::exchange_code(
-            &self.inner.http,
+            &inner.http,
             &server,
-            &self.inner.client,
+            &inner.client,
             &code,
-            &self.secrets.code_verifier,
+            &secrets.code_verifier,
             &redirect_uri,
         )
         .await?;
-        self.inner.sign_in(self.attempt, answer).await?;
+        inner.sign_in(attempt, answer).await?;
         browser_answer.send(true);
         Ok(())
-    }
-}
-
-impl Drop for PendingLogin {
-    fn drop(&mut self) {
-        let attempt = self.attempt;
-        let inner = &self.inner;
-        inner.state.send_if_modified(|state| {
-            let is_current = inner.login_attempt.load(Ordering::SeqCst) == attempt;
-            if !is_current || state.status != LoginStatus::LoggingIn {
-                return false;
-            }
-            state.status = LoginStatus::SignedOut;
-            true
-        });
     }
 }

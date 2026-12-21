@@ -97,7 +97,8 @@ impl MainWindow {
                 "Melde dich bei SAM an. Dein Standardbrowser wird geöffnet.",
             ))
             .when(
-                companion.login_state().status == LoginStatus::SessionEnded,
+                companion.login_state().status == LoginStatus::SessionEnded
+                    && companion.login_attempt().is_none(),
                 |login| login.child(note(NoteTone::Warning, SESSION_ENDED_TEXT, cx)),
             )
             .child(action)
