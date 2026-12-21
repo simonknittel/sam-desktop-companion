@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 
 use crate::protocol::ValueNotValidError;
+use crate::settings::is_loopback_host;
 use crate::tls::{TlsConfigurationError, client_configuration};
 
 /// Longer than a `wss://` URL of a host. The same limit as the browser runtime.
@@ -62,6 +63,14 @@ impl RelayUrl {
             _ => return Err(not_valid),
         };
         let host = uri.host().ok_or(not_valid)?;
+        // The `hello` and the renewals send the connection token, thus a
+        // `ws` URL is valid only for the local stack, like the SAM address
+        // with `http`
+        if uri.scheme_str() == Some("ws")
+            && !url::Host::parse(host).is_ok_and(|host| is_loopback_host(&host))
+        {
+            return Err(not_valid);
+        }
         let host = host
             .strip_prefix('[')
             .and_then(|host| host.strip_suffix(']'))
@@ -69,25 +78,12 @@ impl RelayUrl {
             .to_owned();
         let port = uri.port_u16().unwrap_or(default_port);
 
-        let relay_url = Self { uri, host, port };
-        if !relay_url.is_secure() && !is_loopback_host(&relay_url.host) {
-            return Err(not_valid);
-        }
-        Ok(relay_url)
+        Ok(Self { uri, host, port })
     }
 
     fn is_secure(&self) -> bool {
         self.uri.scheme_str() == Some("wss")
     }
-}
-
-/// The `hello` and the renewals send the connection token, thus a `ws` URL
-/// is valid only for the local stack, like the SAM address with `http`
-fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 impl fmt::Debug for RelayUrl {
