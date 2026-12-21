@@ -5,14 +5,19 @@
 //! - `\d` and `\w` match only ASCII characters, also in a class.
 //! - `.` matches each character except a line terminator of JavaScript (`\n`,
 //!   `\r`, U+2028 and U+2029).
+//! - Different from JavaScript, `.` and a negated class match one Unicode
+//!   code point, not one UTF-16 code unit. Thus a character outside of the
+//!   Basic Multilingual Plane, for example an emoji, is one character here
+//!   and two characters in JavaScript.
 //! - `\<` and `\>` are the characters `<` and `>`. In `fancy-regex`, they are
 //!   word boundaries.
 //! - With the flag `m`, `^` and `$` match at each line terminator of
 //!   JavaScript. Without it, they match only at the start and at the end of
 //!   the text.
 //!
-//! The translation refuses each construct that it does not know, thus a new
-//! pattern cannot get a different meaning without an error.
+//! The translation refuses each construct that it does not know, also the
+//! quantifiers `{n}`, thus a new pattern cannot get a different meaning
+//! without an error.
 
 use std::iter::Peekable;
 use std::str::CharIndices;
@@ -85,9 +90,9 @@ pub(crate) fn translate(
             }),
             '[' => translate_class(&mut characters, position, &mut translation)?,
             '(' => translate_group_start(&mut characters, &mut translation)?,
-            '{' => translate_quantifier(&mut characters, position, &mut translation)?,
-            // JavaScript reads them as characters here, `fancy-regex` possibly not
-            ']' | '}' => return Err(TranslationError::new(character, position)),
+            // No shared pattern has a quantifier with braces. JavaScript reads
+            // `]` and `}` as characters here, `fancy-regex` possibly not.
+            '{' | ']' | '}' => return Err(TranslationError::new(character, position)),
             _ => translation.push(character),
         }
     }
@@ -241,31 +246,6 @@ fn translate_group_start(
     Ok(())
 }
 
-/// `{n}`, `{n,}` and `{n,m}`. JavaScript reads a different `{` as a character.
-fn translate_quantifier(
-    characters: &mut Characters,
-    start_position: usize,
-    translation: &mut String,
-) -> Result<(), TranslationError> {
-    let mut quantifier = String::from("{");
-    let mut has_comma = false;
-    loop {
-        match characters.next() {
-            Some((_, digit)) if digit.is_ascii_digit() => quantifier.push(digit),
-            Some((_, ',')) if !has_comma && quantifier.len() > 1 => {
-                has_comma = true;
-                quantifier.push(',');
-            }
-            Some((_, '}')) if quantifier.len() > 1 => {
-                quantifier.push('}');
-                translation.push_str(&quantifier);
-                return Ok(());
-            }
-            _ => return Err(TranslationError::new("{", start_position)),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{LineAnchors, translate};
@@ -286,6 +266,7 @@ mod tests {
         assert!(!word.is_match("pub_euw1b_\u{fc}").unwrap());
 
         let any = compile(r"^a.b$", LineAnchors::WholeText);
+        // Different from JavaScript: an emoji is one character
         assert!(any.is_match("a\u{1F600}b").unwrap());
         for terminator in ["\n", "\r", "\u{2028}", "\u{2029}"] {
             assert!(!any.is_match(&format!("a{terminator}b")).unwrap());
@@ -314,7 +295,7 @@ mod tests {
     fn refuses_unknown_constructs() {
         for source in [
             r"\s", r"\b", r"\D", r"(?<=a)b", r"(?<!a)b", r"[]", r"[^]", r"[a-\d]", r"[\d-a]",
-            r"[a--b]", r"a{,2}", r"a]", r"(?i)a", r"\1", r"[a",
+            r"[a--b]", r"a{2}", r"a]", r"(?i)a", r"\1", r"[a",
         ] {
             assert!(
                 translate(source, LineAnchors::Multiline).is_err(),
