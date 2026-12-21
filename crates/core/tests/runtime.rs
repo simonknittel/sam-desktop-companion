@@ -1611,9 +1611,6 @@ async fn the_changed_frames_go_up_only_while_the_switch_is_on() {
         .wait_for(|snapshot| snapshot.grpc.connection == GrpcConnection::GameNotFound)
         .await;
     relay.wait_for(|record| !record.is_grpc_announced()).await;
-    for announcement in &relay.record().announcements {
-        common::assert_valid_announcement(announcement);
-    }
     runtime.handle.quit().await;
 }
 
@@ -1988,7 +1985,6 @@ async fn applies_the_actions_of_sam_only_while_the_switch_is_on() {
         &announcement.expect("an announcement"),
         false
     ));
-    common::assert_valid_announcement(relay.record().announcements.last().expect("one"));
 
     let while_off = MessageId::generate();
     relay.request_action(&while_off, "v_lights_on", None, 10_000);

@@ -1,6 +1,5 @@
 //! Reads the text of one WebSocket message of the relay service with the
-//! same result as the Zod schema of `protocol.ts` (`parseDownMessage`). The
-//! tests read the messages of a runtime with the same rules (`up_parse.rs`).
+//! same result as the Zod schema of `protocol.ts` (`parseDownMessage`).
 //!
 //! - The checks remove unknown fields and accept the message.
 //! - An unknown message type, an unknown enum value, and `null` for an

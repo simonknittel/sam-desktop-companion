@@ -15,8 +15,6 @@ mod messages;
 mod parse;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod up_parse;
 mod values;
 
 pub(crate) use binary_messages::{

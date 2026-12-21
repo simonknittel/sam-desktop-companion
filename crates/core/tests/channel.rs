@@ -448,7 +448,6 @@ async fn uploads_the_entries_after_the_handshake_and_the_announcement() {
     connection.send(common::welcome()).await;
     let announcement = connection.receive().await;
     announcement.assert_content("announce", create_announcement(&channel.definitions));
-    common::assert_valid_announcement(&announcement.content);
     connection.acknowledge(&announcement, None).await;
     let state = channel
         .wait_for_state(|state| state.status == ChannelStatus::Connected)
@@ -1245,14 +1244,6 @@ async fn gives_each_action_request_to_the_caller_and_sends_its_result_until_the_
         .expect("the channel runs");
     let upload = connection.receive().await;
     upload.assert_content("action_result", &result);
-    assert_eq!(
-        common::read_action_result(&upload),
-        (
-            request_id.as_str().to_owned(),
-            "failed".to_owned(),
-            Some("rate_limited".to_owned())
-        )
-    );
     connection.acknowledge(&upload, None).await;
     connection.assert_no_message(SETTLE_TIME).await;
 }
