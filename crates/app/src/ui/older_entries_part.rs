@@ -2,8 +2,6 @@
 //! the runtime, and the confirmation of the owner (`OlderEntriesUpload`,
 //! `OlderEntriesUploadForm` and `OlderEntriesRequest` of the sharing popover)
 
-use std::collections::BTreeSet;
-
 use chrono::{NaiveDate, Utc};
 use companion_core::channel::ChannelStatus;
 use companion_core::runtime::{
@@ -23,17 +21,6 @@ use crate::texts::{
     NoteTone, RELAY_NOT_AVAILABLE_TEXT, entry_count_text, format_count, older_entries_error_text,
 };
 use crate::theme::SamColors;
-
-/// The oldest versions of the types that are on
-fn types_that_are_on(snapshot: &RuntimeSnapshot) -> BTreeSet<String> {
-    snapshot
-        .log_entry_types
-        .iter()
-        .flat_map(|category| &category.types)
-        .filter(|rule| rule.is_on)
-        .map(|rule| rule.oldest_type.clone())
-        .collect()
-}
 
 fn date_range_error_text(error: DateRangeError) -> &'static str {
     match error {
@@ -166,15 +153,11 @@ impl MainWindow {
             OlderEntriesState::WaitingForConfirmation {
                 request_id,
                 entry_count,
+                has_new_types,
                 ..
             } => {
-                let types_now = types_that_are_on(snapshot);
-                let has_new_types = self
-                    .counted_types
-                    .as_ref()
-                    .is_some_and(|counted| types_now.iter().any(|kind| !counted.contains(kind)));
                 let mut elements = Vec::new();
-                if has_new_types {
+                if *has_new_types {
                     elements.push(
                         note(
                             NoteTone::Info,
@@ -207,7 +190,12 @@ impl MainWindow {
                         ],
                     ));
                 } else if !has_new_types {
-                    let text = if types_now.is_empty() {
+                    let is_any_type_on = snapshot
+                        .log_entry_types
+                        .iter()
+                        .flat_map(|category| &category.types)
+                        .any(|rule| rule.is_on);
+                    let text = if !is_any_type_on {
                         "Du hast noch keine Typen ausgewählt. Wähle oben aus, was hochgeladen werden soll."
                     } else {
                         "In diesem Zeitraum gibt es keine weiteren Einträge zum Hochladen."
@@ -280,7 +268,6 @@ impl MainWindow {
         match window {
             Ok(window) => {
                 self.date_range_error = None;
-                self.counted_types = self.companion.read(cx).snapshot().map(types_that_are_on);
                 self.companion.update(cx, |companion, _| {
                     companion.prepare_older_entries(window);
                 });

@@ -18,7 +18,7 @@ mod title_bar;
 mod update_notes;
 mod update_section;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use companion_core::grpc::PassphraseNotValidError;
@@ -187,9 +187,6 @@ pub struct MainWindow {
     first_day_input: Entity<InputState>,
     last_day_input: Entity<InputState>,
     date_range_error: Option<DateRangeError>,
-    /// The types (oldest versions) that were on at the start of the last
-    /// count of the older entries
-    counted_types: Option<BTreeSet<String>>,
     /// The passphrase of Game Telemetry until the owner saves it
     passphrase_input: Entity<InputState>,
     /// The text of the field is not a valid passphrase. Until the next
@@ -270,7 +267,6 @@ impl MainWindow {
             first_day_input,
             last_day_input,
             date_range_error: None,
-            counted_types: None,
             passphrase_input,
             passphrase_error: None,
             _subscriptions: subscriptions,
@@ -278,9 +274,8 @@ impl MainWindow {
     }
 
     /// Shows the tab "Einstellungen" from its top, where the Star Citizen
-    /// folder is: for the settings URL (for example from a click on a
-    /// notification) and for the links of the folder notes
-    pub fn show_settings(&mut self, cx: &mut Context<Self>) {
+    /// folder is: for the links of the folder notes
+    fn show_settings(&mut self, cx: &mut Context<Self>) {
         self.tab = MainTab::Settings;
         self.scroll_handle.set_offset(point(px(0.), px(0.)));
         self.check_shown_tab(cx);

@@ -1,6 +1,6 @@
 # Updates
 
-The program looks for new releases, shows the offer, and installs an update only after a click. The code is in `crates/core/src/update/` (the check, the download and the replacement) and in `crates/app/src/updater.rs` (the schedule, the offer and the restart).
+The program looks for new releases, shows the offer, and installs an update only after a click. The code is in `crates/core/src/update/` (the check, the download and the replacement), in `crates/app/src/updater.rs` (the schedule, the offer and the restart) and in `crates/app/src/command_line.rs` (the program file that an update replaces, and the command line of the new version).
 
 ## Release files
 

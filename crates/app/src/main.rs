@@ -22,7 +22,6 @@ mod tray;
 mod ui;
 mod updater;
 mod url_scheme;
-mod window_request;
 
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
@@ -30,7 +29,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_core::login::{Login, LoginDefinitions};
-use companion_core::protocol::{RuntimeVersion, SharedDefinitions};
+use companion_core::protocol::RuntimeVersion;
 use companion_core::settings::{
     DiagnosticsLog, SamAddress, SamAddressError, SettingsFile, SettingsFolder, SingleCopyLock,
     SingleCopyLockError, start_diagnostics_log,
@@ -43,12 +42,12 @@ use gpui_kit::{
 
 use crate::command_line::{Arguments, ProgramCommand, UPDATED_ARGUMENT};
 use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
+use crate::notification::Notification;
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};
 use crate::ui::{MainWindow, WINDOW_HEIGHT, WINDOW_MIN_HEIGHT, WINDOW_WIDTH};
 use crate::updater::{CheckReason, GlobalUpdater, Restart, UpdateFound, UpdateInstalled, Updater};
 use crate::url_scheme::UrlScheme;
-use crate::window_request::WindowRequest;
 
 pub const PROGRAM_NAME: &str = "SAM Desktop Companion";
 
@@ -104,30 +103,7 @@ struct PreparedProgram {
     diagnostics_log: Option<DiagnosticsLog>,
 }
 
-/// What the start asks of the window. None for a start with the operating
-/// system: then the program can run in the background. Only the settings URL
-/// selects a tab. Each other URL of the scheme (also a URL that a website
-/// changed) acts like a start without a URL. The program does not write a
-/// URL into the log.
-fn window_request(arguments: &Arguments, url_scheme: Option<&UrlScheme>) -> Option<WindowRequest> {
-    let is_settings_url = match (&arguments.url, url_scheme) {
-        (Some(argument), Some(url_scheme)) => url_scheme.is_settings_url(argument),
-        _ => false,
-    };
-    if is_settings_url {
-        Some(WindowRequest::ShowSettings)
-    } else if arguments.is_autostart {
-        None
-    } else {
-        Some(WindowRequest::Show)
-    }
-}
-
-fn prepare(
-    arguments: &Arguments,
-    window_request: Option<WindowRequest>,
-    url_scheme: Option<UrlScheme>,
-) -> Result<PreparedProgram, StartProblem> {
+fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
     let address = match &arguments.base_url {
         Some(base_url) => SamAddress::parse(base_url),
         None => SamAddress::from_environment(),
@@ -154,7 +130,6 @@ fn prepare(
         version = env!("CARGO_PKG_VERSION"),
         is_autostart = arguments.is_autostart,
         is_updated = arguments.is_updated,
-        ?window_request,
         "the program started"
     );
 
@@ -167,6 +142,10 @@ fn prepare(
         RuntimeVersion::parse(env!("CARGO_PKG_VERSION")).map_err(|_| StartProblem::NotStarted)?;
     let login_definitions = LoginDefinitions::load().map_err(|error| {
         tracing::error!(%error, "the login definitions are not valid");
+        StartProblem::NotStarted
+    })?;
+    let url_scheme = UrlScheme::load().ok_or_else(|| {
+        tracing::error!("the shared definitions have no valid open URL");
         StartProblem::NotStarted
     })?;
     let tokio = TokioRuntime::start().map_err(|_| StartProblem::NotStarted)?;
@@ -193,36 +172,41 @@ fn prepare(
     })
 }
 
-/// The main window, while it is open
-struct MainWindowState {
-    handle: Option<AnyWindowHandle>,
-    view: Option<WeakEntity<MainWindow>>,
+struct MainWindowHandles {
+    handle: AnyWindowHandle,
+    view: WeakEntity<MainWindow>,
 }
+
+/// The main window, while it is open
+struct MainWindowState(Option<MainWindowHandles>);
 
 impl Global for MainWindowState {}
 
-fn open_main_window(cx: &mut App) {
-    show_main_window(WindowRequest::Show, cx);
+/// None while the main window is closed
+fn main_window_handle(cx: &App) -> Option<AnyWindowHandle> {
+    cx.global::<MainWindowState>()
+        .0
+        .as_ref()
+        .map(|handles| handles.handle)
 }
 
 /// False while the window is closed, minimized or behind a different program
 fn is_main_window_active(cx: &mut App) -> bool {
-    let handle = cx.global::<MainWindowState>().handle;
-    handle.is_some_and(|handle| {
+    main_window_handle(cx).is_some_and(|handle| {
         handle
             .update(cx, |_, window, _| window.is_window_active())
             .unwrap_or(false)
     })
 }
 
-fn show_main_window(request: WindowRequest, cx: &mut App) {
-    if let Some(handle) = cx.global::<MainWindowState>().handle {
+fn open_main_window(cx: &mut App) {
+    if let Some(handle) = main_window_handle(cx) {
         let is_open = handle
             .update(cx, |_, window, _| window.activate_window())
             .is_ok();
         if is_open {
             cx.activate(true);
-            apply_window_request(request, cx);
+            check_shown_tab(cx);
             return;
         }
     }
@@ -253,11 +237,12 @@ fn show_main_window(request: WindowRequest, cx: &mut App) {
         Ok((handle, view)) => {
             #[cfg(windows)]
             fixed_width::keep_width(handle, cx);
-            let state = cx.global_mut::<MainWindowState>();
-            state.handle = Some(handle);
-            state.view = Some(view.downgrade());
+            cx.set_global(MainWindowState(Some(MainWindowHandles {
+                handle,
+                view: view.downgrade(),
+            })));
             cx.activate(true);
-            apply_window_request(request, cx);
+            check_shown_tab(cx);
         }
         Err(error) => tracing::error!(%error, "the main window did not open"),
     }
@@ -278,17 +263,14 @@ fn window_icon() -> Option<Arc<image::RgbaImage>> {
 
 /// Each time the window opens or shows again. The owner can have changed
 /// the tray while the window was not shown.
-fn apply_window_request(request: WindowRequest, cx: &mut App) {
+fn check_shown_tab(cx: &mut App) {
     let view = cx
         .global::<MainWindowState>()
-        .view
+        .0
         .as_ref()
-        .and_then(WeakEntity::upgrade);
+        .and_then(|handles| handles.view.upgrade());
     if let Some(view) = view {
-        view.update(cx, |view, cx| match request {
-            WindowRequest::Show => view.check_shown_tab(cx),
-            WindowRequest::ShowSettings => view.show_settings(cx),
-        });
+        view.update(cx, |view, cx| view.check_shown_tab(cx));
     }
 }
 
@@ -296,12 +278,10 @@ fn apply_window_request(request: WindowRequest, cx: &mut App) {
 /// and the onboarding is done. Without a tray, the owner cannot open the
 /// window again, thus the program quits.
 fn handle_closed_window(window_id: WindowId, cx: &mut App) {
-    let state = cx.global_mut::<MainWindowState>();
-    if state.handle.map(|handle| handle.window_id()) != Some(window_id) {
+    if main_window_handle(cx).map(|handle| handle.window_id()) != Some(window_id) {
         return;
     }
-    state.handle = None;
-    state.view = None;
+    cx.set_global(MainWindowState(None));
     updater::updater(cx).update(cx, |updater, cx| updater.hide_updated_note(cx));
     companion::companion(cx).update(cx, |companion, _| companion.save_window_placement());
     if can_run_in_tray(cx) {
@@ -372,7 +352,7 @@ fn create_update_client() -> Option<UpdateClient> {
 fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
     // The notification of the necessary update tells it already
     let is_necessary = companion::companion(cx).read(cx).is_update_necessary();
-    if !is_necessary && cx.global::<MainWindowState>().handle.is_none() && tray::has_host(cx) {
+    if !is_necessary && main_window_handle(cx).is_none() && tray::has_host(cx) {
         companion::companion(cx).update(cx, |companion, cx| {
             companion.notify_update_available(version, cx);
         });
@@ -424,8 +404,8 @@ fn start_handover(settings_folder: &Path, cx: &mut App) {
         }
     }
     cx.spawn(async move |cx| {
-        while let Some(request) = received.recv().await {
-            cx.update(|cx| show_main_window(request, cx));
+        while received.recv().await.is_some() {
+            cx.update(open_main_window);
         }
     })
     .detach();
@@ -442,31 +422,22 @@ fn register_url_scheme(url_scheme: UrlScheme, address: SamAddress, cx: &mut App)
     .detach();
 }
 
-/// `window_request`: None for a start with the operating system without the
-/// settings URL
 fn run_program(
     program: ProgramStart,
     tokio: tokio::runtime::Handle,
-    window_request: Option<WindowRequest>,
-    is_updated: bool,
+    arguments: &Arguments,
     cx: &mut App,
 ) {
     tokio_bridge::init(tokio, cx);
     start_handover(program.settings_folder.path(), cx);
-    match &program.url_scheme {
-        Some(url_scheme) => register_url_scheme(url_scheme.clone(), program.address.clone(), cx),
-        None => tracing::error!("the shared definitions have no valid open URL"),
-    }
-    start_updater(program.address.clone(), is_updated, cx);
+    register_url_scheme(program.url_scheme.clone(), program.address.clone(), cx);
+    start_updater(program.address.clone(), arguments.is_updated, cx);
     let companion = cx.new(|cx| Companion::new(program, cx));
     cx.set_global(GlobalCompanion(companion.clone()));
     register_actions(cx);
 
     tray::create(cx);
-    cx.set_global(MainWindowState {
-        handle: None,
-        view: None,
-    });
+    cx.set_global(MainWindowState(None));
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
         .detach();
@@ -476,14 +447,18 @@ fn run_program(
         });
         // The active window shows the note. Behind the game, nobody sees it.
         if !is_main_window_active(cx) {
-            companion.update(cx, |companion, cx| companion.notify_update_necessary(cx));
+            companion.update(cx, |companion, cx| {
+                companion.notify(Notification::UpdateNecessary, cx);
+            });
         }
     })
     .detach();
     cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
         // With an open window, the onboarding shows the sign-in
-        if cx.global::<MainWindowState>().handle.is_none() {
-            companion.update(cx, |companion, cx| companion.notify_sign_in_ended(cx));
+        if main_window_handle(cx).is_none() {
+            companion.update(cx, |companion, cx| {
+                companion.notify(Notification::SignInEnded, cx);
+            });
         }
     })
     .detach();
@@ -507,26 +482,21 @@ fn run_program(
     // The start with the operating system while the run in the tray is on
     // opens no window, only after the onboarding. Else the window shows the
     // missing step.
-    match window_request {
-        Some(request) => show_main_window(request, cx),
-        None if can_run_in_tray(cx) => {
-            run_in_tray(tray::HOST_WAIT_AFTER_START, open_main_window, cx);
-        }
-        None => open_main_window(cx),
+    if arguments.is_autostart && can_run_in_tray(cx) {
+        run_in_tray(tray::HOST_WAIT_AFTER_START, open_main_window, cx);
+    } else {
+        open_main_window(cx);
     }
 }
 
 /// Asks the running copy to show its window. False when it did not confirm.
-fn hand_over(settings_folder: &SettingsFolder, request: WindowRequest) -> bool {
+fn hand_over(settings_folder: &SettingsFolder) -> bool {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
     match runtime {
         Ok(runtime) => runtime
-            .block_on(handover::request_open_window(
-                settings_folder.path(),
-                request,
-            ))
+            .block_on(handover::request_open_window(settings_folder.path()))
             .is_ok(),
         Err(_) => false,
     }
@@ -549,13 +519,7 @@ fn show_start_problem(text: String) {
 
 fn main() {
     let arguments = Arguments::parse(std::env::args_os());
-    let url_scheme = SharedDefinitions::load()
-        .ok()
-        .as_ref()
-        .and_then(UrlScheme::new);
-    let window_request = window_request(&arguments, url_scheme.as_ref());
-
-    match prepare(&arguments, window_request, url_scheme) {
+    match prepare(&arguments) {
         Ok(PreparedProgram {
             start,
             tokio,
@@ -565,12 +529,11 @@ fn main() {
             let tokio_handle = tokio.handle();
             let restart = Restart::default();
             let requested_restart = restart.clone();
-            let is_updated = arguments.is_updated;
             application(QuitMode::Explicit).run(move |cx| {
                 gpui_kit::init(cx);
                 theme::apply(cx);
                 cx.set_global(requested_restart);
-                run_program(start, tokio_handle, window_request, is_updated, cx);
+                run_program(start, tokio_handle, &arguments, cx);
             });
             tracing::info!("the program ended");
             // Also ends the endpoint of the hand-over
@@ -592,10 +555,7 @@ fn main() {
             if let StartProblem::AlreadyRunning(settings_folder) = problem {
                 // A start with the operating system while the program runs
                 // already ends without a message
-                let Some(request) = window_request else {
-                    return;
-                };
-                if hand_over(&settings_folder, request) {
+                if arguments.is_autostart || hand_over(&settings_folder) {
                     return;
                 }
             }
