@@ -21,8 +21,8 @@ pub(crate) use binary_messages::{
     BinaryUpMessage, GrpcFrameBlockDescription, GrpcLiveFramesDescription,
 };
 pub use definitions::{
-    ActionLimits, CapabilityDefinition, ConnectorDefinition, DefinitionsError, FeedLimits,
-    GrpcFrameLimits, RelayLimits, SharedDefinitions,
+    ActionLimits, CapabilityDefinition, ConnectorDefinition, FeedLimits, GrpcFrameLimits,
+    RelayLimits, SharedDefinitions, SharedDefinitionsError,
 };
 pub use enums::{
     AcknowledgementErrorCode, ActionResult, CapabilityId, ConnectorId, RelayCloseReason,

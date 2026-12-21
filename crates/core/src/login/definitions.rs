@@ -7,7 +7,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use url::{Host, Url};
 
-use crate::protocol::DefinitionsError;
+use crate::protocol::SharedDefinitionsError;
 
 const LOGIN_FILE: &str = "login.json";
 const LOGIN_JSON: &str = include_str!("../../../../shared/definitions/login.json");
@@ -29,11 +29,9 @@ pub struct LoginDefinitions {
 impl LoginDefinitions {
     /// Reads the copy of the shared definitions that is compiled into the
     /// program
-    pub fn load() -> Result<Self, DefinitionsError> {
-        serde_json::from_str(LOGIN_JSON).map_err(|source| DefinitionsError::NotValid {
-            file: LOGIN_FILE,
-            source,
-        })
+    pub fn load() -> Result<Self, SharedDefinitionsError> {
+        serde_json::from_str(LOGIN_JSON)
+            .map_err(|error| SharedDefinitionsError::new(LOGIN_FILE, error))
     }
 }
 

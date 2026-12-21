@@ -9,8 +9,8 @@ use std::fmt;
 use fancy_regex::Regex;
 use serde::Deserialize;
 
-use super::javascript_expression::{LineAnchors, TranslationError, translate};
-use crate::protocol::utf16_length;
+use super::javascript_expression::{LineAnchors, translate};
+use crate::protocol::{SharedDefinitionsError, utf16_length};
 
 const LOG_FILE_HEADER_FILE: &str = "shared/definitions/log-file-header.json";
 const LOG_FILE_HEADER_JSON: &str =
@@ -21,7 +21,7 @@ const VALUE_GROUP: &str = "value";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum HeaderField {
+pub(crate) enum HeaderField {
     GameEnvironment,
     GameBuild,
 }
@@ -37,39 +37,8 @@ impl HeaderField {
     }
 }
 
-impl fmt::Display for HeaderField {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
 /// The name of the check of the game version in the definitions
 const GAME_VERSION: &str = "game_version";
-
-#[derive(Debug, thiserror::Error)]
-pub enum HeaderRuleError {
-    #[error("{LOG_FILE_HEADER_FILE} does not agree with the expected structure")]
-    InvalidJson(#[source] serde_json::Error),
-    #[error("the header field {field} has the flags {flags:?}, but the rule supports no flags")]
-    UnsupportedFlags { field: HeaderField, flags: String },
-    /// `field` is a header field or `game_version`
-    #[error("an expression of {field} cannot be translated")]
-    UntranslatableExpression {
-        field: &'static str,
-        #[source]
-        source: TranslationError,
-    },
-    #[error("an expression of {field} does not compile")]
-    InvalidExpression {
-        field: &'static str,
-        #[source]
-        source: Box<fancy_regex::Error>,
-    },
-    #[error("the expression of the header field {field} has no group \"{VALUE_GROUP}\"")]
-    MissingValueGroup { field: HeaderField },
-    #[error("the header field {field} needs exactly one rule")]
-    WrongRuleCount { field: HeaderField },
-}
 
 #[derive(Deserialize)]
 struct HeaderRuleDefinition {
@@ -127,7 +96,7 @@ impl ValueCheck {
     fn new(
         field: &'static str,
         definition: &ValueCheckDefinition,
-    ) -> Result<Self, HeaderRuleError> {
+    ) -> Result<Self, SharedDefinitionsError> {
         Ok(Self {
             expression: compile(field, &definition.value_source)?,
             maximum_length: definition.maximum_value_length,
@@ -147,20 +116,26 @@ struct HeaderFieldRule {
 }
 
 impl HeaderFieldRule {
-    fn new(definition: &HeaderFieldDefinition) -> Result<Self, HeaderRuleError> {
+    fn new(definition: &HeaderFieldDefinition) -> Result<Self, SharedDefinitionsError> {
         let field = definition.field;
         if !definition.flags.is_empty() {
-            return Err(HeaderRuleError::UnsupportedFlags {
-                field,
-                flags: definition.flags.clone(),
-            });
+            return Err(not_valid(
+                field.as_str(),
+                format!(
+                    "the flags {:?}, but the rule supports no flags",
+                    definition.flags
+                ),
+            ));
         }
         let line_expression = compile(field.as_str(), &definition.source)?;
         if !line_expression
             .capture_names()
             .any(|name| name == Some(VALUE_GROUP))
         {
-            return Err(HeaderRuleError::MissingValueGroup { field });
+            return Err(not_valid(
+                field.as_str(),
+                format!("the expression has no group {VALUE_GROUP:?}"),
+            ));
         }
 
         Ok(Self {
@@ -178,15 +153,17 @@ impl HeaderFieldRule {
     }
 }
 
+/// `field` is a header field or `game_version`
+fn not_valid(field: &str, problem: impl fmt::Display) -> SharedDefinitionsError {
+    SharedDefinitionsError::new(LOG_FILE_HEADER_FILE, format!("{field}: {problem}"))
+}
+
 /// Without flags, `^` and `$` match only at the start and at the end of the
 /// line
-fn compile(field: &'static str, source: &str) -> Result<Regex, HeaderRuleError> {
-    let translation = translate(source, LineAnchors::WholeText)
-        .map_err(|source| HeaderRuleError::UntranslatableExpression { field, source })?;
-    Regex::new(&translation).map_err(|source| HeaderRuleError::InvalidExpression {
-        field,
-        source: Box::new(source),
-    })
+fn compile(field: &'static str, source: &str) -> Result<Regex, SharedDefinitionsError> {
+    let translation =
+        translate(source, LineAnchors::WholeText).map_err(|error| not_valid(field, error))?;
+    Regex::new(&translation).map_err(|error| not_valid(field, error))
 }
 
 #[derive(Clone, Debug)]
@@ -200,9 +177,9 @@ pub(crate) struct LogFileHeaderRule {
 
 impl LogFileHeaderRule {
     /// Loads the rule from the shared definitions in the program
-    pub fn load() -> Result<Self, HeaderRuleError> {
-        let definition: HeaderRuleDefinition =
-            serde_json::from_str(LOG_FILE_HEADER_JSON).map_err(HeaderRuleError::InvalidJson)?;
+    pub fn load() -> Result<Self, SharedDefinitionsError> {
+        let definition: HeaderRuleDefinition = serde_json::from_str(LOG_FILE_HEADER_JSON)
+            .map_err(|error| SharedDefinitionsError::new(LOG_FILE_HEADER_FILE, error))?;
         let find_rule = |field: HeaderField| {
             let mut definitions = definition
                 .fields
@@ -210,7 +187,7 @@ impl LogFileHeaderRule {
                 .filter(|definition| definition.field == field);
             match (definitions.next(), definitions.next()) {
                 (Some(definition), None) => HeaderFieldRule::new(definition),
-                _ => Err(HeaderRuleError::WrongRuleCount { field }),
+                _ => Err(not_valid(field.as_str(), "it needs exactly one rule")),
             }
         };
 

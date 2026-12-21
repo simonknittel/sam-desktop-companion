@@ -10,6 +10,8 @@
 //! refuses a name that it does not know. A test makes sure that the enums of
 //! this module agree with the copy of the definitions.
 
+use std::fmt;
+
 use serde::Deserialize;
 
 use super::enums::{CapabilityId, ConnectorId, ProtocolEnum, RelayCloseReason};
@@ -20,18 +22,23 @@ const CATALOG_FILE: &str = "catalog.json";
 const PROTOCOL_JSON: &str = include_str!("../../../../shared/definitions/protocol.json");
 const CATALOG_JSON: &str = include_str!("../../../../shared/definitions/catalog.json");
 
+/// A file of the shared definitions that the program cannot use. The
+/// program compiles the files in, thus the tests of each sync of SAM find
+/// such a file.
 #[derive(Debug, thiserror::Error)]
-pub enum DefinitionsError {
-    #[error("the shared definition file {file} is not valid")]
-    NotValid {
-        file: &'static str,
-        source: serde_json::Error,
-    },
-    #[error("the shared definitions have no {name} for {value}")]
-    Missing {
-        name: &'static str,
-        value: &'static str,
-    },
+#[error("the shared definition file {file} is not valid: {detail}")]
+pub struct SharedDefinitionsError {
+    file: &'static str,
+    detail: String,
+}
+
+impl SharedDefinitionsError {
+    pub(crate) fn new(file: &'static str, detail: impl fmt::Display) -> Self {
+        Self {
+            file,
+            detail: detail.to_string(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -193,16 +200,21 @@ pub struct SharedDefinitions {
 fn parse_file<File: for<'de> Deserialize<'de>>(
     file: &'static str,
     json: &str,
-) -> Result<File, DefinitionsError> {
-    serde_json::from_str(json).map_err(|source| DefinitionsError::NotValid { file, source })
+) -> Result<File, SharedDefinitionsError> {
+    serde_json::from_str(json).map_err(|error| SharedDefinitionsError::new(file, error))
+}
+
+fn missing(file: &'static str, name: &str, value: &str) -> SharedDefinitionsError {
+    SharedDefinitionsError::new(file, format!("it has no {name} for {value}"))
 }
 
 /// The value of each variant of the enum, in the order of `ALL`. Entries
 /// with a key that the enum does not have stay out.
 fn collect_by_variant<Key: ProtocolEnum, Value: Clone, const COUNT: usize>(
     entries: impl IntoIterator<Item = (String, Value)>,
+    file: &'static str,
     name: &'static str,
-) -> Result<[Value; COUNT], DefinitionsError> {
+) -> Result<[Value; COUNT], SharedDefinitionsError> {
     let known_entries: Vec<(Key, Value)> = entries
         .into_iter()
         .filter_map(|(key, value)| Some((Key::from_protocol_value(&key)?, value)))
@@ -215,31 +227,24 @@ fn collect_by_variant<Key: ProtocolEnum, Value: Clone, const COUNT: usize>(
                 .iter()
                 .find(|(key, _)| key == variant)
                 .map(|(_, value)| value.clone())
-                .ok_or(DefinitionsError::Missing {
-                    name,
-                    value: variant.as_str(),
-                })
+                .ok_or_else(|| missing(file, name, variant.as_str()))
         })
-        .collect::<Result<Vec<Value>, DefinitionsError>>()?;
+        .collect::<Result<Vec<Value>, SharedDefinitionsError>>()?;
 
-    <[Value; COUNT]>::try_from(values).map_err(|_| DefinitionsError::Missing {
-        name,
-        value: "all values",
-    })
+    <[Value; COUNT]>::try_from(values).map_err(|_| missing(file, name, "all values"))
 }
 
 /// The limits of the entry of the gRPC connector, and the shortest stale
 /// time of its states
-fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, DefinitionsError> {
-    let missing = |name| DefinitionsError::Missing {
-        name,
-        value: ConnectorId::Grpc.as_str(),
-    };
+fn read_grpc_frame_limits(
+    catalog: &CatalogFile,
+) -> Result<GrpcFrameLimits, SharedDefinitionsError> {
+    let missing_grpc = |name| missing(CATALOG_FILE, name, ConnectorId::Grpc.as_str());
     let connector = catalog
         .connectors
         .iter()
         .find(|entry| entry.id == ConnectorId::Grpc.as_str())
-        .ok_or(missing("connector"))?;
+        .ok_or(missing_grpc("connector"))?;
     let stale_after_milliseconds = catalog
         .capabilities
         .iter()
@@ -251,30 +256,30 @@ fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, Defi
             | CapabilityKindEntry::Other => None,
         })
         .min()
-        .ok_or(missing("state capability"))?;
+        .ok_or(missing_grpc("state capability"))?;
 
     Ok(GrpcFrameLimits {
         minimum_upload_interval_milliseconds: connector
             .minimum_upload_interval_milliseconds
-            .ok_or(missing("minimum upload interval"))?,
+            .ok_or(missing_grpc("minimum upload interval"))?,
         history_block_milliseconds: connector
             .history_block_milliseconds
-            .ok_or(missing("length of a history block"))?,
+            .ok_or(missing_grpc("length of a history block"))?,
         maximum_frames_per_live_message: connector
             .maximum_frames_per_live_message
-            .ok_or(missing("maximum of frames in a live message"))?,
+            .ok_or(missing_grpc("maximum of frames in a live message"))?,
         maximum_frame_bytes: connector
             .maximum_frame_bytes
-            .ok_or(missing("maximum of bytes in a frame"))?,
+            .ok_or(missing_grpc("maximum of bytes in a frame"))?,
         maximum_frames_per_block: connector
             .maximum_frames_per_block
-            .ok_or(missing("maximum of frames in a block"))?,
+            .ok_or(missing_grpc("maximum of frames in a block"))?,
         maximum_block_bytes: connector
             .maximum_block_bytes
-            .ok_or(missing("maximum of bytes in a block"))?,
+            .ok_or(missing_grpc("maximum of bytes in a block"))?,
         buffer_milliseconds: connector
             .buffer_milliseconds
-            .ok_or(missing("time of the buffer"))?,
+            .ok_or(missing_grpc("time of the buffer"))?,
         stale_after_milliseconds,
     })
 }
@@ -282,7 +287,7 @@ fn read_grpc_frame_limits(catalog: &CatalogFile) -> Result<GrpcFrameLimits, Defi
 impl SharedDefinitions {
     /// Reads the copy of the shared definitions that is compiled into the
     /// program
-    pub fn load() -> Result<Self, DefinitionsError> {
+    pub fn load() -> Result<Self, SharedDefinitionsError> {
         let protocol: ProtocolFile = parse_file(PROTOCOL_FILE, PROTOCOL_JSON)?;
         let catalog: CatalogFile = parse_file(CATALOG_FILE, CATALOG_JSON)?;
 
@@ -291,6 +296,7 @@ impl SharedDefinitions {
                 .close_reasons
                 .iter()
                 .map(|entry| (entry.reason.clone(), entry.close_code)),
+            PROTOCOL_FILE,
             "close code",
         )?;
         let reconnect_after_close =
@@ -299,6 +305,7 @@ impl SharedDefinitions {
                     .close_reasons
                     .iter()
                     .map(|entry| (entry.reason.clone(), entry.reconnect)),
+                PROTOCOL_FILE,
                 "reconnect rule",
             )?;
         let capabilities = collect_by_variant::<CapabilityId, _, { CapabilityId::ALL.len() }>(
@@ -312,6 +319,7 @@ impl SharedDefinitions {
                     },
                 ))
             }),
+            CATALOG_FILE,
             "capability",
         )?;
         let log_entries_limits = catalog
@@ -325,9 +333,12 @@ impl SharedDefinitions {
                 }
                 _ => None,
             })
-            .ok_or(DefinitionsError::Missing {
-                name: "feed capability",
-                value: CapabilityId::LogEntries.as_str(),
+            .ok_or_else(|| {
+                missing(
+                    CATALOG_FILE,
+                    "feed capability",
+                    CapabilityId::LogEntries.as_str(),
+                )
             })?;
         let connectors = collect_by_variant::<ConnectorId, _, { ConnectorId::ALL.len() }>(
             catalog.connectors.iter().filter_map(|entry| {
@@ -340,6 +351,7 @@ impl SharedDefinitions {
                     },
                 ))
             }),
+            CATALOG_FILE,
             "connector",
         )?;
         let grpc_frame_limits = read_grpc_frame_limits(&catalog)?;
@@ -354,9 +366,12 @@ impl SharedDefinitions {
                 }
                 _ => None,
             })
-            .ok_or(DefinitionsError::Missing {
-                name: "action capability",
-                value: CapabilityId::GameActions.as_str(),
+            .ok_or_else(|| {
+                missing(
+                    CATALOG_FILE,
+                    "action capability",
+                    CapabilityId::GameActions.as_str(),
+                )
             })?;
 
         Ok(Self {

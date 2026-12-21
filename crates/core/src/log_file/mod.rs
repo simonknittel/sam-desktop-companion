@@ -23,10 +23,8 @@ mod reader_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 
-pub use definitions::{DefinitionError, LogFileRules};
+pub use definitions::LogFileRules;
 pub use file_system::find_installation_folder;
-pub use header::{HeaderField, HeaderRuleError};
-pub use javascript_expression::TranslationError;
 pub use log_entry_hash::create_log_entry_hash;
 pub use selection::EntryWindow;
 
@@ -34,6 +32,6 @@ pub(crate) use file_system::{
     BUILD_MANIFEST_FILE_NAME, LIVE_LOG_FILE_NAME, LOG_FOLDER_READ_INTERVAL, LogFileListing,
     list_environment_folders, list_log_files,
 };
-pub(crate) use header::LogFileHeaderRule;
+pub(crate) use header::{HeaderField, LogFileHeaderRule};
 pub(crate) use reader::{LogFileReader, RawMatch};
 pub(crate) use selection::{find_oldest_session_start, local_time_to_utc, select_log_files};

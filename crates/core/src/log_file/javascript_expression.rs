@@ -41,7 +41,7 @@ pub(crate) enum LineAnchors {
 
 #[derive(Debug, thiserror::Error)]
 #[error("unsupported construct {construct:?} at character {position}")]
-pub struct TranslationError {
+pub(crate) struct TranslationError {
     construct: String,
     position: usize,
 }

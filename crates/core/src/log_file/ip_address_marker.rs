@@ -11,7 +11,8 @@
 
 use regex::bytes::{Regex, RegexBuilder};
 
-use super::definitions::{DefinitionError, IpAddressRuleDefinition};
+use super::definitions::{IP_ADDRESS_RULE_FILE, IpAddressRuleDefinition};
+use crate::protocol::SharedDefinitionsError;
 
 /// The expressions contain only ASCII characters, thus each other code unit
 /// has the same effect
@@ -34,23 +35,28 @@ pub struct IpAddressRule {
 
 /// Parses the replacement in the syntax of the `regex` crate. Only
 /// `${number}` refers to a group.
-fn parse_replacement(replacement: &str) -> Result<Vec<ReplacementPart>, DefinitionError> {
+fn replacement_not_valid() -> SharedDefinitionsError {
+    SharedDefinitionsError::new(
+        IP_ADDRESS_RULE_FILE,
+        "the replacement refers to an unknown group or has an unknown syntax",
+    )
+}
+
+fn parse_replacement(replacement: &str) -> Result<Vec<ReplacementPart>, SharedDefinitionsError> {
     let mut parts = Vec::new();
     let mut rest = replacement;
     while !rest.is_empty() {
         if let Some(group_reference) = rest.strip_prefix("${") {
             let (group, remainder) = group_reference
                 .split_once('}')
-                .ok_or(DefinitionError::InvalidIpAddressReplacement)?;
-            let group = group
-                .parse()
-                .map_err(|_| DefinitionError::InvalidIpAddressReplacement)?;
+                .ok_or_else(replacement_not_valid)?;
+            let group = group.parse().map_err(|_| replacement_not_valid())?;
             parts.push(ReplacementPart::Group(group));
             rest = remainder;
         } else {
             let (text, remainder) = rest.split_at(rest.find("${").unwrap_or(rest.len()));
             if text.contains('$') {
-                return Err(DefinitionError::InvalidIpAddressReplacement);
+                return Err(replacement_not_valid());
             }
             parts.push(ReplacementPart::Text(text.encode_utf16().collect()));
             rest = remainder;
@@ -72,7 +78,7 @@ fn to_code_unit_bytes(code_units: &[u16]) -> Vec<u8> {
 }
 
 impl IpAddressRule {
-    pub(crate) fn new(definition: IpAddressRuleDefinition) -> Result<Self, DefinitionError> {
+    pub(crate) fn new(definition: IpAddressRuleDefinition) -> Result<Self, SharedDefinitionsError> {
         let expressions: Vec<Regex> = definition
             .patterns
             .into_iter()
@@ -80,9 +86,11 @@ impl IpAddressRule {
                 RegexBuilder::new(&pattern.source)
                     .unicode(false)
                     .build()
-                    .map_err(|source| DefinitionError::InvalidIpAddressExpression {
-                        name: pattern.name,
-                        source: Box::new(source),
+                    .map_err(|error| {
+                        SharedDefinitionsError::new(
+                            IP_ADDRESS_RULE_FILE,
+                            format!("the expression {}: {error}", pattern.name),
+                        )
                     })
             })
             .collect::<Result<_, _>>()?;
@@ -93,7 +101,7 @@ impl IpAddressRule {
                 if expressions.iter().any(|expression| *group >= expression.captures_len()))
         });
         if has_unknown_group {
-            return Err(DefinitionError::InvalidIpAddressReplacement);
+            return Err(replacement_not_valid());
         }
 
         Ok(Self {

@@ -1,11 +1,13 @@
 //! The patterns of the log entries (`LOG_ANALYZER_ENTRY_PATTERNS` of SAM)
 
 use std::collections::HashMap;
+use std::fmt;
 
 use fancy_regex::{Captures, Regex, RegexInput};
 
-use super::definitions::{DefinitionError, LogEntryPatternDefinition};
+use super::definitions::{LOG_ENTRY_PATTERNS_FILE, LogEntryPatternDefinition};
 use super::javascript_expression::{LineAnchors, translate};
+use crate::protocol::SharedDefinitionsError;
 
 const SUPPORTED_FLAGS: &str = "gm";
 
@@ -54,34 +56,40 @@ pub(crate) struct LogEntryPatterns {
     markers: Vec<(String, Vec<usize>)>,
 }
 
+fn not_valid(
+    definition: &LogEntryPatternDefinition,
+    problem: impl fmt::Display,
+) -> SharedDefinitionsError {
+    SharedDefinitionsError::new(
+        LOG_ENTRY_PATTERNS_FILE,
+        format!("the pattern {}: {problem}", definition.entry_type),
+    )
+}
+
 fn compile(
     definition: &LogEntryPatternDefinition,
     line_anchors: LineAnchors,
-) -> Result<Regex, DefinitionError> {
-    let source = translate(&definition.source, line_anchors).map_err(|source| {
-        DefinitionError::UntranslatableExpression {
-            entry_type: definition.entry_type.clone(),
-            source,
-        }
-    })?;
-    Regex::new(&source).map_err(|source| DefinitionError::InvalidPatternExpression {
-        entry_type: definition.entry_type.clone(),
-        source: Box::new(source),
-    })
+) -> Result<Regex, SharedDefinitionsError> {
+    let source = translate(&definition.source, line_anchors)
+        .map_err(|error| not_valid(definition, error))?;
+    Regex::new(&source).map_err(|error| not_valid(definition, error))
 }
 
-fn invalid_chain(definition: &LogEntryPatternDefinition, reason: &'static str) -> DefinitionError {
-    DefinitionError::InvalidVersionChain {
-        entry_type: definition.entry_type.clone(),
-        reason,
-    }
+fn invalid_chain(
+    definition: &LogEntryPatternDefinition,
+    reason: &'static str,
+) -> SharedDefinitionsError {
+    not_valid(
+        definition,
+        format!("the versions are not a valid chain: {reason}"),
+    )
 }
 
 /// The newer versions of each pattern, the newest first, from the
 /// `supersedes` links (like `collectLogAnalyzerEntryVersions` of SAM)
 fn collect_newer_versions(
     definitions: &[LogEntryPatternDefinition],
-) -> Result<Vec<Vec<usize>>, DefinitionError> {
+) -> Result<Vec<Vec<usize>>, SharedDefinitionsError> {
     let mut index_by_type = HashMap::new();
     for (index, definition) in definitions.iter().enumerate() {
         if index_by_type
@@ -140,7 +148,9 @@ fn collect_newer_versions(
 }
 
 impl LogEntryPatterns {
-    pub fn new(definitions: Vec<LogEntryPatternDefinition>) -> Result<Self, DefinitionError> {
+    pub fn new(
+        definitions: Vec<LogEntryPatternDefinition>,
+    ) -> Result<Self, SharedDefinitionsError> {
         let newer_versions_by_index = collect_newer_versions(&definitions)?;
 
         let mut markers: Vec<(String, Vec<usize>)> = Vec::new();
@@ -151,10 +161,13 @@ impl LogEntryPatterns {
             .enumerate()
         {
             if definition.flags != SUPPORTED_FLAGS {
-                return Err(DefinitionError::UnsupportedFlags {
-                    entry_type: definition.entry_type,
-                    flags: definition.flags,
-                });
+                return Err(not_valid(
+                    &definition,
+                    format!(
+                        "the flags {:?}, but the translation supports only {SUPPORTED_FLAGS:?}",
+                        definition.flags
+                    ),
+                ));
             }
 
             let line_expression = compile(&definition, LineAnchors::Multiline)?;

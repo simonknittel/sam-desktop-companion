@@ -59,8 +59,10 @@ pub use snapshot::{
 
 use crate::channel::{ChannelTimings, ConnectionTokenSource};
 use crate::grpc::{GameTelemetryPassphrase, GrpcTimings};
-use crate::log_file::{DefinitionError, LOG_FOLDER_READ_INTERVAL};
-use crate::protocol::{CitizenId, DefinitionsError, RuntimeId, RuntimeVersion, SharedDefinitions};
+use crate::log_file::LOG_FOLDER_READ_INTERVAL;
+use crate::protocol::{
+    CitizenId, RuntimeId, RuntimeVersion, SharedDefinitions, SharedDefinitionsError,
+};
 
 pub struct RuntimeConfiguration {
     /// The settings folder of the SAM address. The local access layer keeps
@@ -109,11 +111,7 @@ pub enum RuntimeSpawnError {
     #[error("the runtime needs a tokio runtime")]
     NoRuntime,
     #[error(transparent)]
-    Definitions(#[from] DefinitionsError),
-    #[error(transparent)]
-    LogFileRules(#[from] DefinitionError),
-    #[error("the labels of the sharing popover are not valid")]
-    Labels(#[source] serde_json::Error),
+    Definitions(#[from] SharedDefinitionsError),
 }
 
 /// The runtime task does not run any more
