@@ -28,6 +28,7 @@ use super::snapshot::{
     OlderEntriesState, RuntimeProblem, RuntimeSnapshot, RuntimeStatus,
 };
 use super::{RuntimeConfiguration, RuntimeSpawnError, RuntimeTimings, lock};
+use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::{
     ChannelClient, ChannelConfiguration, ChannelEvent, ChannelEvents, ChannelState, ChannelStatus,
     ConnectionTokenSource, FeedEntryKeysQuery, ObservedGrpcFrame, PermittedUploads,
@@ -59,7 +60,7 @@ type RelayKeys = Option<HashSet<String>>;
 
 /// A check of the keys of the relay service through the channel. A drop
 /// stops the request.
-struct KeyCheck(JoinHandle<RelayKeys>);
+type KeyCheck = AbortOnDrop<RelayKeys>;
 
 impl KeyCheck {
     fn spawn(channel: &ChannelClient, query: FeedEntryKeysQuery) -> Self {
@@ -76,12 +77,6 @@ impl KeyCheck {
                 }
             }
         }))
-    }
-}
-
-impl Drop for KeyCheck {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }
 

@@ -7,6 +7,7 @@ use std::future::pending;
 
 use tokio::task::{JoinError, JoinHandle};
 
+use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::ReceivedActionRequest;
 use crate::grpc::TriggerOutcome;
 
@@ -18,13 +19,7 @@ const MAXIMUM_QUEUED_ACTIONS: usize = 16;
 /// The trigger call of one request. A drop stops the call.
 pub(super) struct RunningCall {
     pub(super) request: ReceivedActionRequest,
-    handle: JoinHandle<TriggerOutcome>,
-}
-
-impl Drop for RunningCall {
-    fn drop(&mut self) {
-        self.handle.abort();
-    }
+    handle: AbortOnDrop<TriggerOutcome>,
 }
 
 #[derive(Default)]
@@ -56,7 +51,10 @@ impl Actions {
         request: ReceivedActionRequest,
         handle: JoinHandle<TriggerOutcome>,
     ) {
-        self.running = Some(RunningCall { request, handle });
+        self.running = Some(RunningCall {
+            request,
+            handle: AbortOnDrop(handle),
+        });
     }
 
     pub(super) fn take_running(&mut self) -> Option<RunningCall> {
@@ -66,7 +64,7 @@ impl Actions {
     /// The outcome of the call that runs
     pub(super) async fn wait_for_call(&mut self) -> Result<TriggerOutcome, JoinError> {
         match &mut self.running {
-            Some(call) => (&mut call.handle).await,
+            Some(call) => (&mut call.handle.0).await,
             None => pending().await,
         }
     }

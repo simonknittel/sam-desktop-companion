@@ -1,5 +1,6 @@
 //! The library of the desktop companion: everything that needs no window.
 
+mod abort_on_drop;
 pub mod atomic_file;
 pub mod channel;
 pub mod grpc;

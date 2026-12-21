@@ -11,11 +11,12 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use super::call::{AbortOnDrop, CallError, GrpcStatus, OpenCall, call, connect, grpc_status};
+use super::call::{CallError, GrpcStatus, OpenCall, call, connect, grpc_status};
 use super::framing::MessageDecoder;
 use super::game_detection::{DetectedGame, GameFinder};
 use super::passphrase::GameTelemetryPassphrase;
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
+use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::ObservedGrpcFrame;
 
 const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
@@ -27,7 +28,7 @@ pub(crate) type PassphraseReceiver = watch::Receiver<Option<GameTelemetryPassphr
 /// The handle of the connector task. A drop stops the task and closes the
 /// connection to the game.
 pub(crate) struct GrpcConnector {
-    _task: AbortOnDrop,
+    _task: AbortOnDrop<()>,
 }
 
 /// Where the task sends its state and its frames

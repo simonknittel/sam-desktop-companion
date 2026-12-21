@@ -9,10 +9,10 @@ use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, TE};
 use http::{HeaderMap, Method, Request, StatusCode, Uri};
 use tokio::net::TcpStream;
-use tokio::task::JoinHandle;
 
 use super::framing::{FramingError, encode_message};
 use super::passphrase::GameTelemetryPassphrase;
+use crate::abort_on_drop::AbortOnDrop;
 
 const GRPC_CONTENT_TYPE: &str = "application/grpc";
 
@@ -38,15 +38,6 @@ impl GrpcStatus {
 
     /// `UNAUTHENTICATED`: the passphrase is missing or wrong
     pub(super) const UNAUTHENTICATED: Self = Self::Code(16);
-}
-
-/// Stops the task at its drop
-pub(super) struct AbortOnDrop(pub(super) JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -77,7 +68,7 @@ pub(super) fn grpc_status(headers: &HeaderMap) -> Option<GrpcStatus> {
 pub(super) struct GameConnection {
     address: SocketAddr,
     client: h2::client::SendRequest<Bytes>,
-    _connection: AbortOnDrop,
+    _connection: AbortOnDrop<()>,
 }
 
 /// The response body of an accepted call, with its connection
