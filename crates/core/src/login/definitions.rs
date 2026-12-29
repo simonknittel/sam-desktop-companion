@@ -12,18 +12,16 @@ use crate::protocol::SharedDefinitionsError;
 const LOGIN_FILE: &str = "login.json";
 const LOGIN_JSON: &str = include_str!("../../../../shared/definitions/login.json");
 
-/// The paths are relative to the SAM address
 #[derive(Clone, Debug, Deserialize)]
 pub struct LoginDefinitions {
+    /// Relative to the SAM address
+    pub(super) configuration_path: String,
+    /// Relative to the issuer
     pub(super) authorization_server_metadata_path: String,
-    pub(super) protected_resource_metadata_path: String,
-    /// The audience of the access tokens (RFC 8707)
-    pub(super) resource_path: String,
     pub(super) scope: String,
-    pub(super) client_id_path: String,
+    pub(super) client_id: String,
     #[serde(deserialize_with = "deserialize_redirect_uri")]
     pub(super) redirect_uri: LoopbackRedirectUri,
-    pub(super) connection_token_path: String,
 }
 
 impl LoginDefinitions {

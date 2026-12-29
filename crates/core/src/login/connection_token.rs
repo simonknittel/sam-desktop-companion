@@ -1,4 +1,4 @@
-//! The connection tokens of the runtime from the route of SAM, with the
+//! The connection tokens of the runtime from the API service of SAM, with the
 //! access token of the sign-in (see "Connection and tokens" of the concept)
 
 use std::sync::Arc;
@@ -6,7 +6,6 @@ use std::sync::Arc;
 use reqwest::StatusCode;
 use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 use super::oauth::AccessToken;
 use super::session::{AccessTokenError, IdentityCheck, LoginInner};
@@ -102,17 +101,12 @@ fn to_identity_error(error: AccessTokenError) -> IdentityError {
 #[derive(Clone)]
 pub struct HttpConnectionTokenSource {
     inner: Arc<LoginInner>,
-    url: Url,
     runtime_id: RuntimeId,
 }
 
 impl HttpConnectionTokenSource {
-    pub(super) fn new(inner: Arc<LoginInner>, url: Url, runtime_id: RuntimeId) -> Self {
-        Self {
-            inner,
-            url,
-            runtime_id,
-        }
+    pub(super) fn new(inner: Arc<LoginInner>, runtime_id: RuntimeId) -> Self {
+        Self { inner, runtime_id }
     }
 
     /// The citizen of the sign-in, for the start of the runtime: the local
@@ -162,13 +156,18 @@ impl HttpConnectionTokenSource {
             runtime_id: &self.runtime_id,
         })
         .map_err(|_| IdentityError::Temporary)?;
+        let services = self
+            .inner
+            .services()
+            .await
+            .map_err(|_| IdentityError::Temporary)?;
         let response = self
             .inner
             .http
             .get()
             .await
             .map_err(|_| IdentityError::Temporary)?
-            .post(self.url.clone())
+            .post(services.connection_token_url.clone())
             .bearer_auth(access_token.as_str())
             .header(CONTENT_TYPE, "application/json")
             .body(body)

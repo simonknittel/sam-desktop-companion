@@ -11,6 +11,20 @@ Without both variables, the program does not start. The address is an origin wit
 
 Each SAM address has its own settings folder and its own entry of the sign-in in the credential store of the operating system, thus the local stack and production never share data. Only the passphrase of Game Telemetry is the same for all SAM addresses, because it is a setting of the game on this computer. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the action log, the lock of the single copy, the icon of the notifications (Windows), the diagnostics log of the last 7 days and, after a click on "Lizenzen", the notices of the third-party licenses.
 
+## Addresses of the services of SAM
+
+The program reads the addresses of the login service and of the API service from a public document on the SAM address (`configuration_path` in `shared/definitions/login.json`):
+
+| Field | Content |
+| - | - |
+| `issuer` | The login service. The program reads its endpoints from its metadata (RFC 8414). |
+| `resource` | The audience of the access tokens (RFC 8707) |
+| `connection_token_url` | The route of the API service that gives the connection tokens |
+
+The document decides which hosts get a code or a token. Each address uses `https`, or `http` for a loopback host. The metadata must have the same `issuer`, and each endpoint must be on the origin of the issuer. The program follows no redirect.
+
+The program keeps the addresses until it ends. Thus it uses a changed document only after a new start.
+
 ## Passphrase of Game Telemetry
 
 The program keeps the passphrase of Game Telemetry (see [gRPC connector](./connectors.md#grpc-connector)) in the credential store of the operating system: the service `SAM Desktop Companion`, the user `Game Telemetry`. On Windows, the entry stays on this computer (`Local`). The program reads the entry at its start, and replaces it at each click on "Speichern". Without a credential store, or after a failed write, the passphrase stays only in memory until the program ends, and the part "Verbindung" shows a note. A sign-out does not remove the passphrase. The program never writes the passphrase into a file or a log.

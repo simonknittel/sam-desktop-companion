@@ -1,5 +1,5 @@
-//! The requests to the authorization server of SAM (see "OAuth design" of
-//! `docs/architecture/mcp-server.md` of SAM)
+//! The addresses of the services of SAM, and the requests to the authorization
+//! server (see "OAuth design" of `docs/architecture/mcp-server.md` of SAM)
 
 use std::fmt;
 use std::time::Duration;
@@ -13,7 +13,7 @@ use super::definitions::LoginDefinitions;
 use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationCode;
 use crate::http::{HttpClient, HttpError, read_body};
-use crate::settings::SamAddress;
+use crate::settings::{SamAddress, parse_sam_url};
 
 const MAXIMUM_METADATA_BYTES: usize = 64 * 1024;
 const MAXIMUM_TOKEN_ANSWER_BYTES: usize = 16 * 1024;
@@ -73,24 +73,21 @@ pub enum TokenRequestError {
 /// address (decision 35 of the Remote Control Program)
 #[derive(Clone, Debug)]
 pub(crate) struct OAuthClient {
-    pub client_id: String,
-    /// The audience of the access tokens (RFC 8707)
-    pub resource: String,
+    client_id: String,
     scope: String,
-    authorization_server_metadata_url: Url,
-    protected_resource_metadata_url: Url,
+    configuration_url: Url,
+    authorization_server_metadata_path: String,
 }
 
 impl OAuthClient {
     pub fn new(address: &SamAddress, definitions: &LoginDefinitions) -> Self {
         Self {
-            client_id: address.url_of_path(&definitions.client_id_path).into(),
-            resource: address.url_of_path(&definitions.resource_path).into(),
+            client_id: definitions.client_id.clone(),
             scope: definitions.scope.clone(),
-            authorization_server_metadata_url: address
-                .url_of_path(&definitions.authorization_server_metadata_path),
-            protected_resource_metadata_url: address
-                .url_of_path(&definitions.protected_resource_metadata_path),
+            configuration_url: address.url_of_path(&definitions.configuration_path),
+            authorization_server_metadata_path: definitions
+                .authorization_server_metadata_path
+                .clone(),
         }
     }
 }
@@ -151,15 +148,27 @@ impl RefreshToken {
     }
 }
 
-/// The endpoints from the metadata of the authorization server (RFC 8414)
+/// The addresses of the login service and of the API service of SAM
 #[derive(Clone, Debug)]
-pub(crate) struct AuthorizationServer {
+pub(crate) struct SamServices {
     pub issuer: String,
-    pub authorization_endpoint: Url,
-    pub token_endpoint: Url,
-    pub revocation_endpoint: Url,
+    /// The audience of the access tokens (RFC 8707)
+    resource: String,
+    pub connection_token_url: Url,
+    authorization_endpoint: Url,
+    token_endpoint: Url,
+    revocation_endpoint: Url,
 }
 
+/// The public document of the SAM address. Ignores unknown fields.
+#[derive(Debug, Deserialize)]
+struct ConfigurationDocument {
+    issuer: String,
+    resource: String,
+    connection_token_url: String,
+}
+
+/// RFC 8414
 #[derive(Debug, Deserialize)]
 struct AuthorizationServerMetadata {
     issuer: String,
@@ -168,13 +177,6 @@ struct AuthorizationServerMetadata {
     revocation_endpoint: String,
     #[serde(default)]
     code_challenge_methods_supported: Vec<String>,
-}
-
-/// RFC 9728
-#[derive(Debug, Deserialize)]
-struct ProtectedResourceMetadata {
-    resource: String,
-    authorization_servers: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -230,25 +232,37 @@ async fn get_json<Document: DeserializeOwned>(
     })
 }
 
-/// Reads the endpoints from the metadata, and checks that SAM is the issuer
-/// and that each endpoint is on the SAM address, thus the program never sends
-/// a code or a token to a different host
+fn parse_configuration_url(text: &str) -> Result<Url, SamRequestError> {
+    parse_sam_url(text).map_err(|_| {
+        tracing::warn!("a URL in the configuration of SAM is not permitted");
+        SamRequestError::AnswerNotValid
+    })
+}
+
+/// Reads the configuration from the SAM address, and then the endpoints from
+/// the metadata of the issuer. The SAM address is the trust anchor: the program
+/// sends a code or a token only to the origins of the issuer and of the
+/// connection token URL in the configuration.
 pub(crate) async fn discover(
     http: &HttpClient,
-    address: &SamAddress,
     client: &OAuthClient,
-) -> Result<AuthorizationServer, SamRequestError> {
+) -> Result<SamServices, SamRequestError> {
     let http = http.get().await?;
-    let metadata: AuthorizationServerMetadata =
-        get_json(http, client.authorization_server_metadata_url.clone()).await?;
-    let resource_metadata: ProtectedResourceMetadata =
-        get_json(http, client.protected_resource_metadata_url.clone()).await?;
+    let configuration: ConfigurationDocument =
+        get_json(http, client.configuration_url.clone()).await?;
+    let issuer_url = parse_configuration_url(&configuration.issuer)?;
+    let resource = parse_configuration_url(&configuration.resource)?;
+    let connection_token_url = parse_configuration_url(&configuration.connection_token_url)?;
 
-    let is_valid_issuer = metadata.issuer == address.issuer()
-        && resource_metadata.resource == client.resource
-        && resource_metadata
-            .authorization_servers
-            .contains(&metadata.issuer);
+    let mut metadata_url = issuer_url.clone();
+    metadata_url.set_path(&format!(
+        "{}{}",
+        issuer_url.path().trim_end_matches('/'),
+        client.authorization_server_metadata_path
+    ));
+    let metadata: AuthorizationServerMetadata = get_json(http, metadata_url).await?;
+
+    let is_valid_issuer = metadata.issuer == configuration.issuer;
     // Without the field, the server does not support PKCE (RFC 8414)
     let supports_s256 = metadata
         .code_challenge_methods_supported
@@ -258,7 +272,7 @@ pub(crate) async fn discover(
         tracing::warn!(
             is_valid_issuer,
             supports_s256,
-            "the metadata of SAM do not agree with the SAM address"
+            "the metadata of the login service do not agree with the configuration of SAM"
         );
         return Err(SamRequestError::AnswerNotValid);
     }
@@ -266,25 +280,30 @@ pub(crate) async fn discover(
     let parse_endpoint = |text: &str| {
         Url::parse(text)
             .ok()
-            .filter(|url| address.is_origin_of(url))
-            .ok_or(SamRequestError::AnswerNotValid)
+            .filter(|url| url.origin() == issuer_url.origin())
+            .ok_or_else(|| {
+                tracing::warn!("an endpoint of the login service is not on the issuer");
+                SamRequestError::AnswerNotValid
+            })
     };
-    Ok(AuthorizationServer {
+    Ok(SamServices {
         authorization_endpoint: parse_endpoint(&metadata.authorization_endpoint)?,
         token_endpoint: parse_endpoint(&metadata.token_endpoint)?,
         revocation_endpoint: parse_endpoint(&metadata.revocation_endpoint)?,
-        issuer: metadata.issuer,
+        issuer: configuration.issuer,
+        resource: resource.into(),
+        connection_token_url,
     })
 }
 
 /// The consent page of SAM for the system browser
 pub(crate) fn create_authorization_url(
-    server: &AuthorizationServer,
+    services: &SamServices,
     client: &OAuthClient,
     redirect_uri: &str,
     secrets: &AuthorizationSecrets,
 ) -> Url {
-    let mut url = server.authorization_endpoint.clone();
+    let mut url = services.authorization_endpoint.clone();
     url.query_pairs_mut()
         .append_pair("response_type", "code")
         .append_pair("client_id", &client.client_id)
@@ -293,7 +312,7 @@ pub(crate) fn create_authorization_url(
         .append_pair("code_challenge_method", "S256")
         .append_pair("state", &secrets.state)
         .append_pair("scope", &client.scope)
-        .append_pair("resource", &client.resource);
+        .append_pair("resource", &services.resource);
     url
 }
 
@@ -351,7 +370,7 @@ async fn read_token_answer(
 
 async fn request_tokens(
     http: &HttpClient,
-    server: &AuthorizationServer,
+    services: &SamServices,
     client: &OAuthClient,
     form: &[(&str, &str)],
 ) -> Result<TokenAnswer, TokenRequestError> {
@@ -359,7 +378,7 @@ async fn request_tokens(
         .get()
         .await
         .map_err(SamRequestError::from)?
-        .post(server.token_endpoint.clone())
+        .post(services.token_endpoint.clone())
         .form(form)
         .send()
         .await
@@ -369,7 +388,7 @@ async fn request_tokens(
 
 pub(crate) async fn exchange_code(
     http: &HttpClient,
-    server: &AuthorizationServer,
+    services: &SamServices,
     client: &OAuthClient,
     code: &AuthorizationCode,
     code_verifier: &str,
@@ -377,7 +396,7 @@ pub(crate) async fn exchange_code(
 ) -> Result<TokenAnswer, TokenRequestError> {
     request_tokens(
         http,
-        server,
+        services,
         client,
         &[
             ("grant_type", "authorization_code"),
@@ -385,7 +404,7 @@ pub(crate) async fn exchange_code(
             ("redirect_uri", redirect_uri),
             ("client_id", &client.client_id),
             ("code_verifier", code_verifier),
-            ("resource", &client.resource),
+            ("resource", &services.resource),
         ],
     )
     .await
@@ -395,19 +414,19 @@ pub(crate) async fn exchange_code(
 /// revokes the sign-in.
 pub(crate) async fn refresh(
     http: &HttpClient,
-    server: &AuthorizationServer,
+    services: &SamServices,
     client: &OAuthClient,
     refresh_token: &RefreshToken,
 ) -> Result<TokenAnswer, TokenRequestError> {
     request_tokens(
         http,
-        server,
+        services,
         client,
         &[
             ("grant_type", "refresh_token"),
             ("refresh_token", refresh_token.as_str()),
             ("client_id", &client.client_id),
-            ("resource", &client.resource),
+            ("resource", &services.resource),
         ],
     )
     .await
@@ -416,14 +435,14 @@ pub(crate) async fn refresh(
 /// RFC 7009: revokes the sign-in of the refresh token
 pub(crate) async fn revoke(
     http: &HttpClient,
-    server: &AuthorizationServer,
+    services: &SamServices,
     client: &OAuthClient,
     refresh_token: &RefreshToken,
 ) -> Result<(), SamRequestError> {
     let response = http
         .get()
         .await?
-        .post(server.revocation_endpoint.clone())
+        .post(services.revocation_endpoint.clone())
         .form(&[
             ("token", refresh_token.as_str()),
             ("token_type_hint", "refresh_token"),

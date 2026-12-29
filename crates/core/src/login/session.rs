@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use tokio::sync::{Mutex, OnceCell, watch};
 use tokio::time::Instant;
-use url::Url;
 
 use super::connection_token::{HttpConnectionTokenSource, SignedInIdentity};
 use super::credential_store::{
@@ -16,8 +15,8 @@ use super::credential_store::{
 use super::definitions::{LoginDefinitions, LoopbackRedirectUri};
 use super::loopback::LoopbackListener;
 use super::oauth::{
-    self, AccessToken, AuthorizationServer, OAuthClient, RefreshToken, SamRequestError,
-    TokenAnswer, TokenRequestError,
+    self, AccessToken, OAuthClient, RefreshToken, SamRequestError, SamServices, TokenAnswer,
+    TokenRequestError,
 };
 use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationError;
@@ -176,12 +175,11 @@ impl StoreWriter {
 }
 
 pub(super) struct LoginInner {
-    address: SamAddress,
     client: OAuthClient,
     redirect_uri: LoopbackRedirectUri,
-    connection_token_url: Url,
     pub(super) http: HttpClient,
-    authorization_server: OnceCell<AuthorizationServer>,
+    /// The first successful answer stays until the program ends
+    services: OnceCell<SamServices>,
     /// Also puts the refreshes one after the other: SAM revokes the sign-in
     /// when the same refresh token comes twice
     tokens: Mutex<Tokens>,
@@ -193,15 +191,15 @@ pub(super) struct LoginInner {
 }
 
 impl LoginInner {
-    async fn authorization_server(&self) -> Result<&AuthorizationServer, SamRequestError> {
-        self.authorization_server
-            .get_or_try_init(|| oauth::discover(&self.http, &self.address, &self.client))
+    pub(super) async fn services(&self) -> Result<&SamServices, SamRequestError> {
+        self.services
+            .get_or_try_init(|| oauth::discover(&self.http, &self.client))
             .await
     }
 
     async fn revoke(&self, refresh_token: &RefreshToken) -> Result<(), SamRequestError> {
-        let server = self.authorization_server().await?;
-        oauth::revoke(&self.http, server, &self.client, refresh_token).await
+        let services = self.services().await?;
+        oauth::revoke(&self.http, services, &self.client, refresh_token).await
     }
 
     /// Without a credential store, the refresh token stays only in memory
@@ -261,11 +259,11 @@ impl LoginInner {
             .refresh_token
             .clone()
             .ok_or(AccessTokenError::NotSignedIn)?;
-        let server = self
-            .authorization_server()
+        let services = self
+            .services()
             .await
             .map_err(|_| AccessTokenError::Temporary)?;
-        match oauth::refresh(&self.http, server, &self.client, &refresh_token).await {
+        match oauth::refresh(&self.http, services, &self.client, &refresh_token).await {
             Ok(answer) => {
                 // SAM already replaced the refresh token: keep the new one
                 // before all other steps
@@ -458,11 +456,9 @@ impl Login {
         Self {
             inner: Arc::new(LoginInner {
                 client: OAuthClient::new(&address, &definitions),
-                connection_token_url: address.url_of_path(&definitions.connection_token_path),
                 redirect_uri: definitions.redirect_uri,
-                address,
                 http: HttpClient::default(),
-                authorization_server: OnceCell::new(),
+                services: OnceCell::new(),
                 tokens: Mutex::new(tokens),
                 store: store.map(StoreWriter::new),
                 state: watch::Sender::new(state),
@@ -485,13 +481,13 @@ impl Login {
         }
         let attempt = self.inner.login_attempt.fetch_add(1, Ordering::SeqCst) + 1;
 
-        let server = self.inner.authorization_server().await?;
+        let services = self.inner.services().await?;
         let secrets = AuthorizationSecrets::create().map_err(|_| LoginError::NotStartable)?;
         let listener = LoopbackListener::bind(&self.inner.redirect_uri)
             .await
             .map_err(|_| LoginError::NotStartable)?;
         let authorize_url = oauth::create_authorization_url(
-            server,
+            services,
             &self.inner.client,
             listener.redirect_uri(),
             &secrets,
@@ -528,8 +524,7 @@ impl Login {
 
     /// The connection tokens of the runtime with this sign-in
     pub fn connection_token_source(&self, runtime_id: RuntimeId) -> HttpConnectionTokenSource {
-        let url = self.inner.connection_token_url.clone();
-        HttpConnectionTokenSource::new(Arc::clone(&self.inner), url, runtime_id)
+        HttpConnectionTokenSource::new(Arc::clone(&self.inner), runtime_id)
     }
 }
 
@@ -584,12 +579,12 @@ impl PendingLogin {
             secrets,
             ..
         } = self;
-        let server = inner.authorization_server().await?.clone();
+        let services = inner.services().await?.clone();
         let redirect_uri = listener.redirect_uri().to_owned();
 
         let (result, browser_answer) = tokio::time::timeout(
             LOGIN_TIME_LIMIT,
-            listener.wait_for_redirect(secrets.state.clone(), server.issuer.clone()),
+            listener.wait_for_redirect(secrets.state.clone(), services.issuer.clone()),
         )
         .await
         .map_err(|_| LoginError::TimedOut)?;
@@ -597,7 +592,7 @@ impl PendingLogin {
 
         let answer = oauth::exchange_code(
             &inner.http,
-            &server,
+            &services,
             &inner.client,
             &code,
             &secrets.code_verifier,
