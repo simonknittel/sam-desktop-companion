@@ -160,6 +160,10 @@ struct FakeSamState {
     citizen_id: String,
     relay_url: Option<String>,
     revoked_tokens: Vec<String>,
+    /// The document of the SAM address with the addresses of the services
+    configuration: Value,
+    /// The metadata of the login service
+    metadata: Value,
     /// The code challenge and the redirect URI of the last consent
     consent: Option<(String, String)>,
 }
@@ -167,7 +171,15 @@ struct FakeSamState {
 /// The code of each consent
 const AUTHORIZATION_CODE: &str = "the-code";
 
-/// The authorization server and the connection token route of SAM
+#[derive(Clone, Copy)]
+enum FakeHost {
+    App,
+    LoginService,
+    ApiService,
+}
+
+/// The three hosts of SAM, each on its own port. Each host answers only its
+/// own paths.
 struct FakeSam {
     address: SamAddress,
     state: Arc<BlockingMutex<FakeSamState>>,
@@ -193,14 +205,24 @@ fn refuse_grant() -> Response<Full<Bytes>> {
     )
 }
 
+/// Each request for a consent or for tokens names the client and the resource
+fn check_client(state: &FakeSamState, form: &[(String, String)]) {
+    assert_eq!(get_field(form, "client_id"), "sam-desktop-companion");
+    assert_eq!(
+        get_field(form, "resource"),
+        state.configuration["resource"].as_str().unwrap()
+    );
+}
+
 /// The consent of the owner: SAM sends the browser to the redirect URI of
 /// the program
-fn give_consent(state: &mut FakeSamState, query: &str, issuer: &str) -> Response<Full<Bytes>> {
+fn give_consent(state: &mut FakeSamState, query: &str) -> Response<Full<Bytes>> {
     let query: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes())
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
     assert_eq!(get_field(&query, "response_type"), "code");
     assert_eq!(get_field(&query, "code_challenge_method"), "S256");
+    check_client(state, &query);
     let redirect_uri = get_field(&query, "redirect_uri");
     state.consent = Some((
         get_field(&query, "code_challenge").to_owned(),
@@ -212,7 +234,7 @@ fn give_consent(state: &mut FakeSamState, query: &str, issuer: &str) -> Response
         .query_pairs_mut()
         .append_pair("code", AUTHORIZATION_CODE)
         .append_pair("state", get_field(&query, "state"))
-        .append_pair("iss", issuer);
+        .append_pair("iss", state.metadata["issuer"].as_str().unwrap());
     let mut response = create_response(StatusCode::FOUND, String::new());
     response
         .headers_mut()
@@ -287,7 +309,7 @@ fn answer_route(state: &mut FakeSamState, authorization: Option<&str>) -> Respon
 async fn answer(
     request: Request<Incoming>,
     state: &BlockingMutex<FakeSamState>,
-    issuer: &str,
+    host: FakeHost,
 ) -> Response<Full<Bytes>> {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -302,45 +324,33 @@ async fn answer(
         .map(|(name, value)| (name.into_owned(), value.into_owned()))
         .collect();
 
-    match (method, path.as_str()) {
-        (Method::GET, "/.well-known/oauth-authorization-server") => create_response(
+    match (host, method, path.as_str()) {
+        (
+            FakeHost::App,
+            Method::GET,
+            "/api/remote-control-program/desktop-companion/configuration",
+        ) => create_response(
             StatusCode::OK,
-            json!({
-                "issuer": issuer,
-                "authorization_endpoint": format!("{issuer}/app/oauth/authorize"),
-                "token_endpoint": format!("{issuer}/api/oauth/token"),
-                "revocation_endpoint": format!("{issuer}/api/oauth/revoke"),
-                "code_challenge_methods_supported": ["S256"],
-            })
-            .to_string(),
+            state.lock().unwrap().configuration.to_string(),
         ),
-        (Method::GET, "/.well-known/oauth-protected-resource/api/remote-control-program") => {
-            create_response(
-                StatusCode::OK,
-                json!({
-                    "resource": format!("{issuer}/api/remote-control-program"),
-                    "authorization_servers": [issuer],
-                })
-                .to_string(),
-            )
+        (FakeHost::LoginService, Method::GET, "/.well-known/oauth-authorization-server") => {
+            create_response(StatusCode::OK, state.lock().unwrap().metadata.to_string())
         }
-        (Method::GET, "/app/oauth/authorize") => {
-            give_consent(&mut state.lock().unwrap(), &query, issuer)
+        (FakeHost::LoginService, Method::GET, "/authorize") => {
+            give_consent(&mut state.lock().unwrap(), &query)
         }
-        (Method::POST, "/api/oauth/token") => {
+        (FakeHost::LoginService, Method::POST, "/token") => {
             let delay = state.lock().unwrap().refresh_delay;
             tokio::time::sleep(delay).await;
-            assert_eq!(
-                get_field(&form, "resource"),
-                format!("{issuer}/api/remote-control-program")
-            );
+            let mut state = state.lock().unwrap();
+            check_client(&state, &form);
             match get_field(&form, "grant_type") {
-                "authorization_code" => exchange_code(&mut state.lock().unwrap(), &form),
-                "refresh_token" => refresh_tokens(&mut state.lock().unwrap(), &form),
+                "authorization_code" => exchange_code(&mut state, &form),
+                "refresh_token" => refresh_tokens(&mut state, &form),
                 grant_type => panic!("unexpected grant type {grant_type}"),
             }
         }
-        (Method::POST, "/api/oauth/revoke") => {
+        (FakeHost::LoginService, Method::POST, "/revoke") => {
             state
                 .lock()
                 .unwrap()
@@ -348,7 +358,7 @@ async fn answer(
                 .push(get_field(&form, "token").to_owned());
             create_response(StatusCode::OK, String::new())
         }
-        (Method::POST, "/api/remote-control-program/connection-token") => {
+        (FakeHost::ApiService, Method::POST, "/remote-control-program/connection-token") => {
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
                 json!({ "runtime_id": RUNTIME_ID })
@@ -359,11 +369,36 @@ async fn answer(
     }
 }
 
+/// A listener on a random port, and its origin
+async fn bind_host() -> (TcpListener, String) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    (listener, origin)
+}
+
+fn serve_host(listener: TcpListener, state: Arc<BlockingMutex<FakeSamState>>, host: FakeHost) {
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let state = Arc::clone(&state);
+            tokio::spawn(async move {
+                let service = service_fn(move |request| {
+                    let state = Arc::clone(&state);
+                    async move { Ok::<_, Infallible>(answer(request, &state, host).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+}
+
 impl FakeSam {
     async fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address =
-            SamAddress::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let (app, app_origin) = bind_host().await;
+        let (login_service, issuer) = bind_host().await;
+        let (api_service, api_origin) = bind_host().await;
         let state = Arc::new(BlockingMutex::new(FakeSamState {
             refresh_token: "refresh-0".to_owned(),
             access_token: String::new(),
@@ -375,30 +410,31 @@ impl FakeSam {
             citizen_id: FIRST_CITIZEN_ID.to_owned(),
             relay_url: Some("ws://127.0.0.1:1/".to_owned()),
             revoked_tokens: Vec::new(),
+            configuration: json!({
+                "issuer": issuer,
+                "resource": format!("{api_origin}/remote-control-program"),
+                "connection_token_url":
+                    format!("{api_origin}/remote-control-program/connection-token"),
+                "unknown_field": true,
+            }),
+            metadata: json!({
+                "issuer": issuer,
+                "authorization_endpoint": format!("{issuer}/authorize"),
+                "token_endpoint": format!("{issuer}/token"),
+                "revocation_endpoint": format!("{issuer}/revoke"),
+                "code_challenge_methods_supported": ["S256"],
+            }),
             consent: None,
         }));
 
-        let server_state = Arc::clone(&state);
-        let issuer = address.issuer().to_owned();
-        tokio::spawn(async move {
-            loop {
-                let (stream, _) = listener.accept().await.unwrap();
-                let state = Arc::clone(&server_state);
-                let issuer = issuer.clone();
-                tokio::spawn(async move {
-                    let service = service_fn(move |request| {
-                        let state = Arc::clone(&state);
-                        let issuer = issuer.clone();
-                        async move { Ok::<_, Infallible>(answer(request, &state, &issuer).await) }
-                    });
-                    let _ = http1::Builder::new()
-                        .serve_connection(TokioIo::new(stream), service)
-                        .await;
-                });
-            }
-        });
+        serve_host(app, Arc::clone(&state), FakeHost::App);
+        serve_host(login_service, Arc::clone(&state), FakeHost::LoginService);
+        serve_host(api_service, Arc::clone(&state), FakeHost::ApiService);
 
-        Self { address, state }
+        Self {
+            address: SamAddress::parse(&app_origin).unwrap(),
+            state,
+        }
     }
 
     fn state(&self) -> MutexGuard<'_, FakeSamState> {
@@ -671,6 +707,46 @@ async fn signs_in_through_the_browser_and_revokes_the_sign_in_at_the_log_out() {
         source.request_connection_token().await.unwrap_err(),
         ConnectionTokenError::SessionEnded
     );
+}
+
+/// The program starts no login, thus it sends no code and no token
+#[tokio::test]
+async fn refuses_addresses_that_the_configuration_does_not_permit() {
+    type Change = fn(&mut FakeSamState);
+    let changes: [(&str, Change); 5] = [
+        ("an issuer with http", |state| {
+            state.configuration["issuer"] = json!("http://auth.example.com");
+        }),
+        ("a connection token URL with http", |state| {
+            state.configuration["connection_token_url"] =
+                json!("http://api.example.com/connection-token");
+        }),
+        ("metadata of a different issuer", |state| {
+            state.metadata["issuer"] = json!("https://auth.example.com");
+        }),
+        ("an endpoint on a different origin", |state| {
+            state.metadata["token_endpoint"] = state.configuration["connection_token_url"].clone();
+        }),
+        ("a login service without S256", |state| {
+            state.metadata["code_challenge_methods_supported"] = json!(["plain"]);
+        }),
+    ];
+
+    for (description, change) in changes {
+        let sam = FakeSam::start().await;
+        change(&mut sam.state());
+        let login = Login::open_with_store(
+            sam.address.clone(),
+            LoginDefinitions::load().unwrap(),
+            Some(Arc::new(MemoryStore::default())),
+        )
+        .await;
+        assert_eq!(
+            login.start_log_in().await.err(),
+            Some(LoginError::Request(SamRequestError::AnswerNotValid)),
+            "{description}"
+        );
+    }
 }
 
 #[derive(Deserialize)]
