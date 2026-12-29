@@ -37,7 +37,7 @@ fn accepts_http_only_for_a_loopback_host() {
     assert_eq!(
         SamAddress::parse("https://sam.example.com")
             .unwrap()
-            .issuer(),
+            .origin(),
         "https://sam.example.com"
     );
     for loopback in [

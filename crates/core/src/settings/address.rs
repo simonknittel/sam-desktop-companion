@@ -49,6 +49,31 @@ pub(crate) fn is_loopback_host<Text: AsRef<str>>(host: &Host<Text>) -> bool {
     }
 }
 
+/// The rules of the SAM address and of each URL that SAM gives to the program:
+/// `https`, or `http` for a loopback host, and no credentials, query or
+/// fragment
+pub(crate) fn parse_sam_url(text: &str) -> Result<Url, SamAddressError> {
+    let url = Url::parse(text).map_err(|_| SamAddressError::NotValid)?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(SamAddressError::UnexpectedParts);
+    }
+
+    let host = url.host().ok_or(SamAddressError::NotValid)?;
+    let is_permitted = match url.scheme() {
+        "https" => true,
+        "http" => is_loopback_host(&host),
+        _ => false,
+    };
+    if !is_permitted {
+        return Err(SamAddressError::SchemeNotPermitted);
+    }
+    Ok(url)
+}
+
 /// Only lowercase ASCII letters, digits, `.` and `-`. A domain of the `url`
 /// crate is already in lowercase letters and in Punycode.
 fn to_folder_name_part(text: &str) -> String {
@@ -66,27 +91,12 @@ impl SamAddress {
         if text.len() > MAXIMUM_BASE_URL_LENGTH {
             return Err(SamAddressError::NotValid);
         }
-        let url = Url::parse(text.trim()).map_err(|_| SamAddressError::NotValid)?;
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
+        let url = parse_sam_url(text.trim())?;
+        if url.path() != "/" {
             return Err(SamAddressError::UnexpectedParts);
         }
 
-        let host = url.host().ok_or(SamAddressError::NotValid)?;
-        let is_permitted = match url.scheme() {
-            "https" => true,
-            "http" => is_loopback_host(&host),
-            _ => false,
-        };
-        if !is_permitted {
-            return Err(SamAddressError::SchemeNotPermitted);
-        }
-
-        let host_part = match host {
+        let host_part = match url.host().ok_or(SamAddressError::NotValid)? {
             Host::Domain(domain) => to_folder_name_part(domain),
             Host::Ipv4(address) => address.to_string(),
             Host::Ipv6(address) => to_folder_name_part(&address.to_string()),
@@ -111,9 +121,8 @@ impl SamAddress {
         }
     }
 
-    /// The address without the trailing slash: the `issuer` of the
-    /// authorization server of SAM
-    pub fn issuer(&self) -> &str {
+    /// The address without the trailing slash
+    pub fn origin(&self) -> &str {
         self.url.as_str().trim_end_matches('/')
     }
 
@@ -125,11 +134,6 @@ impl SamAddress {
         url
     }
 
-    /// The URL has the scheme, the host and the port of the address
-    pub(crate) fn is_origin_of(&self, url: &Url) -> bool {
-        url.origin() == self.url.origin()
-    }
-
     /// The name of the settings folder of this address: from the scheme, the
     /// host and the port, thus two addresses never share a folder
     pub fn folder_name(&self) -> &str {
@@ -139,12 +143,12 @@ impl SamAddress {
 
 impl fmt::Display for SamAddress {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.issuer())
+        formatter.write_str(self.origin())
     }
 }
 
 impl fmt::Debug for SamAddress {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "SamAddress({})", self.issuer())
+        write!(formatter, "SamAddress({})", self.origin())
     }
 }

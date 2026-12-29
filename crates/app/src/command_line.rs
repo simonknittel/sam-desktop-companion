@@ -90,7 +90,7 @@ impl ProgramCommand {
     pub fn new(address: &SamAddress, program: PathBuf) -> Self {
         let arguments = match address_name(address) {
             None => Vec::new(),
-            Some(_) => vec![BASE_URL_ARGUMENT.to_owned(), address.issuer().to_owned()],
+            Some(_) => vec![BASE_URL_ARGUMENT.to_owned(), address.origin().to_owned()],
         };
         Self { program, arguments }
     }
