@@ -19,8 +19,9 @@
 # target folder of the container.
 #
 # Environment:
-# - SAM_DEFAULT_BASE_URL (necessary): the default SAM address of the program.
-#   The manifest contains only its SHA-256.
+# - SAM_DEFAULT_BASE_URL, SAM_DEFAULT_AUTH_URL, SAM_DEFAULT_API_URL (necessary):
+#   the default addresses of SAM, of its authentication service and of its API
+#   service. The manifest contains only their SHA-256.
 #
 # Needs Git, Docker and Python 3.
 
@@ -64,15 +65,17 @@ for tool in git docker python3; do
     command -v "$tool" >/dev/null || fail "The build needs $tool. $documentation"
 done
 
-# The default SAM address
+# The default addresses of SAM
 
-if [[ -z ${SAM_DEFAULT_BASE_URL-} ]]; then
-    fail "Set the environment variable SAM_DEFAULT_BASE_URL. $documentation"
-fi
-if [[ $SAM_DEFAULT_BASE_URL =~ [[:space:]] ]]; then
-    fail "SAM_DEFAULT_BASE_URL contains a space or a line end."
-fi
-export SAM_DEFAULT_BASE_URL
+for name in SAM_DEFAULT_BASE_URL SAM_DEFAULT_AUTH_URL SAM_DEFAULT_API_URL; do
+    if [[ -z ${!name-} ]]; then
+        fail "Set the environment variable $name. $documentation"
+    fi
+    if [[ ${!name} =~ [[:space:]] ]]; then
+        fail "$name contains a space or a line end."
+    fi
+    export "${name?}"
+done
 
 # The source
 
@@ -140,10 +143,12 @@ run_in_container() {
 
 run_in_container "$image_tag" bash /work/source/scripts/linux-release/build-in-container.sh fetch
 
-# The build has no network. The value of SAM_DEFAULT_BASE_URL comes from the
-# environment, thus it is not in the command line.
+# The build has no network. The addresses of SAM come from the environment, thus
+# they are not in the command line.
 run_in_container --network none \
     --env SAM_DEFAULT_BASE_URL \
+    --env SAM_DEFAULT_AUTH_URL \
+    --env SAM_DEFAULT_API_URL \
     --env "SOURCE_DATE_EPOCH=$source_date_epoch" \
     --env "BUILD_JOBS=$jobs" \
     --env "PIN_APPIMAGETOOL_SHA256=${pin_values[3]}" \

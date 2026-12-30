@@ -98,9 +98,9 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 60
     env:
-      # A pull request from a fork gets no secrets. Then the build uses a
-      # placeholder address, and the job keeps no artifact.
-      SAM_DEFAULT_BASE_URL_IS_SET: ${{ secrets.SAM_DEFAULT_BASE_URL != '' }}
+      # A pull request from a fork gets no secrets. Then the build uses
+      # placeholder addresses, and the job keeps no artifact.
+      SAM_DEFAULT_URLS_ARE_SET: ${{ secrets.SAM_DEFAULT_BASE_URL != '' && secrets.SAM_DEFAULT_AUTH_URL != '' && secrets.SAM_DEFAULT_API_URL != '' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,16 +110,18 @@ jobs:
       - name: Run the tests
         run: cargo test --locked
 
-      - name: Tell that the build uses the placeholder address
-        if: env.SAM_DEFAULT_BASE_URL_IS_SET != 'true'
-        run: Write-Output "::notice::The secret SAM_DEFAULT_BASE_URL is not available. The build uses https://sam.example.com, and the job keeps no artifact."
+      - name: Tell that the build uses the placeholder addresses
+        if: env.SAM_DEFAULT_URLS_ARE_SET != 'true'
+        run: Write-Output "::notice::The secrets SAM_DEFAULT_BASE_URL, SAM_DEFAULT_AUTH_URL and SAM_DEFAULT_API_URL are not available. The build uses addresses of example.com, and the job keeps no artifact."
 
       - name: Build the program
         env:
-          # The default SAM address of the program. It is a secret, thus the
-          # address is not in the files of the repository, and GitHub hides
-          # it in the logs.
+          # The default addresses of the program. They are secrets, thus the
+          # addresses are not in the files of the repository, and GitHub hides
+          # them in the logs.
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL || 'https://sam.example.com' }}
+          SAM_DEFAULT_AUTH_URL: ${{ secrets.SAM_DEFAULT_AUTH_URL || 'https://sam-auth.example.com' }}
+          SAM_DEFAULT_API_URL: ${{ secrets.SAM_DEFAULT_API_URL || 'https://sam-api.example.com' }}
         run: ./scripts/build-release.ps1
 
       - name: Write the SHA-256 to the summary
@@ -130,7 +132,7 @@ jobs:
           Add-Content $env:GITHUB_STEP_SUMMARY "SHA-256 of sam-desktop-companion.exe: $hash", '', '```json', $manifest.TrimEnd(), '```'
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.SAM_DEFAULT_BASE_URL_IS_SET == 'true'
+        if: env.SAM_DEFAULT_URLS_ARE_SET == 'true'
         with:
           name: sam-desktop-companion-windows
           path: |

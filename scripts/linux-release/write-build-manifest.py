@@ -33,6 +33,8 @@ FIELDS = (
     "appimage_runtime",
     "appimage_runtime_sha256",
     "sam_default_base_url_sha256",
+    "sam_default_auth_url_sha256",
+    "sam_default_api_url_sha256",
 )
 
 # The fields from linux-toolchain.json, with their keys in that file

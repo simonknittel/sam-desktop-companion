@@ -73,11 +73,11 @@ impl StartProblem {
     fn text(&self) -> String {
         match self {
             Self::NoAddress(SamAddressError::NotConfigured) => {
-                "Diese Version kennt keine Adresse von SAM. Setze die Umgebungsvariable SAM_BASE_URL."
+                "Diese Version kennt keine Adresse von SAM. Setze die Umgebungsvariablen SAM_BASE_URL, SAM_AUTH_URL und SAM_API_URL."
                     .to_owned()
             }
             Self::NoAddress(_) => {
-                "Die Adresse von SAM ist ungültig. Prüfe die Umgebungsvariable SAM_BASE_URL."
+                "Die Adressen von SAM sind ungültig oder nicht vollständig. Prüfe die Umgebungsvariablen SAM_BASE_URL, SAM_AUTH_URL und SAM_API_URL."
                     .to_owned()
             }
             Self::NoSettingsFolder => {
@@ -104,11 +104,7 @@ struct PreparedProgram {
 }
 
 fn prepare(arguments: &Arguments) -> Result<PreparedProgram, StartProblem> {
-    let address = match &arguments.base_url {
-        Some(base_url) => SamAddress::parse(base_url),
-        None => SamAddress::from_environment(),
-    }
-    .map_err(StartProblem::NoAddress)?;
+    let address = SamAddress::resolve(&arguments.sam_urls).map_err(StartProblem::NoAddress)?;
     let settings_folder =
         SettingsFolder::open(&address).map_err(|_| StartProblem::NoSettingsFolder)?;
     let lock = match settings_folder.lock_single_copy() {

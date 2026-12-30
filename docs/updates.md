@@ -93,7 +93,7 @@ After a click, the program:
    - Windows: the program file of this start. A running program file cannot be overwritten, but it can be renamed. Thus the program renames its file to `<program file>.update-old`, and renames the download to the program file. After an error, the old file gets its name again.
    - Linux: only the AppImage of `$APPIMAGE`, and only when `$APPIMAGE` is an absolute path of a regular file (not a symbolic link) and the program file is `usr/bin/sam-desktop-companion` in the folder of `$APPDIR`. Thus a program that another AppImage starts never replaces that AppImage. Through the open file, the download gets the permissions of the AppImage. Then one rename replaces the AppImage. A Linux program outside of an AppImage does not install an update (see [Offer](#offer)).
    - An antivirus program can lock a new file for a short time. Thus each rename tries 5 times, with 500 milliseconds between the attempts.
-6. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the `--sam-base-url` of the old copy, but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
+6. Quits the runtime, ends the endpoint of the hand-over, releases the lock of the single copy, and only then starts the new program file. Else the new copy gives its start to the old copy (see [Desktop integration](./desktop-integration.md#url-scheme-and-second-start)), and ends. The new copy gets `--updated` and the addresses of the old copy (`--sam-base-url`, `--sam-auth-url`, `--sam-api-url`), but no `--autostart`. Thus it opens its window with "Aktualisiert auf Version X." until the window closes.
 
 After an error, the old program file stays, the download is deleted, and the window shows a short note with "Zur Download-Seite". The diagnostics log tells the error, without paths.
 
@@ -113,6 +113,8 @@ Do the test with a local web server and a test key. Never use the release key fo
 
    ```sh
    SAM_BASE_URL=https://sam.example.com
+   SAM_AUTH_URL=https://sam-auth.example.com
+   SAM_API_URL=https://sam-api.example.com
    SAM_DESKTOP_COMPANION_UPDATE_BASE_URL=http://127.0.0.1:8765/
    SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY=<second line of test.pub>
    ```

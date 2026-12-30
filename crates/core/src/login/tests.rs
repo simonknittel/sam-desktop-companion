@@ -314,16 +314,6 @@ async fn answer(
             })
             .to_string(),
         ),
-        (Method::GET, "/.well-known/oauth-protected-resource/api/remote-control-program") => {
-            create_response(
-                StatusCode::OK,
-                json!({
-                    "resource": format!("{issuer}/api/remote-control-program"),
-                    "authorization_servers": [issuer],
-                })
-                .to_string(),
-            )
-        }
         (Method::GET, "/app/oauth/authorize") => {
             give_consent(&mut state.lock().unwrap(), &query, issuer)
         }
@@ -332,7 +322,7 @@ async fn answer(
             tokio::time::sleep(delay).await;
             assert_eq!(
                 get_field(&form, "resource"),
-                format!("{issuer}/api/remote-control-program")
+                format!("{issuer}/remote-control-program")
             );
             match get_field(&form, "grant_type") {
                 "authorization_code" => exchange_code(&mut state.lock().unwrap(), &form),
@@ -348,7 +338,7 @@ async fn answer(
                 .push(get_field(&form, "token").to_owned());
             create_response(StatusCode::OK, String::new())
         }
-        (Method::POST, "/api/remote-control-program/connection-token") => {
+        (Method::POST, "/remote-control-program/connection-token") => {
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
                 json!({ "runtime_id": RUNTIME_ID })

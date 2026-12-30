@@ -11,7 +11,7 @@ mod folder;
 mod tests;
 
 pub(crate) use address::is_loopback_host;
-pub use address::{DEFAULT_BASE_URL, SamAddress, SamAddressError};
+pub use address::{SamAddress, SamAddressError, SamUrls};
 pub use diagnostics_log::{DiagnosticsLog, DiagnosticsLogError, start_diagnostics_log};
 pub use file::{JsonFileProblem, LoadedSettings, Settings, SettingsFile, WindowPlacement};
 pub use folder::{SettingsFolder, SettingsFolderError, SingleCopyLock, SingleCopyLockError};

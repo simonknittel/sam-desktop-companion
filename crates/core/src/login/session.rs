@@ -458,7 +458,7 @@ impl Login {
         Self {
             inner: Arc::new(LoginInner {
                 client: OAuthClient::new(&address, &definitions),
-                connection_token_url: address.url_of_path(&definitions.connection_token_path),
+                connection_token_url: address.api_url_of_path(&definitions.connection_token_path),
                 redirect_uri: definitions.redirect_uri,
                 address,
                 http: HttpClient::default(),

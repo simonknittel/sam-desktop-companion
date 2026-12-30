@@ -81,7 +81,7 @@ impl CredentialStore {
     /// Blocks: on Linux, it connects to the Secret Service
     pub fn open(address: &SamAddress) -> Result<Self, CredentialStoreError> {
         Self::open_entry(
-            address.issuer(),
+            address.origin(),
             &format!("{CREDENTIAL_SERVICE} ({address})"),
         )
     }

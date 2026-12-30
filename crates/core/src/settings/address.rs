@@ -5,22 +5,30 @@ use std::fmt;
 
 use url::{Host, Url};
 
-/// The SAM address of the program when `SAM_BASE_URL` is not set. The build
-/// sets it with the environment variable `SAM_DEFAULT_BASE_URL`. The value is
-/// not in the repository.
-pub const DEFAULT_BASE_URL: Option<&str> = option_env!("SAM_DEFAULT_BASE_URL");
+/// The URLs of SAM, of the authentication service and of the API service
+pub type SamUrls = [Option<String>; 3];
 
-/// The environment variable that changes the SAM address at run time, for
-/// example to the local stack
-const BASE_URL_VARIABLE: &str = "SAM_BASE_URL";
+/// The build sets the URLs with these environment variables. The values are not
+/// in the repository.
+const BUILD_URLS: [Option<&str>; 3] = [
+    option_env!("SAM_DEFAULT_BASE_URL"),
+    option_env!("SAM_DEFAULT_AUTH_URL"),
+    option_env!("SAM_DEFAULT_API_URL"),
+];
+
+/// The environment variables that change the URLs at run time, for example to
+/// the local stack
+const URL_VARIABLES: [&str; 3] = ["SAM_BASE_URL", "SAM_AUTH_URL", "SAM_API_URL"];
 
 /// Far above the length of an origin
 const MAXIMUM_BASE_URL_LENGTH: usize = 2_048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SamAddressError {
-    #[error("the program has no SAM address: set the environment variable {BASE_URL_VARIABLE}")]
+    #[error("the program has no SAM address: set the environment variables {URL_VARIABLES:?}")]
     NotConfigured,
+    #[error("the program needs all three URLs of SAM from the same source, or none of them")]
+    NotComplete,
     #[error("the SAM address is not a valid URL")]
     NotValid,
     #[error("the SAM address must use https, or http for a loopback host")]
@@ -30,12 +38,27 @@ pub enum SamAddressError {
 }
 
 /// The origin of SAM: https, or http for a loopback host (the local stack).
-/// It is not secret, thus `Debug` and `Display` show it.
+/// It is not secret, thus `Debug` and `Display` show it. It also has the
+/// origins of the two services that the program calls.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SamAddress {
     /// With the path `/`
     url: Url,
+    auth_url: Url,
+    api_url: Url,
     folder_name: String,
+}
+
+fn to_origin_text(url: &Url) -> &str {
+    url.as_str().trim_end_matches('/')
+}
+
+fn read_url_variable(name: &str) -> Result<Option<String>, SamAddressError> {
+    match env::var(name) {
+        Ok(text) if !text.trim().is_empty() => Ok(Some(text)),
+        Ok(_) | Err(VarError::NotPresent) => Ok(None),
+        Err(VarError::NotUnicode(_)) => Err(SamAddressError::NotValid),
+    }
 }
 
 /// The SAM address and the relay URL permit `http` and `ws` only for a
@@ -62,6 +85,7 @@ fn to_folder_name_part(text: &str) -> String {
 }
 
 impl SamAddress {
+    /// One host is SAM and its services, until `with_services()`
     pub fn parse(text: &str) -> Result<Self, SamAddressError> {
         if text.len() > MAXIMUM_BASE_URL_LENGTH {
             return Err(SamAddressError::NotValid);
@@ -96,38 +120,82 @@ impl SamAddress {
             .ok_or(SamAddressError::NotValid)?;
         let folder_name = format!("{}_{host_part}_{port}", url.scheme());
 
-        Ok(Self { url, folder_name })
+        Ok(Self {
+            auth_url: url.clone(),
+            api_url: url.clone(),
+            url,
+            folder_name,
+        })
     }
 
-    /// `SAM_BASE_URL`, else [`DEFAULT_BASE_URL`]. An empty variable counts as
-    /// not set.
-    pub fn from_environment() -> Result<Self, SamAddressError> {
-        match env::var(BASE_URL_VARIABLE) {
-            Ok(text) if !text.trim().is_empty() => Self::parse(&text),
-            Ok(_) | Err(VarError::NotPresent) => DEFAULT_BASE_URL
-                .ok_or(SamAddressError::NotConfigured)
-                .and_then(Self::parse),
-            Err(VarError::NotUnicode(_)) => Err(SamAddressError::NotValid),
+    pub fn with_services(self, auth: &str, api: &str) -> Result<Self, SamAddressError> {
+        Ok(Self {
+            auth_url: Self::parse(auth)?.url,
+            api_url: Self::parse(api)?.url,
+            ..self
+        })
+    }
+
+    fn from_urls(urls: &SamUrls) -> Result<Option<Self>, SamAddressError> {
+        match urls {
+            [None, None, None] => Ok(None),
+            [Some(base), Some(auth), Some(api)] => {
+                Self::parse(base)?.with_services(auth, api).map(Some)
+            }
+            _ => Err(SamAddressError::NotComplete),
         }
     }
 
-    /// The address without the trailing slash: the `issuer` of the
-    /// authorization server of SAM
-    pub fn issuer(&self) -> &str {
-        self.url.as_str().trim_end_matches('/')
+    /// None when the build did not set the URLs
+    pub fn of_build() -> Result<Option<Self>, SamAddressError> {
+        Self::from_urls(&BUILD_URLS.map(|url| url.map(str::to_owned)))
     }
 
-    /// The URL of an absolute path of SAM, like `new URL(path, baseUrl)` of
-    /// SAM
-    pub(crate) fn url_of_path(&self, path: &str) -> Url {
-        let mut url = self.url.clone();
+    /// The URLs of the command line, else of the environment, else of the
+    /// build. All three come from the same source, thus a local SAM never gets
+    /// a sign-in of production. An empty variable counts as not set.
+    pub fn resolve(arguments: &SamUrls) -> Result<Self, SamAddressError> {
+        if let Some(address) = Self::from_urls(arguments)? {
+            return Ok(address);
+        }
+        let [base, auth, api] = URL_VARIABLES.map(read_url_variable);
+        if let Some(address) = Self::from_urls(&[base?, auth?, api?])? {
+            return Ok(address);
+        }
+        Self::of_build()?.ok_or(SamAddressError::NotConfigured)
+    }
+
+    /// The address without the trailing slash
+    pub fn origin(&self) -> &str {
+        to_origin_text(&self.url)
+    }
+
+    /// The `issuer` of the access tokens
+    pub(crate) fn issuer(&self) -> &str {
+        to_origin_text(&self.auth_url)
+    }
+
+    /// In the sequence of [`SamUrls`]
+    pub fn urls(&self) -> [&str; 3] {
+        [&self.url, &self.auth_url, &self.api_url].map(to_origin_text)
+    }
+
+    pub(crate) fn auth_url_of_path(&self, path: &str) -> Url {
+        let mut url = self.auth_url.clone();
         url.set_path(path);
         url
     }
 
-    /// The URL has the scheme, the host and the port of the address
-    pub(crate) fn is_origin_of(&self, url: &Url) -> bool {
-        url.origin() == self.url.origin()
+    pub(crate) fn api_url_of_path(&self, path: &str) -> Url {
+        let mut url = self.api_url.clone();
+        url.set_path(path);
+        url
+    }
+
+    /// The URL has the scheme, the host and the port of the authentication
+    /// service
+    pub(crate) fn is_auth_url(&self, url: &Url) -> bool {
+        url.origin() == self.auth_url.origin()
     }
 
     /// The name of the settings folder of this address: from the scheme, the
@@ -139,12 +207,12 @@ impl SamAddress {
 
 impl fmt::Display for SamAddress {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.issuer())
+        formatter.write_str(self.origin())
     }
 }
 
 impl fmt::Debug for SamAddress {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "SamAddress({})", self.issuer())
+        write!(formatter, "SamAddress({})", self.urls().join(", "))
     }
 }

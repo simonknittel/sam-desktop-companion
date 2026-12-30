@@ -100,6 +100,8 @@ jobs:
       artifact-prefix: release
     secrets:
       SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+      SAM_DEFAULT_AUTH_URL: ${{ secrets.SAM_DEFAULT_AUTH_URL }}
+      SAM_DEFAULT_API_URL: ${{ secrets.SAM_DEFAULT_API_URL }}
 
   sign:
     name: Sign

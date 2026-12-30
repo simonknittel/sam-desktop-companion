@@ -33,11 +33,45 @@ fn gives_each_address_its_own_folder_name() {
 }
 
 #[test]
+fn takes_all_three_urls_from_the_command_line_or_none() {
+    let urls = [
+        "http://localhost:3000",
+        "http://localhost:5240",
+        "http://localhost:5230",
+    ];
+    let arguments = urls.map(|url| Some(url.to_owned()));
+
+    let address = SamAddress::resolve(&arguments).unwrap();
+    assert_eq!(address.urls(), urls);
+    assert_eq!(
+        address.auth_url_of_path("/token").as_str(),
+        "http://localhost:5240/token"
+    );
+    assert_eq!(
+        address.api_url_of_path("/token").as_str(),
+        "http://localhost:5230/token"
+    );
+    let is_auth_url = |text: &str| address.is_auth_url(&url::Url::parse(text).unwrap());
+    assert!(is_auth_url("http://localhost:5240/token"));
+    assert!(!is_auth_url("http://localhost:3000/token"));
+    assert!(!is_auth_url("http://localhost:5230/token"));
+
+    for missing in 0..urls.len() {
+        let mut incomplete = arguments.clone();
+        incomplete[missing] = None;
+        assert_eq!(
+            SamAddress::resolve(&incomplete),
+            Err(SamAddressError::NotComplete)
+        );
+    }
+}
+
+#[test]
 fn accepts_http_only_for_a_loopback_host() {
     assert_eq!(
         SamAddress::parse("https://sam.example.com")
             .unwrap()
-            .issuer(),
+            .origin(),
         "https://sam.example.com"
     );
     for loopback in [

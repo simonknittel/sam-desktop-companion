@@ -197,16 +197,17 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::command_line::local_address;
 
     #[test]
     fn the_scheme_handler_starts_the_program_with_the_url() {
-        let address = SamAddress::parse("http://localhost:3000").unwrap();
+        let address = local_address();
         let windows_command = ProgramCommand::new(&address, PathBuf::from(r"C:\Programs\sam.exe"));
         let linux_command = ProgramCommand::new(&address, PathBuf::from("/opt/sam/sam"));
 
         assert_eq!(
             format!("{} \"%1\"", windows_command.windows_command_line()),
-            r#""C:\Programs\sam.exe" --sam-base-url http://localhost:3000 "%1""#
+            r#""C:\Programs\sam.exe" --sam-base-url http://localhost:3000 --sam-auth-url http://localhost:5240 --sam-api-url http://localhost:5230 "%1""#
         );
         assert_eq!(
             desktop_entry(
@@ -214,7 +215,7 @@ mod tests {
                 &display_name(&address),
                 &linux_command
             ),
-            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nIcon=sam-desktop-companion\nExec=/opt/sam/sam --sam-base-url http://localhost:3000 %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/sam-desktop-companion;\n"
+            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nIcon=sam-desktop-companion\nExec=/opt/sam/sam --sam-base-url http://localhost:3000 --sam-auth-url http://localhost:5240 --sam-api-url http://localhost:5230 %u\nTerminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/sam-desktop-companion;\n"
         );
     }
 
