@@ -13,11 +13,11 @@ Each SAM address has its own settings folder and its own entry of the sign-in in
 
 ## Addresses of the services of SAM
 
-The program reads the addresses of the login service and of the API service from a public document on the SAM address (`configuration_path` in `shared/definitions/login.json`):
+The program reads the addresses of the authentication service and of the API service from a public document on the SAM address (`configuration_path` in `shared/definitions/login.json`):
 
 | Field | Content |
 | - | - |
-| `issuer` | The login service. The program reads its endpoints from its metadata (RFC 8414). |
+| `issuer` | The authentication service. The program reads its endpoints from its metadata (RFC 8414). |
 | `resource` | The audience of the access tokens (RFC 8707) |
 | `connection_token_url` | The route of the API service that gives the connection tokens |
 

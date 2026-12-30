@@ -162,7 +162,7 @@ struct FakeSamState {
     revoked_tokens: Vec<String>,
     /// The document of the SAM address with the addresses of the services
     configuration: Value,
-    /// The metadata of the login service
+    /// The metadata of the authentication service
     metadata: Value,
     /// The code challenge and the redirect URI of the last consent
     consent: Option<(String, String)>,
@@ -174,7 +174,7 @@ const AUTHORIZATION_CODE: &str = "the-code";
 #[derive(Clone, Copy)]
 enum FakeHost {
     App,
-    LoginService,
+    AuthenticationService,
     ApiService,
 }
 
@@ -333,13 +333,15 @@ async fn answer(
             StatusCode::OK,
             state.lock().unwrap().configuration.to_string(),
         ),
-        (FakeHost::LoginService, Method::GET, "/.well-known/oauth-authorization-server") => {
-            create_response(StatusCode::OK, state.lock().unwrap().metadata.to_string())
-        }
-        (FakeHost::LoginService, Method::GET, "/authorize") => {
+        (
+            FakeHost::AuthenticationService,
+            Method::GET,
+            "/.well-known/oauth-authorization-server",
+        ) => create_response(StatusCode::OK, state.lock().unwrap().metadata.to_string()),
+        (FakeHost::AuthenticationService, Method::GET, "/authorize") => {
             give_consent(&mut state.lock().unwrap(), &query)
         }
-        (FakeHost::LoginService, Method::POST, "/token") => {
+        (FakeHost::AuthenticationService, Method::POST, "/token") => {
             let delay = state.lock().unwrap().refresh_delay;
             tokio::time::sleep(delay).await;
             let mut state = state.lock().unwrap();
@@ -350,7 +352,7 @@ async fn answer(
                 grant_type => panic!("unexpected grant type {grant_type}"),
             }
         }
-        (FakeHost::LoginService, Method::POST, "/revoke") => {
+        (FakeHost::AuthenticationService, Method::POST, "/revoke") => {
             state
                 .lock()
                 .unwrap()
@@ -397,7 +399,7 @@ fn serve_host(listener: TcpListener, state: Arc<BlockingMutex<FakeSamState>>, ho
 impl FakeSam {
     async fn start() -> Self {
         let (app, app_origin) = bind_host().await;
-        let (login_service, issuer) = bind_host().await;
+        let (authentication_service, issuer) = bind_host().await;
         let (api_service, api_origin) = bind_host().await;
         let state = Arc::new(BlockingMutex::new(FakeSamState {
             refresh_token: "refresh-0".to_owned(),
@@ -428,7 +430,11 @@ impl FakeSam {
         }));
 
         serve_host(app, Arc::clone(&state), FakeHost::App);
-        serve_host(login_service, Arc::clone(&state), FakeHost::LoginService);
+        serve_host(
+            authentication_service,
+            Arc::clone(&state),
+            FakeHost::AuthenticationService,
+        );
         serve_host(api_service, Arc::clone(&state), FakeHost::ApiService);
 
         Self {
@@ -727,7 +733,7 @@ async fn refuses_addresses_that_the_configuration_does_not_permit() {
         ("an endpoint on a different origin", |state| {
             state.metadata["token_endpoint"] = state.configuration["connection_token_url"].clone();
         }),
-        ("a login service without S256", |state| {
+        ("an authentication service without S256", |state| {
             state.metadata["code_challenge_methods_supported"] = json!(["plain"]);
         }),
     ];

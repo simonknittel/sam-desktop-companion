@@ -148,7 +148,7 @@ impl RefreshToken {
     }
 }
 
-/// The addresses of the login service and of the API service of SAM
+/// The addresses of the authentication service and of the API service of SAM
 #[derive(Clone, Debug)]
 pub(crate) struct SamServices {
     pub issuer: String,
@@ -272,7 +272,7 @@ pub(crate) async fn discover(
         tracing::warn!(
             is_valid_issuer,
             supports_s256,
-            "the metadata of the login service do not agree with the configuration of SAM"
+            "the metadata of the authentication service do not agree with the configuration of SAM"
         );
         return Err(SamRequestError::AnswerNotValid);
     }
@@ -282,7 +282,7 @@ pub(crate) async fn discover(
             .ok()
             .filter(|url| url.origin() == issuer_url.origin())
             .ok_or_else(|| {
-                tracing::warn!("an endpoint of the login service is not on the issuer");
+                tracing::warn!("an endpoint of the authentication service is not on the issuer");
                 SamRequestError::AnswerNotValid
             })
     };
