@@ -4,10 +4,10 @@
 
 | Environment variable | Read at | Content |
 | - | - | - |
-| `SAM_DEFAULT_BASE_URL` | The build | The SAM address of the program. The build sets it. The value is not in the repository. |
-| `SAM_BASE_URL` | The start | Replaces the SAM address, for example `http://localhost:3000` for the local stack. |
+| `SAM_DEFAULT_BASE_URL`, `SAM_DEFAULT_AUTH_URL`, `SAM_DEFAULT_API_URL` | The build | The addresses of SAM, of its authentication service and of its API service. The build sets them. The values are not in the repository. |
+| `SAM_BASE_URL`, `SAM_AUTH_URL`, `SAM_API_URL` | The start | Replace the addresses, for example with `http://localhost:3000`, `http://localhost:5240` and `http://localhost:5230` for the local stack. |
 
-Without both variables, the program does not start. The address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
+The program takes all three addresses from the same source: the [command line](#command-line-of-the-program), else the start, else the build. Without them, or with only one or two of a source, it does not start. Each address is an origin with `https` (for example `https://sam.example.com`), or with `http` for a loopback host.
 
 Each SAM address has its own settings folder and its own entry of the sign-in in the credential store of the operating system, thus the local stack and production never share data. Only the passphrase of Game Telemetry is the same for all SAM addresses, because it is a setting of the game on this computer. The settings folder is `sam-desktop-companion/<scheme>_<host>_<port>` in `%LOCALAPPDATA%` on Windows and in `~/.config` on Linux. It contains the settings, the files of the local access layer, the action log, the lock of the single copy, the icon of the notifications (Windows), the diagnostics log of the last 7 days and, after a click on "Lizenzen", the notices of the third-party licenses.
 
@@ -40,7 +40,7 @@ Before a write to a file of 1 MiB or more, the runtime renames the file to `acti
 | - | - |
 | `--autostart` | The start with the operating system: after the onboarding and while the option "Beim Schließen im Infobereich weiterlaufen" is on, the program opens no window and stays in the tray. Else the window opens. A Linux desktop without a tray (a host of the StatusNotifierItem protocol) shows the window after 5 seconds. |
 | `--updated` | The start of the new version after an update (see [Updates](./updates.md#installation)): the window tells the new version. |
-| `--sam-base-url <address>` | Replaces `SAM_BASE_URL`. The entries of the autostart and of the URL scheme have it for an address that is not the address of the build, because the registry of Windows cannot set an environment variable. |
+| `--sam-base-url <address>`, `--sam-auth-url <address>`, `--sam-api-url <address>` | Replace `SAM_BASE_URL`, `SAM_AUTH_URL` and `SAM_API_URL`. The entries of the autostart and of the URL scheme have them for addresses that are not the addresses of the build, because the registry of Windows cannot set an environment variable. |
 | `<URL>` | The URL of a link, as the last argument. The program ignores the URL and each argument after it: the start is like a start without a URL. |
 
 ## Updates (debug builds)

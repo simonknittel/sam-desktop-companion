@@ -8,10 +8,12 @@
 # Usage: scripts/run-on-windows.sh [--release] [-- <arguments of the program>]
 #
 # Environment:
-# - SAM_BASE_URL: passed to the program, for example http://localhost:3000
-#   for the local stack (the mirrored network mode of WSL2 is necessary)
-# - SAM_DEFAULT_BASE_URL: passed to the build, the default SAM address of the
-#   program. The value is not in the repository.
+# - SAM_BASE_URL, SAM_AUTH_URL, SAM_API_URL: passed to the program, for example
+#   for the local stack (the mirrored network mode of WSL2 is necessary). See
+#   docs/configuration.md.
+# - SAM_DEFAULT_BASE_URL, SAM_DEFAULT_AUTH_URL, SAM_DEFAULT_API_URL: passed to the
+#   build, the default addresses of the program. The values are not in the
+#   repository.
 # - SAM_DESKTOP_COMPANION_UPDATE_BASE_URL, SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY:
 #   passed to the program, for the test of an update (see docs/updates.md)
 # - WINDOWS_BUILD_FOLDER: the folder in WSL2 syntax. The default is
@@ -51,7 +53,8 @@ rsync --archive --delete --exclude /target --exclude /.git \
   "$repository_root/" "$WINDOWS_BUILD_FOLDER/source/"
 
 # WSLENV passes the variables to the Windows programs that WSL2 starts
-for variable in SAM_BASE_URL SAM_DEFAULT_BASE_URL \
+for variable in SAM_BASE_URL SAM_AUTH_URL SAM_API_URL \
+  SAM_DEFAULT_BASE_URL SAM_DEFAULT_AUTH_URL SAM_DEFAULT_API_URL \
   SAM_DESKTOP_COMPANION_UPDATE_BASE_URL SAM_DESKTOP_COMPANION_UPDATE_PUBLIC_KEY; do
   if [[ -n "${!variable:-}" ]]; then
     export "$variable"

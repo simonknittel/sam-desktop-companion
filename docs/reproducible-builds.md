@@ -15,7 +15,7 @@ The continuous integration builds the Windows program with `scripts/build-releas
 | Input | Source |
 | - | - |
 | The code | The commit |
-| The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
+| The addresses of SAM in the program | The environment variables `SAM_DEFAULT_BASE_URL`, `SAM_DEFAULT_AUTH_URL` and `SAM_DEFAULT_API_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
 | Rust | `rust-toolchain.toml` |
 | The MSVC toolset: `link.exe`, and `cl.exe` for the C code of `ring` and `zstd` | `msvc_toolset` (the folder), `msvc_linker_file_version` and `msvc_c_compiler_file_version` in `windows-toolchain.json` |
 | The Windows SDK: the libraries, `rc.exe` for the icon resource and `fxc.exe` for the shaders of GPUI | `windows_sdk` (the folder) and `windows_sdk_file_version` (the file version of its tools) in `windows-toolchain.json` |
@@ -50,12 +50,14 @@ git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
 $env:SAM_DEFAULT_BASE_URL = "https://sam.example.com"
+$env:SAM_DEFAULT_AUTH_URL = "https://sam-auth.example.com"
+$env:SAM_DEFAULT_API_URL = "https://sam-api.example.com"
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-release.ps1
 ```
 
 The script stops with a message when a condition is not correct:
 
-- `SAM_DEFAULT_BASE_URL` is not set.
+- One of the three variables with an address of SAM is not set.
 - The working tree has changes or files that are not in Git.
 - A Cargo configuration file is outside of the repository, for example `%USERPROFILE%\.cargo\config.toml`. Move it to a different folder, or set `CARGO_HOME` to an empty folder.
 - A version of `windows-toolchain.json` or `rust-toolchain.toml` is not installed.
@@ -67,7 +69,7 @@ The script writes these files into `target\x86_64-pc-windows-msvc\release`:
 | File | Content |
 | - | - |
 | `sam-desktop-companion.exe` | The program |
-| `sam-desktop-companion-windows-build.json` | The build manifest: the SHA-256, the commit, the profile, the versions of the tools, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
+| `sam-desktop-companion-windows-build.json` | The build manifest: the SHA-256, the commit, the profile, the versions of the tools, and the SHA-256 of each address of SAM |
 
 Only the program is reproducible. The other files in `target` can contain the paths of your computer.
 
@@ -108,7 +110,7 @@ The AppImage contains only the program, the desktop file and the icon. The progr
 | Input | Source |
 | - | - |
 | The code | The commit. The script copies only the files of the commit into the container (`git archive`). |
-| The SAM address of the program | The environment variable `SAM_DEFAULT_BASE_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
+| The addresses of SAM in the program | The environment variables `SAM_DEFAULT_BASE_URL`, `SAM_DEFAULT_AUTH_URL` and `SAM_DEFAULT_API_URL` (see [Configuration](./configuration.md#sam-address-and-settings)) |
 | Rust | `rust-toolchain.toml`. The image of Rust must contain this version. |
 | Debian 12 "bookworm" with gcc and binutils | `image` in `linux-toolchain.json`: the image of Rust with its digest |
 | The system packages of GPUI | `debian_snapshot` in `linux-toolchain.json`: the date of [snapshot.debian.org](https://snapshot.debian.org) |
@@ -129,14 +131,17 @@ The first build downloads the image of Rust, the Debian packages, appimagetool, 
 git clone https://github.com/simonknittel/sam-desktop-companion.git
 cd sam-desktop-companion
 git checkout <tag or commit>
-SAM_DEFAULT_BASE_URL=https://sam.example.com scripts/build-release-linux.sh
+SAM_DEFAULT_BASE_URL=https://sam.example.com \
+  SAM_DEFAULT_AUTH_URL=https://sam-auth.example.com \
+  SAM_DEFAULT_API_URL=https://sam-api.example.com \
+  scripts/build-release-linux.sh
 ```
 
 `--jobs <number>` sets the number of parallel jobs of Cargo. It does not change the files.
 
 The script stops with a message when a condition is not correct:
 
-- `SAM_DEFAULT_BASE_URL` is not set.
+- One of the three variables with an address of SAM is not set.
 - The working tree has changes or files that are not in Git.
 - The container has a Cargo configuration file outside of the repository, for example `target/linux-build/cargo-home/config.toml`. Remove the file.
 - The image does not contain the Rust version of `rust-toolchain.toml`, or a tool of the image does not have the SHA-256 of `linux-toolchain.json`.
@@ -146,7 +151,7 @@ The script writes these files into `target/linux-release`:
 | File | Content |
 | - | - |
 | `sam-desktop-companion-x86_64.AppImage` | The AppImage |
-| `sam-desktop-companion-linux-build.json` | The build manifest: the SHA-256 of the AppImage and of the program file in it, the commit, the profile, the versions of the tools, the image, the date of the Debian packages, the oldest version of glibc that starts the program, and the SHA-256 of the value of `SAM_DEFAULT_BASE_URL` |
+| `sam-desktop-companion-linux-build.json` | The build manifest: the SHA-256 of the AppImage and of the program file in it, the commit, the profile, the versions of the tools, the image, the date of the Debian packages, the oldest version of glibc that starts the program, and the SHA-256 of each address of SAM |
 | `sam-desktop-companion` | The program file in the AppImage (`usr/bin/sam-desktop-companion`) |
 
 The script keeps the files of the commit, the Cargo folder and the target folder of the container in `target/linux-build`. The next build uses them as a cache. The image of the build has the name `sam-desktop-companion-linux-build`, with a hash of `linux-toolchain.json` and of `scripts/linux-release/Dockerfile` as its tag.

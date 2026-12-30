@@ -103,17 +103,18 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::command_line::local_address;
 
     #[test]
     fn the_desktop_entry_starts_the_program_for_its_address() {
-        let address = SamAddress::parse("http://localhost:3000").unwrap();
+        let address = local_address();
         let command =
             ProgramCommand::new(&address, PathBuf::from("/home/name/sam-desktop-companion"))
                 .with_argument(AUTOSTART_ARGUMENT);
 
         assert_eq!(
             desktop_entry(&address, &command),
-            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nExec=/home/name/sam-desktop-companion --sam-base-url http://localhost:3000 --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+            "[Desktop Entry]\nType=Application\nName=SAM Desktop Companion (http_localhost_3000)\nExec=/home/name/sam-desktop-companion --sam-base-url http://localhost:3000 --sam-auth-url http://localhost:5240 --sam-api-url http://localhost:5230 --autostart\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
         );
     }
 }

@@ -20,7 +20,7 @@ The names do not change from release to release, because the programs get the fi
 
 Do these steps one time, before the first release:
 
-1. Add the repository secret `SAM_DEFAULT_BASE_URL`: the SAM address of the programs.
+1. Add the repository secrets `SAM_DEFAULT_BASE_URL`, `SAM_DEFAULT_AUTH_URL` and `SAM_DEFAULT_API_URL`: the addresses of SAM, of its authentication service and of its API service.
 2. Make the environment `release`: the owner as the required reviewer, and only the branch `main` as the deployment branch. Add the secret `MINISIGN_SECRET_KEY` to the environment: the full content of the secret key file of minisign. Make the key without a password (`minisign -G -W`), because the workflow cannot type a password. Keep a copy of the secret key outside of GitHub.
 3. Turn on the immutable releases of GitHub. Then nobody can change the files or the tag of a published release.
 4. Add a ruleset for the tags `v*`: restrict the creation, the update and the deletion, with the role "Repository admin" in the bypass list. Then only the owner can make a tag `v*`, also when the owner publishes a draft.

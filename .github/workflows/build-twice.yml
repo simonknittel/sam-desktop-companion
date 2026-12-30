@@ -24,6 +24,10 @@ on:
     secrets:
       SAM_DEFAULT_BASE_URL:
         required: true
+      SAM_DEFAULT_AUTH_URL:
+        required: true
+      SAM_DEFAULT_API_URL:
+        required: true
 
 permissions:
   contents: read
@@ -76,6 +80,8 @@ jobs:
         working-directory: ${{ matrix.folder }}
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+          SAM_DEFAULT_AUTH_URL: ${{ secrets.SAM_DEFAULT_AUTH_URL }}
+          SAM_DEFAULT_API_URL: ${{ secrets.SAM_DEFAULT_API_URL }}
         run: ${{ matrix.powershell }} -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -125,6 +131,8 @@ jobs:
         working-directory: ${{ matrix.folder }}
         env:
           SAM_DEFAULT_BASE_URL: ${{ secrets.SAM_DEFAULT_BASE_URL }}
+          SAM_DEFAULT_AUTH_URL: ${{ secrets.SAM_DEFAULT_AUTH_URL }}
+          SAM_DEFAULT_API_URL: ${{ secrets.SAM_DEFAULT_API_URL }}
           JOBS: ${{ matrix.jobs }}
         run: scripts/build-release-linux.sh ${JOBS:+--jobs "$JOBS"}
 

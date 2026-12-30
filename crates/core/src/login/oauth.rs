@@ -78,19 +78,16 @@ pub(crate) struct OAuthClient {
     pub resource: String,
     scope: String,
     authorization_server_metadata_url: Url,
-    protected_resource_metadata_url: Url,
 }
 
 impl OAuthClient {
     pub fn new(address: &SamAddress, definitions: &LoginDefinitions) -> Self {
         Self {
-            client_id: address.url_of_path(&definitions.client_id_path).into(),
-            resource: address.url_of_path(&definitions.resource_path).into(),
+            client_id: definitions.client_id.clone(),
+            resource: address.api_url_of_path(&definitions.resource_path).into(),
             scope: definitions.scope.clone(),
             authorization_server_metadata_url: address
-                .url_of_path(&definitions.authorization_server_metadata_path),
-            protected_resource_metadata_url: address
-                .url_of_path(&definitions.protected_resource_metadata_path),
+                .auth_url_of_path(&definitions.authorization_server_metadata_path),
         }
     }
 }
@@ -170,13 +167,6 @@ struct AuthorizationServerMetadata {
     code_challenge_methods_supported: Vec<String>,
 }
 
-/// RFC 9728
-#[derive(Debug, Deserialize)]
-struct ProtectedResourceMetadata {
-    resource: String,
-    authorization_servers: Vec<String>,
-}
-
 #[derive(Deserialize)]
 struct TokenAnswerBody {
     access_token: String,
@@ -230,9 +220,9 @@ async fn get_json<Document: DeserializeOwned>(
     })
 }
 
-/// Reads the endpoints from the metadata, and checks that SAM is the issuer
-/// and that each endpoint is on the SAM address, thus the program never sends
-/// a code or a token to a different host
+/// Reads the endpoints from the metadata, and checks that the authentication
+/// service is the issuer and has each endpoint, thus the program never sends a
+/// code or a token to a different host
 pub(crate) async fn discover(
     http: &HttpClient,
     address: &SamAddress,
@@ -241,14 +231,8 @@ pub(crate) async fn discover(
     let http = http.get().await?;
     let metadata: AuthorizationServerMetadata =
         get_json(http, client.authorization_server_metadata_url.clone()).await?;
-    let resource_metadata: ProtectedResourceMetadata =
-        get_json(http, client.protected_resource_metadata_url.clone()).await?;
 
-    let is_valid_issuer = metadata.issuer == address.issuer()
-        && resource_metadata.resource == client.resource
-        && resource_metadata
-            .authorization_servers
-            .contains(&metadata.issuer);
+    let is_valid_issuer = metadata.issuer == address.issuer();
     // Without the field, the server does not support PKCE (RFC 8414)
     let supports_s256 = metadata
         .code_challenge_methods_supported
@@ -258,7 +242,7 @@ pub(crate) async fn discover(
         tracing::warn!(
             is_valid_issuer,
             supports_s256,
-            "the metadata of SAM do not agree with the SAM address"
+            "the metadata do not agree with the address of the authentication service"
         );
         return Err(SamRequestError::AnswerNotValid);
     }
@@ -266,7 +250,7 @@ pub(crate) async fn discover(
     let parse_endpoint = |text: &str| {
         Url::parse(text)
             .ok()
-            .filter(|url| address.is_origin_of(url))
+            .filter(|url| address.is_auth_url(url))
             .ok_or(SamRequestError::AnswerNotValid)
     };
     Ok(AuthorizationServer {

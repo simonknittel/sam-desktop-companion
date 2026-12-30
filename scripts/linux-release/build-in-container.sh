@@ -18,9 +18,9 @@
 # - /work/output: the results
 #
 # Environment of the step build (from scripts/build-release-linux.sh):
-# SAM_DEFAULT_BASE_URL, SOURCE_DATE_EPOCH, BUILD_JOBS (optional), and the
-# SHA-256 values of linux-toolchain.json: PIN_APPIMAGETOOL_SHA256 and
-# PIN_APPIMAGE_RUNTIME_SHA256.
+# SAM_DEFAULT_BASE_URL, SAM_DEFAULT_AUTH_URL, SAM_DEFAULT_API_URL,
+# SOURCE_DATE_EPOCH, BUILD_JOBS (optional), and the SHA-256 values of
+# linux-toolchain.json: PIN_APPIMAGETOOL_SHA256 and PIN_APPIMAGE_RUNTIME_SHA256.
 
 set -euo pipefail
 
@@ -88,8 +88,9 @@ fi
 
 # The inputs
 
-default_base_url="${SAM_DEFAULT_BASE_URL-}"
-[[ -n $default_base_url ]] || fail "SAM_DEFAULT_BASE_URL is not set."
+for name in SAM_DEFAULT_BASE_URL SAM_DEFAULT_AUTH_URL SAM_DEFAULT_API_URL; do
+    [[ -n ${!name-} ]] || fail "$name is not set."
+done
 [[ ${SOURCE_DATE_EPOCH-} =~ ^[0-9]+$ ]] || fail "SOURCE_DATE_EPOCH is not a number."
 jobs="${BUILD_JOBS-}"
 [[ -z $jobs || $jobs =~ ^[1-9][0-9]*$ ]] || fail "BUILD_JOBS is not a number."
@@ -168,7 +169,9 @@ appimagetool_folder="$(mktemp --directory)"
 appimage_hash="$(sha256_of_file "$output_folder/$appimage_name")"
 program_hash="$(sha256_of_file "$program")"
 install --mode=0755 "$program" "$output_folder/$package"
-default_base_url_hash="$(printf '%s' "$default_base_url" | sha256sum)"
+default_base_url_hash="$(printf '%s' "$SAM_DEFAULT_BASE_URL" | sha256sum)"
+default_auth_url_hash="$(printf '%s' "$SAM_DEFAULT_AUTH_URL" | sha256sum)"
+default_api_url_hash="$(printf '%s' "$SAM_DEFAULT_API_URL" | sha256sum)"
 
 printf '%s=%s\n' \
     program "$appimage_name" \
@@ -182,6 +185,8 @@ printf '%s=%s\n' \
     c_compiler "$c_compiler_version" \
     minimum_glibc "$minimum_glibc" \
     sam_default_base_url_sha256 "${default_base_url_hash%% *}" \
+    sam_default_auth_url_sha256 "${default_auth_url_hash%% *}" \
+    sam_default_api_url_sha256 "${default_api_url_hash%% *}" \
     >"$output_folder/build-values.txt"
 
 printf 'Program:  %s\n' "$program_hash"

@@ -11,8 +11,9 @@ release. Writes into target\x86_64-pc-windows-msvc\release:
 - sam-desktop-companion-windows-build.json: the build manifest
 
 Environment:
-- SAM_DEFAULT_BASE_URL (necessary): the default SAM address of the program.
-  The manifest contains only its SHA-256.
+- SAM_DEFAULT_BASE_URL, SAM_DEFAULT_AUTH_URL, SAM_DEFAULT_API_URL (necessary):
+  the default addresses of SAM, of its authentication service and of its API
+  service. The manifest contains only their SHA-256.
 - CARGO_HOME (optional): the Cargo folder. The default is %USERPROFILE%\.cargo.
 #>
 
@@ -90,14 +91,16 @@ if ($rustToolchain -notmatch '(?m)^channel\s*=\s*"([^"]+)"') {
 }
 $rustVersion = $Matches[1]
 
-# The default SAM address
+# The default addresses of SAM
 
-$defaultBaseUrl = $env:SAM_DEFAULT_BASE_URL
-if ([string]::IsNullOrEmpty($defaultBaseUrl)) {
-    throw "Set the environment variable SAM_DEFAULT_BASE_URL. $documentation"
-}
-if ($defaultBaseUrl -match '\s') {
-    throw 'SAM_DEFAULT_BASE_URL contains a space or a line end.'
+foreach ($name in 'SAM_DEFAULT_BASE_URL', 'SAM_DEFAULT_AUTH_URL', 'SAM_DEFAULT_API_URL') {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ([string]::IsNullOrEmpty($value)) {
+        throw "Set the environment variable $name. $documentation"
+    }
+    if ($value -match '\s') {
+        throw "$name contains a space or a line end."
+    }
 }
 
 # The source
@@ -232,7 +235,9 @@ try {
         windows_sdk = $pin.windows_sdk
         resource_compiler = Get-FileVersion $resourceCompiler
         shader_compiler = Get-FileVersion $shaderCompiler
-        sam_default_base_url_sha256 = Get-Sha256 $defaultBaseUrl
+        sam_default_base_url_sha256 = Get-Sha256 $env:SAM_DEFAULT_BASE_URL
+        sam_default_auth_url_sha256 = Get-Sha256 $env:SAM_DEFAULT_AUTH_URL
+        sam_default_api_url_sha256 = Get-Sha256 $env:SAM_DEFAULT_API_URL
     }
     $manifestFile = Join-Path $releaseFolder "$package-windows-build.json"
     Write-TextFile $manifestFile (($manifest | ConvertTo-Json) + "`n")

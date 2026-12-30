@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use companion_core::settings::{DEFAULT_BASE_URL, SamAddress};
+use companion_core::settings::{SamAddress, SamUrls};
 
 use crate::PROGRAM_NAME;
 
@@ -17,11 +17,11 @@ use crate::PROGRAM_NAME;
 /// run in the tray is on, the program then opens no window.
 pub const AUTOSTART_ARGUMENT: &str = "--autostart";
 
-/// Replaces the SAM address of the build and of `SAM_BASE_URL`. The entries
-/// of the autostart and of the URL scheme have it for an address that is not
-/// the address of the build, because the registry of Windows cannot set an
-/// environment variable.
-const BASE_URL_ARGUMENT: &str = "--sam-base-url";
+/// Replace the URLs of the build and of the environment, in the sequence of
+/// [`SamUrls`]. The entries of the autostart and of the URL scheme have them for
+/// an address that is not the address of the build, because the registry of
+/// Windows cannot set an environment variable.
+const URL_ARGUMENTS: [&str; 3] = ["--sam-base-url", "--sam-auth-url", "--sam-api-url"];
 
 /// The start of the new version after an update: the window tells the new
 /// version
@@ -30,7 +30,7 @@ pub const UPDATED_ARGUMENT: &str = "--updated";
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Arguments {
     pub is_autostart: bool,
-    pub base_url: Option<String>,
+    pub sam_urls: SamUrls,
     pub is_updated: bool,
 }
 
@@ -46,10 +46,12 @@ impl Arguments {
             match argument.to_str() {
                 Some(AUTOSTART_ARGUMENT) => parsed.is_autostart = true,
                 Some(UPDATED_ARGUMENT) => parsed.is_updated = true,
-                Some(BASE_URL_ARGUMENT) => {
-                    parsed.base_url = arguments.next().and_then(|value| value.into_string().ok());
+                Some(value) if value.starts_with("--") => {
+                    if let Some(index) = URL_ARGUMENTS.iter().position(|name| *name == value) {
+                        parsed.sam_urls[index] =
+                            arguments.next().and_then(|value| value.into_string().ok());
+                    }
                 }
-                Some(value) if value.starts_with("--") => {}
                 _ => break,
             }
         }
@@ -60,7 +62,7 @@ impl Arguments {
 /// The name of the settings folder of the SAM address. None for the address
 /// of the build.
 pub fn address_name(address: &SamAddress) -> Option<&str> {
-    let build_address = DEFAULT_BASE_URL.and_then(|text| SamAddress::parse(text).ok());
+    let build_address = SamAddress::of_build().ok().flatten();
     (build_address.as_ref() != Some(address)).then(|| address.folder_name())
 }
 
@@ -90,7 +92,11 @@ impl ProgramCommand {
     pub fn new(address: &SamAddress, program: PathBuf) -> Self {
         let arguments = match address_name(address) {
             None => Vec::new(),
-            Some(_) => vec![BASE_URL_ARGUMENT.to_owned(), address.issuer().to_owned()],
+            Some(_) => URL_ARGUMENTS
+                .into_iter()
+                .zip(address.urls())
+                .flat_map(|(name, url)| [name.to_owned(), url.to_owned()])
+                .collect(),
         };
         Self { program, arguments }
     }
@@ -231,6 +237,14 @@ fn quote_exec_argument(argument: &str) -> String {
         .replace('\t', "\\t")
 }
 
+/// The local stack of SAM
+#[cfg(test)]
+pub(crate) fn local_address() -> SamAddress {
+    SamAddress::parse("http://localhost:3000")
+        .and_then(|address| address.with_services("http://localhost:5240", "http://localhost:5230"))
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,11 +294,13 @@ mod tests {
         let arguments = Arguments::parse(
             [
                 "sam-desktop-companion.exe",
-                BASE_URL_ARGUMENT,
+                "--sam-base-url",
                 "http://localhost:3000",
                 UPDATED_ARGUMENT,
+                "--sam-auth-url",
+                "http://localhost:5240",
                 "sam-desktop-companion://open",
-                BASE_URL_ARGUMENT,
+                "--sam-api-url",
                 "https://other.example.com",
                 AUTOSTART_ARGUMENT,
             ]
@@ -295,7 +311,11 @@ mod tests {
             arguments,
             Arguments {
                 is_autostart: false,
-                base_url: Some("http://localhost:3000".to_owned()),
+                sam_urls: [
+                    Some("http://localhost:3000".to_owned()),
+                    Some("http://localhost:5240".to_owned()),
+                    None,
+                ],
                 is_updated: true,
             }
         );
@@ -303,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_exec_value_escapes_the_reserved_characters() {
-        let address = SamAddress::parse("http://localhost:3000").unwrap();
+        let address = local_address();
         let command = ProgramCommand::new(
             &address,
             PathBuf::from("/home/name/Programs/SAM $Companion/sam-desktop-companion"),
@@ -312,7 +332,7 @@ mod tests {
 
         assert_eq!(
             command.desktop_entry_exec(),
-            "\"/home/name/Programs/SAM \\\\$Companion/sam-desktop-companion\" --sam-base-url http://localhost:3000 100%%"
+            "\"/home/name/Programs/SAM \\\\$Companion/sam-desktop-companion\" --sam-base-url http://localhost:3000 --sam-auth-url http://localhost:5240 --sam-api-url http://localhost:5230 100%%"
         );
         assert_eq!(address_name(&address), Some("http_localhost_3000"));
     }
