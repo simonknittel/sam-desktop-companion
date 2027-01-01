@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures_util::stream;
@@ -25,7 +26,8 @@ use tokio::net::TcpListener;
 use url::Url;
 
 use super::{
-    CheckError, InstallError, ManifestError, Platform, ReleaseVersion, TrustedKeys, UpdateClient,
+    CheckError, InstallError, ManifestError, Platform, RETRY_DELAYS, ReleaseVersion, TrustedKeys,
+    UpdateClient,
 };
 use crate::test_support::TemporaryFolder;
 
@@ -49,6 +51,9 @@ const CURRENT_PROGRAM: &[u8] = b"the program of version 1.1.9\n";
 struct FakeReleases {
     base_url: Url,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    /// The number of the next connections that end without an answer
+    refused_connections: Arc<AtomicUsize>,
+    answer_count: Arc<AtomicUsize>,
 }
 
 impl FakeReleases {
@@ -61,12 +66,26 @@ impl FakeReleases {
         .unwrap();
         let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let served_files = Arc::clone(&files);
+        let refused_connections: Arc<AtomicUsize> = Arc::default();
+        let remaining_refusals = Arc::clone(&refused_connections);
+        let answer_count: Arc<AtomicUsize> = Arc::default();
+        let served_answers = Arc::clone(&answer_count);
         tokio::spawn(async move {
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                let is_refused = remaining_refusals
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                        count.checked_sub(1)
+                    })
+                    .is_ok();
+                if is_refused {
+                    continue;
+                }
                 let files = Arc::clone(&served_files);
+                let answers = Arc::clone(&served_answers);
                 tokio::spawn(async move {
                     let service = service_fn(move |request: Request<_>| {
+                        answers.fetch_add(1, Ordering::SeqCst);
                         let file = request
                             .uri()
                             .path()
@@ -80,7 +99,12 @@ impl FakeReleases {
                 });
             }
         });
-        Self { base_url, files }
+        Self {
+            base_url,
+            files,
+            refused_connections,
+            answer_count,
+        }
     }
 
     fn serve(&self, manifest: &str, signature: &str, program: &[u8]) {
@@ -155,6 +179,37 @@ async fn offers_only_a_newer_release_with_a_signature_of_a_trusted_key() {
 
     releases.files.lock().unwrap().clear();
     assert_eq!(client.check().await, Err(CheckError::NotReachable));
+}
+
+/// Some networks reset a part of the connections
+#[tokio::test]
+async fn tries_again_after_a_lost_connection() {
+    let releases = FakeReleases::start().await;
+    releases.serve(MANIFEST, SIGNATURE, NEW_PROGRAM);
+
+    releases.refused_connections.store(2, Ordering::SeqCst);
+    let update = releases.client("1.1.9").check().await.unwrap();
+    assert!(update.is_some());
+
+    releases
+        .refused_connections
+        .store(1 + RETRY_DELAYS.len(), Ordering::SeqCst);
+    assert_eq!(
+        releases.client("1.1.9").check().await,
+        Err(CheckError::NotReachable)
+    );
+    assert_eq!(releases.refused_connections.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn does_not_try_again_after_a_final_answer() {
+    let releases = FakeReleases::start().await;
+
+    assert_eq!(
+        releases.client("1.1.9").check().await,
+        Err(CheckError::NotReachable)
+    );
+    assert_eq!(releases.answer_count.load(Ordering::SeqCst), 1);
 }
 
 /// On Linux, the program file is the AppImage, and it stays executable
