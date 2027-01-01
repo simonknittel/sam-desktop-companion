@@ -524,9 +524,11 @@ async fn maps_the_answers_of_the_route() {
     for (status, body, error) in [
         (
             StatusCode::FORBIDDEN,
-            "{}",
+            "{\"error\":\"forbidden\"}",
             ConnectionTokenError::AccessDenied,
         ),
+        // A proxy in front of SAM answers without a body
+        (StatusCode::FORBIDDEN, "", ConnectionTokenError::Temporary),
         (
             StatusCode::SERVICE_UNAVAILABLE,
             "{}",

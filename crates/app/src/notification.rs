@@ -19,7 +19,7 @@ use std::path::Path;
 use companion_core::settings::SamAddress;
 use companion_core::update::ReleaseVersion;
 
-use crate::texts::UPDATE_NECESSARY_TEXT;
+use crate::texts::{ACCESS_DENIED_TEXT, UPDATE_NECESSARY_TEXT};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notification {
@@ -27,15 +27,17 @@ pub enum Notification {
     /// started with the operating system, each while the run in the tray is
     /// on. A click opens the window (Windows).
     BackgroundRun,
-    /// The sign-in ended while the window was closed. A click opens the
-    /// window (Windows).
+    /// The sign-in ended. A click opens the window (Windows).
     SignInEnded,
-    /// A new version is available while the window is closed. A click opens
-    /// the window with the offer (Windows).
+    /// A new version is available. A click opens the window with the offer
+    /// (Windows).
     UpdateAvailable(ReleaseVersion),
     /// The relay service refused this version of the program. A click opens
     /// the window with the button of the update (Windows).
     UpdateNecessary,
+    /// The connection ended because the user has no access. A click opens the
+    /// window (Windows).
+    AccessDenied,
 }
 
 impl Notification {
@@ -47,6 +49,7 @@ impl Notification {
                 format!("Version {version} des SAM Desktop Companion ist verfügbar.").into()
             }
             Self::UpdateNecessary => UPDATE_NECESSARY_TEXT.into(),
+            Self::AccessDenied => "Der SAM Desktop Companion ist nicht mehr verbunden.".into(),
         }
     }
 
@@ -58,18 +61,14 @@ impl Notification {
             Self::SignInEnded if cfg!(windows) => {
                 "Ein Klick öffnet das Fenster, damit du dich neu anmelden kannst."
             }
-            Self::SignInEnded => {
-                "Öffne das Fenster über das Symbol im Infobereich, um dich neu anzumelden."
-            }
+            Self::SignInEnded => "Öffne den SAM Desktop Companion, um dich neu anzumelden.",
             Self::UpdateAvailable(_) if cfg!(windows) => {
                 "Ein Klick öffnet das Fenster, damit du das Update installieren kannst."
             }
-            Self::UpdateAvailable(_) => {
-                "Öffne das Fenster über das Symbol im Infobereich, um das Update zu installieren."
-            }
-            Self::UpdateNecessary => {
+            Self::UpdateAvailable(_) | Self::UpdateNecessary => {
                 "Öffne den SAM Desktop Companion, um das Update zu installieren."
             }
+            Self::AccessDenied => ACCESS_DENIED_TEXT,
         }
     }
 }

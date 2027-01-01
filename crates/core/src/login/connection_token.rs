@@ -8,13 +8,16 @@ use reqwest::header::CONTENT_TYPE;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::oauth::AccessToken;
+use super::oauth::{AccessToken, ErrorBody};
 use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
 use crate::http::read_body;
 use crate::protocol::{CitizenId, ConnectionToken, RuntimeId};
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
+
+/// The error code of the route for a user without access
+const FORBIDDEN: &str = "forbidden";
 
 /// The citizen of the sign-in: the local access layer and the check of a
 /// changed citizen need the citizen id
@@ -68,6 +71,12 @@ enum RouteAnswer {
     Accepted(AcceptedAnswer),
     /// 401: the access token expired, or the sign-in was revoked
     AccessTokenRefused,
+}
+
+/// A proxy in front of SAM can also answer with 403, for example while it
+/// restarts. Only the error code of the route shows that the user has no access.
+fn is_refusal_of_sam(body: &[u8]) -> bool {
+    serde_json::from_slice::<ErrorBody>(body).is_ok_and(|body| body.error == FORBIDDEN)
 }
 
 fn parse_answer(body: &[u8]) -> Option<AcceptedAnswer> {
@@ -176,24 +185,26 @@ impl HttpConnectionTokenSource {
             .await
             .map_err(|_| IdentityError::Temporary)?;
 
-        // 400 (a request that is not valid), 409 and 503 are temporary
         let status = response.status();
-        match status {
-            StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED => return Ok(RouteAnswer::AccessTokenRefused),
-            StatusCode::FORBIDDEN => return Err(IdentityError::AccessDenied),
-            _ => {
-                tracing::info!(
-                    status = status.as_u16(),
-                    "the connection token route refused the request"
-                );
-                return Err(IdentityError::Temporary);
-            }
+        if status == StatusCode::UNAUTHORIZED {
+            return Ok(RouteAnswer::AccessTokenRefused);
         }
 
         let body = read_body(response, MAXIMUM_ANSWER_BYTES)
             .await
             .map_err(|_| IdentityError::Temporary)?;
+        if status == StatusCode::FORBIDDEN && is_refusal_of_sam(&body) {
+            return Err(IdentityError::AccessDenied);
+        }
+        // 400 (a request that is not valid), 409 and 503 are temporary
+        if status != StatusCode::OK {
+            tracing::info!(
+                status = status.as_u16(),
+                "the connection token route refused the request"
+            );
+            return Err(IdentityError::Temporary);
+        }
+
         parse_answer(&body)
             .map(RouteAnswer::Accepted)
             .ok_or_else(|| {
