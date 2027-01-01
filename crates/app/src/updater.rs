@@ -1,5 +1,5 @@
 //! The updates of the program (see `docs/updates.md`): the checks after the
-//! start, every 6 hours, after the close reason "update necessary" of the
+//! start, every 30 minutes, after the close reason "update necessary" of the
 //! relay and after a click, the offer, and the installation after a click.
 //! After the installation, the program quits and starts the new version
 //! (see `Restart`).
@@ -19,7 +19,7 @@ use crate::tokio_bridge;
 /// The check after the start waits, thus it does not make the start slower
 const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckReason {
