@@ -21,6 +21,20 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(10);
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 
+/// The wait after the first failed check. Each more failed check doubles it,
+/// up to `CHECK_INTERVAL`.
+const FAILED_CHECK_DELAY: Duration = Duration::from_secs(60);
+
+/// `failed_check_count`: the failed checks since the last successful check
+fn next_check_delay(failed_check_count: u32) -> Duration {
+    match failed_check_count.checked_sub(1) {
+        None => CHECK_INTERVAL,
+        Some(exponent) => FAILED_CHECK_DELAY
+            .saturating_mul(2_u32.saturating_pow(exponent))
+            .min(CHECK_INTERVAL),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckReason {
     /// The schedule, or the relay refused this version: a failure does not
@@ -64,6 +78,8 @@ pub struct Updater {
     program_file: Option<PathBuf>,
     is_checking: bool,
     is_owner_check: bool,
+    /// Since the last successful check
+    failed_check_count: u32,
     check_result: Option<CheckResult>,
     offer: Option<AvailableUpdate>,
     installation: Installation,
@@ -72,7 +88,8 @@ pub struct Updater {
     is_updated: bool,
     _check_task: Option<Task<()>>,
     _installation_task: Option<Task<()>>,
-    _schedule: Option<Task<()>>,
+    /// The wait for the next check in the background
+    _next_check_task: Option<Task<()>>,
 }
 
 impl EventEmitter<UpdateFound> for Updater {}
@@ -88,33 +105,32 @@ impl Updater {
         if let Some(program_file) = program_file.clone() {
             remove_leftovers(program_file, cx);
         }
-        let schedule = client.is_some().then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(FIRST_CHECK_DELAY).await;
-                loop {
-                    let is_running = this
-                        .update(cx, |updater, cx| updater.check(CheckReason::Background, cx))
-                        .is_ok();
-                    if !is_running {
-                        return;
-                    }
-                    cx.background_executor().timer(CHECK_INTERVAL).await;
-                }
-            })
-        });
-        Self {
+        let mut updater = Self {
             client: client.map(Arc::new),
             program_file,
             is_checking: false,
             is_owner_check: false,
+            failed_check_count: 0,
             check_result: None,
             offer: None,
             installation: Installation::Idle,
             is_updated,
             _check_task: None,
             _installation_task: None,
-            _schedule: schedule,
+            _next_check_task: None,
+        };
+        if updater.looks_for_updates() {
+            updater.schedule_check(FIRST_CHECK_DELAY, cx);
         }
+        updater
+    }
+
+    /// Replaces the wait for the previously scheduled check
+    fn schedule_check(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        self._next_check_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update(cx, |updater, cx| updater.check(CheckReason::Background, cx));
+        }));
     }
 
     /// False in a debug build without the release address of a test
@@ -158,6 +174,8 @@ impl Updater {
             return;
         };
         if self.installation == Installation::Running {
+            // The installation can fail
+            self.schedule_check(CHECK_INTERVAL, cx);
             return;
         }
         if reason == CheckReason::Owner {
@@ -210,6 +228,8 @@ impl Updater {
         };
         self.is_checking = false;
         self.is_owner_check = false;
+        self.failed_check_count = 0;
+        self.schedule_check(next_check_delay(self.failed_check_count), cx);
         match update {
             Some(update) => {
                 let version = update.version;
@@ -233,6 +253,8 @@ impl Updater {
     /// A failed check shows only after a click of the owner
     fn finish_failed_check(&mut self, cx: &mut Context<Self>) {
         self.is_checking = false;
+        self.failed_check_count = self.failed_check_count.saturating_add(1);
+        self.schedule_check(next_check_delay(self.failed_check_count), cx);
         if std::mem::take(&mut self.is_owner_check) {
             self.check_result = Some(CheckResult::Failed);
         }
@@ -343,5 +365,17 @@ impl Restart {
             .lock()
             .ok()
             .and_then(|mut requested| requested.take())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_again_sooner_after_a_failed_check() {
+        let delays =
+            [0, 1, 2, 3, 5, 6, u32::MAX].map(|count| next_check_delay(count).as_secs() / 60);
+        assert_eq!(delays, [30, 1, 2, 4, 16, 30, 30]);
     }
 }

@@ -9,6 +9,7 @@ mod program_file;
 mod tests;
 mod version;
 
+use std::error::Error;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -60,6 +61,15 @@ const MAXIMUM_SIGNATURE_BYTES: usize = 4 * 1024;
 /// For the manifest and its signature, from the start of the connection to
 /// the end of the answer
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The waits before the next attempts of a request. Some networks reset a part
+/// of the connections, and the next attempt succeeds.
+const RETRY_DELAYS: [Duration; 4] = [
+    Duration::from_millis(250),
+    Duration::from_millis(500),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+];
 
 /// For each read
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
@@ -113,6 +123,25 @@ pub enum InstallError {
     NotRead(#[source] io::Error),
     #[error("the program file was not replaced")]
     NotReplaced(#[source] io::Error),
+}
+
+/// Not after a timeout, because the next attempt can take the same time, and
+/// not after an answer that stays the same, for example 404
+fn can_try_again(error: &reqwest::Error) -> bool {
+    !error.is_timeout() && error.status().is_none_or(|status| status.is_server_error())
+}
+
+/// Without the URL: GitHub redirects to an address with a signature
+fn describe(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        description.push_str(": ");
+        description.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    description
 }
 
 /// The client of the releases of the program
@@ -275,19 +304,42 @@ impl UpdateClient {
         Ok(self.client().await?.get(url))
     }
 
+    /// Tries again after a lost connection and after a server error, and logs
+    /// the reason of the last error
+    async fn request(&self, file_name: &str, timeout: Duration) -> Result<Response, CheckError> {
+        let mut retry_delays = RETRY_DELAYS.into_iter();
+        loop {
+            let error = match self
+                .get(file_name)
+                .await?
+                .timeout(timeout)
+                .send()
+                .await
+                .and_then(Response::error_for_status)
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            let retry_delay = if can_try_again(&error) {
+                retry_delays.next()
+            } else {
+                None
+            };
+            let Some(retry_delay) = retry_delay else {
+                let reason = describe(error);
+                tracing::info!(file_name, reason, "the release address gave no file");
+                return Err(CheckError::NotReachable);
+            };
+            tokio::time::sleep(retry_delay).await;
+        }
+    }
+
     async fn get_small_file(
         &self,
         file_name: &str,
         maximum_bytes: usize,
     ) -> Result<Vec<u8>, CheckError> {
-        let response = self
-            .get(file_name)
-            .await?
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await
-            .and_then(Response::error_for_status)
-            .map_err(|_| CheckError::NotReachable)?;
+        let response = self.request(file_name, REQUEST_TIMEOUT).await?;
         read_body(response, maximum_bytes)
             .await
             .map_err(|_| CheckError::NotReachable)
@@ -297,13 +349,12 @@ impl UpdateClient {
     /// `DOWNLOAD_TIMEOUT`
     async fn download(&self, size: u64, output: &mut tokio::fs::File) -> Result<(), InstallError> {
         let mut response = self
-            .get(self.platform.file_name())
-            .await?
-            .timeout(DOWNLOAD_TIMEOUT)
-            .send()
+            .request(self.platform.file_name(), DOWNLOAD_TIMEOUT)
             .await
-            .and_then(Response::error_for_status)
-            .map_err(|_| InstallError::DownloadFailed)?;
+            .map_err(|error| match error {
+                CheckError::NotReachable => InstallError::DownloadFailed,
+                error => error.into(),
+            })?;
         if response
             .content_length()
             .is_some_and(|length| length > size)

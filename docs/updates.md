@@ -65,7 +65,7 @@ The program looks for a new release:
 
 Only release builds look for updates. A debug build looks for updates only with `SAM_DESKTOP_COMPANION_UPDATE_BASE_URL` (see [Configuration](./configuration.md#updates-debug-builds)). A program for a different platform, or with a version that has a pre-release, does not look for updates.
 
-A failed check shows no message, and the next check tries again. The diagnostics log tells the error. Only after a click on "Nach Updates suchen", the tab "Einstellungen" shows "Die Suche nach Updates hat nicht geklappt."
+Each request tries again up to 4 times in about 4 seconds after a lost connection and after a server error, because some networks reset a part of the connections. After a failed check, the next check comes after 1 minute. Each more failed check doubles this time, up to 30 minutes. A failed check shows no message. The diagnostics log tells the reason, without the address of the file. Only after a click on "Nach Updates suchen", the tab "Einstellungen" shows "Die Suche nach Updates hat nicht geklappt."
 
 ## Offer
 
