@@ -177,8 +177,8 @@ struct TokenAnswerBody {
 }
 
 #[derive(Debug, Deserialize)]
-struct ErrorBody {
-    error: String,
+pub(super) struct ErrorBody {
+    pub(super) error: String,
 }
 
 /// A successful answer of the token endpoint. SAM replaces the refresh token
