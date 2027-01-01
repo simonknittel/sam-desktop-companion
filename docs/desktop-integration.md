@@ -15,9 +15,16 @@ Each website can open a link of the scheme, thus a URL only shows the window. It
 - While the option "Beim Schließen im Infobereich weiterlaufen" in the tab "Einstellungen" is on (off by default) and the onboarding is done, closing the window keeps the program in the tray. Else, closing the window quits the program. The menu of the tray icon opens the window and quits the program. A click on the icon opens the window.
 - Without a tray (on Linux: no session bus, or no host of the StatusNotifierItem protocol, for example GNOME without an extension), closing the window quits the program, and the tab "Einstellungen" does not show the option "Beim Schließen im Infobereich weiterlaufen".
 - The first run in the background (the window closes, or a start with the operating system, each while the option is on and the onboarding is done) shows a notification of the operating system, only once: the settings keep its time. A failed notification writes a warning into the diagnostics log, and the next run in the background tries again. On Windows, a click opens the open URL of the URL scheme, thus the window.
-- When the sign-in ends while the window is closed, for example after a sign-out in SAM, a notification tells it, once for each ended sign-in. On Windows, a click opens the open URL of the URL scheme, thus the window with the sign-in.
-- When a check finds a new version while the program runs only in the tray, a notification tells it, once for each version (see [Updates](./updates.md#offer)).
-- When the relay service refuses the version of the program ("update necessary"), a notification tells that an update is necessary, unless the window is active. Thus the owner also sees it with the window behind the game. It comes again at each start until the update. On Windows, a click opens the window with the button of the update.
+- These notifications show only while the window is not active: closed, minimized or behind a different program. Thus the owner also sees them with the window behind the game. On Windows, a click opens the open URL of the URL scheme, thus the window.
+
+  | Event | Number of notifications |
+  | - | - |
+  | The sign-in ends, for example after a sign-out in SAM | One for each ended sign-in |
+  | A check finds a new version (see [Updates](./updates.md#offer)) | One for each version |
+  | The relay service refuses the version of the program ("update necessary") | One for each start, until the update |
+  | The connection ends because the user has no access | One for each ended connection. The program does not connect again by itself. |
+
+  A lost connection shows no notification, because the program connects again. The tray icon and the window show the state.
 - The notifications:
   - Windows: a toast. A program without a package needs an AppUserModelID, thus the program writes the key `HKCU\Software\Classes\AppUserModelId\SAM.DesktopCompanion` (with `.<folder name of the settings folder>` for an address that is not the address of the build) with `DisplayName` and `IconUri`. The icon is the file `notification-icon.png` in the settings folder.
   - Linux: `Notify` of `org.freedesktop.Notifications` on the session bus. A click does nothing.

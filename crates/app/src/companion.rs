@@ -187,9 +187,14 @@ pub struct UpdateNecessary;
 
 impl EventEmitter<UpdateNecessary> for Companion {}
 
-fn is_update_necessary(snapshot: &RuntimeSnapshot) -> bool {
-    snapshot.channel.close_reason
-        == Some(ChannelCloseReason::Relay(RelayCloseReason::UpdateNecessary))
+/// The connection ended because the user has no access. The runtime does not
+/// connect again by itself. Only once for each run of the runtime.
+pub struct AccessDenied;
+
+impl EventEmitter<AccessDenied> for Companion {}
+
+fn is_closed_with(snapshot: &RuntimeSnapshot, reason: RelayCloseReason) -> bool {
+    snapshot.channel.close_reason == Some(ChannelCloseReason::Relay(reason))
 }
 
 /// The companion of the program, for the actions of the tray
@@ -314,7 +319,8 @@ impl Companion {
     /// The relay refused this version, and the note of the close reason
     /// shows it
     pub fn is_update_necessary(&self) -> bool {
-        self.snapshot().is_some_and(is_update_necessary)
+        self.snapshot()
+            .is_some_and(|snapshot| is_closed_with(snapshot, RelayCloseReason::UpdateNecessary))
     }
 
     pub fn preparation_problem(&self) -> Option<PreparationProblem> {
@@ -545,10 +551,15 @@ impl Companion {
         let RuntimeSlot::Ready(runtime) = &mut self.runtime else {
             return;
         };
-        let was_update_necessary = is_update_necessary(&runtime.snapshot);
-        runtime.snapshot = snapshot;
-        if !was_update_necessary && is_update_necessary(&runtime.snapshot) {
+        let previous = std::mem::replace(&mut runtime.snapshot, snapshot);
+        let is_newly_closed_with = |reason| {
+            !is_closed_with(&previous, reason) && is_closed_with(&runtime.snapshot, reason)
+        };
+        if is_newly_closed_with(RelayCloseReason::UpdateNecessary) {
             cx.emit(UpdateNecessary);
+        }
+        if is_newly_closed_with(RelayCloseReason::AccessDenied) {
+            cx.emit(AccessDenied);
         }
         cx.notify();
     }
@@ -796,8 +807,8 @@ impl Companion {
         .detach();
     }
 
-    /// Tells the owner that a new version is available while the window is
-    /// closed, only once for each version
+    /// Tells the owner that a new version is available, only once for each
+    /// version
     pub fn notify_update_available(&mut self, version: ReleaseVersion, cx: &mut Context<Self>) {
         let version_text = version.to_string();
         if self.settings.update_notification_version.as_deref() == Some(version_text.as_str()) {

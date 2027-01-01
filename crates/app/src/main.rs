@@ -41,7 +41,9 @@ use gpui_kit::{
 };
 
 use crate::command_line::{Arguments, ProgramCommand, UPDATED_ARGUMENT};
-use crate::companion::{Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary};
+use crate::companion::{
+    AccessDenied, Companion, GlobalCompanion, ProgramStart, SignInEnded, UpdateNecessary,
+};
 use crate::notification::Notification;
 use crate::tokio_bridge::TokioRuntime;
 use crate::tray::{InstallUpdate, OpenDownloadPage, OpenMainWindow, QuitProgram};
@@ -343,12 +345,18 @@ fn create_update_client() -> Option<UpdateClient> {
     }
 }
 
-/// While the program runs only in the tray, a notification tells the new
-/// version
+/// The active window shows the message itself. Behind the game, or while the
+/// program runs only in the tray, nobody sees it.
+fn notify_without_active_window(notification: Notification, cx: &mut App) {
+    if !is_main_window_active(cx) {
+        companion::companion(cx).update(cx, |companion, cx| companion.notify(notification, cx));
+    }
+}
+
 fn notify_found_update(version: ReleaseVersion, cx: &mut App) {
     // The notification of the necessary update tells it already
     let is_necessary = companion::companion(cx).read(cx).is_update_necessary();
-    if !is_necessary && main_window_handle(cx).is_none() && tray::has_host(cx) {
+    if !is_necessary && !is_main_window_active(cx) {
         companion::companion(cx).update(cx, |companion, cx| {
             companion.notify_update_available(version, cx);
         });
@@ -437,25 +445,19 @@ fn run_program(
     cx.observe(&companion, |_, cx| tray::update(cx)).detach();
     cx.observe(&updater::updater(cx), |_, cx| tray::update(cx))
         .detach();
-    cx.subscribe(&companion, |companion, _: &UpdateNecessary, cx| {
+    cx.subscribe(&companion, |_, _: &UpdateNecessary, cx| {
         updater::updater(cx).update(cx, |updater, cx| {
             updater.check(CheckReason::Background, cx);
         });
-        // The active window shows the note. Behind the game, nobody sees it.
-        if !is_main_window_active(cx) {
-            companion.update(cx, |companion, cx| {
-                companion.notify(Notification::UpdateNecessary, cx);
-            });
-        }
+        notify_without_active_window(Notification::UpdateNecessary, cx);
     })
     .detach();
-    cx.subscribe(&companion, |companion, _: &SignInEnded, cx| {
-        // With an open window, the onboarding shows the sign-in
-        if main_window_handle(cx).is_none() {
-            companion.update(cx, |companion, cx| {
-                companion.notify(Notification::SignInEnded, cx);
-            });
-        }
+    cx.subscribe(&companion, |_, _: &SignInEnded, cx| {
+        notify_without_active_window(Notification::SignInEnded, cx);
+    })
+    .detach();
+    cx.subscribe(&companion, |_, _: &AccessDenied, cx| {
+        notify_without_active_window(Notification::AccessDenied, cx);
     })
     .detach();
     cx.on_window_closed(|cx, window_id| handle_closed_window(window_id, cx))
