@@ -59,7 +59,7 @@ When the secret key is not secret anymore, do the same steps, but remove the old
 The program looks for a new release:
 
 - 10 seconds after the start, thus the check does not make the start slower
-- every 6 hours while it runs
+- every 30 minutes while it runs
 - immediately after the relay closes the connection with the reason "update necessary"
 - after a click on "Nach Updates suchen" in the tab "Einstellungen"
 
