@@ -1,5 +1,5 @@
 //! The WebSocket connection to the relay service: the TCP connection with
-//! "Happy Eyeballs", TLS with the root certificates of the operating system,
+//! "Happy Eyeballs", TLS with the certificate check of the operating system,
 //! the limit of the message size, and a writer task with a timeout for each
 //! write
 
@@ -178,7 +178,7 @@ async fn connect_tcp(relay_url: &RelayUrl) -> Result<TcpStream, OpenSocketError>
 
 /// Opens the connection: TCP, TLS for `wss`, and the WebSocket handshake. The
 /// channel bounds the time with the handshake timeout. A connection to the
-/// local stack (`ws`) does not read the root certificates.
+/// local stack (`ws`) needs no TLS configuration.
 pub(crate) fn open_socket(relay_url: RelayUrl, maximum_message_bytes: usize) -> OpenSocketFuture {
     Box::pin(async move {
         let connector = if relay_url.is_secure() {
@@ -199,7 +199,10 @@ pub(crate) fn open_socket(relay_url: RelayUrl, maximum_message_bytes: usize) -> 
             Some(connector),
         )
         .await
-        .map_err(|_| OpenSocketError::Handshake)?;
+        .map_err(|error| {
+            tracing::info!(%error, "the handshake with the relay service failed");
+            OpenSocketError::Handshake
+        })?;
         Ok(Box::new(socket))
     })
 }

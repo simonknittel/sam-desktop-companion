@@ -34,10 +34,10 @@ minisign-verify = "=0.3.0"
 open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
 regex = "=1.13.2"
 # Without a crypto provider: the client gets the TLS configuration of the
-# channel (ring and the root certificates of the operating system)
+# channel (ring and the certificate check of the operating system)
 reqwest = { version = "=0.13.5", default-features = false, features = ["form", "rustls-no-provider"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "=0.8.5"
+rustls-platform-verifier = "=0.7.1"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 sha2 = "=0.10.9"

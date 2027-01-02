@@ -11,7 +11,7 @@ use url::Url;
 use super::oauth::{AccessToken, ErrorBody};
 use super::session::{AccessTokenError, IdentityCheck, LoginInner};
 use crate::channel::{ConnectionTokenError, ConnectionTokenGrant, ConnectionTokenSource, RelayUrl};
-use crate::http::read_body;
+use crate::http::{describe_error, read_body};
 use crate::protocol::{CitizenId, ConnectionToken, RuntimeId};
 
 const MAXIMUM_ANSWER_BYTES: usize = 16 * 1024;
@@ -183,7 +183,10 @@ impl HttpConnectionTokenSource {
             .body(body)
             .send()
             .await
-            .map_err(|_| IdentityError::Temporary)?;
+            .map_err(|error| {
+                tracing::info!(reason = describe_error(error), "SAM is not reachable");
+                IdentityError::Temporary
+            })?;
 
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
