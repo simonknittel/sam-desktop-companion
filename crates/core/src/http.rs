@@ -1,7 +1,8 @@
-//! The HTTP clients of the program: the requests to SAM and the releases of
-//! the program. The connector of `hyper-util` tries the other address family
-//! 300 milliseconds after the first one ("Happy Eyeballs"), thus a broken IPv6
-//! network does not block a request.
+//! The HTTP clients of the program: the requests to SAM, the handshake of the
+//! relay service and the releases of the program. They use the proxy of the
+//! operating system, like a browser. The connector of `hyper-util` tries the
+//! other address family 300 milliseconds after the first one ("Happy
+//! Eyeballs"), thus a broken IPv6 network does not block a request.
 
 use std::error::Error;
 use std::time::Duration;
