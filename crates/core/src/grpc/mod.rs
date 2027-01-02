@@ -9,9 +9,8 @@
 //! owner (`passphrase`). The runtime applies the game actions with
 //! `TriggerGameAction` (`trigger`).
 
-mod call;
+mod client;
 mod connector;
-mod framing;
 mod game_detection;
 mod passphrase;
 mod trigger;
@@ -133,10 +132,9 @@ pub enum GrpcConnection {
     /// The connector does not try the same passphrase again: it waits for
     /// the next passphrase of the owner.
     PassphraseWrong,
-    /// The framing of a message of the game is not valid: a compressed
-    /// message or a message above the size limit of the framing, for example
-    /// after an update of the game. The connector stopped until the next
-    /// start of the runtime.
+    /// A message of the game is above the size limit, for example after an
+    /// update of the game. The connector stopped until the next start of the
+    /// runtime.
     MessageNotValid,
     /// The connector stopped without a reason, for example after a panic. It
     /// stays stopped until the next start of the runtime.

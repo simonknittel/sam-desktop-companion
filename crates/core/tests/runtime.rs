@@ -641,11 +641,7 @@ impl Drop for FakeGame {
 
 /// One message with the framing of gRPC, not compressed
 fn framed(message: &[u8]) -> Bytes {
-    framed_with_flag(0, message)
-}
-
-fn framed_with_flag(compression_flag: u8, message: &[u8]) -> Bytes {
-    let mut bytes = vec![compression_flag];
+    let mut bytes = vec![0];
     bytes.extend_from_slice(
         &u32::try_from(message.len())
             .expect("a short message")
@@ -854,7 +850,8 @@ async fn serve_telemetry_stream(
     tokio::select! {
         () = send_frames => {}
         () = not_valid_message.notified() => {
-            let _ = stream.send_data(framed_with_flag(1, &[0x08, 0x01]), false);
+            // The start of a message of 16 MiB
+            let _ = stream.send_data(Bytes::from_static(&[0, 1, 0, 0, 0]), false);
             let _ = connection.accept().await;
         }
         _ = connection.accept() => {}
@@ -1892,10 +1889,10 @@ async fn a_stream_without_frames_does_not_announce_the_connector() {
     runtime.handle.quit().await;
 }
 
-/// The connector stops at a message whose framing it cannot read, and
-/// leaves the announcement
+/// The connector stops at a message above its limit, and leaves the
+/// announcement
 #[tokio::test]
-async fn a_compressed_message_stops_the_connector() {
+async fn a_message_that_is_too_long_stops_the_connector() {
     let relay = FakeRelay::start().await;
     let computer = TestComputer::new();
     let game = FakeGame::start(vec![recorded_frame(ON_FOOT_FRAME)], AfterFrames::Repeat).await;

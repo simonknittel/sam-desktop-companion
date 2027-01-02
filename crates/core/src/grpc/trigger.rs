@@ -1,41 +1,25 @@
 //! `TriggerGameAction` of the gRPC interface of the game (see
 //! "TriggerGameAction" in
-//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM). Each
-//! call has its own connection. The wire format of `api.proto` of the
-//! official SDK: the request has the name of the action in field 1 and the
-//! hold time in milliseconds in field 2. The response has the status in
-//! field 1.
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM)
 
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use super::call::{CallError, GrpcStatus, call, connect, grpc_status};
-use super::framing::MessageDecoder;
+use tonic::{Code, Status};
+
+use super::client::{GameClient, TriggerGameActionRequest, is_connection_error};
 use super::passphrase::GameTelemetryPassphrase;
 use crate::protocol::{ActionResult, ActionResultReason};
 
-const TRIGGER_GAME_ACTION_PATH: &str =
-    "/sc.game.telemetry.v1.GameTelemetryService/TriggerGameAction";
-
 /// The status of the response for an applied action
-const STATUS_OK: u64 = 1;
-
-/// The tags of the protobuf wire format: the field number and the wire type
-const ACTION_NAME_TAG: u8 = (1 << 3) | 2;
-const HOLD_MILLISECONDS_TAG: u8 = 2 << 3;
-const STATUS_FIELD_NUMBER: u64 = 1;
-
-const VARINT_WIRE_TYPE: u64 = 0;
-const FIXED_64_WIRE_TYPE: u64 = 1;
-const LENGTH_DELIMITED_WIRE_TYPE: u64 = 2;
-const FIXED_32_WIRE_TYPE: u64 = 5;
+const STATUS_OK: i32 = 1;
 
 /// What a trigger call gave
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TriggerOutcome {
     /// The status of the response. 1 is OK. A response without the field
     /// gives 0.
-    Status(u64),
+    Status(i32),
     /// The game refused the passphrase (`UNAUTHENTICATED`)
     Unauthenticated,
     /// No connection to the game. The game did not get the request.
@@ -50,12 +34,15 @@ pub(crate) enum TriggerOutcome {
 }
 
 impl TriggerOutcome {
-    /// For a gRPC status other than `OK`
-    fn from_grpc_status(grpc_status: GrpcStatus) -> Self {
-        match grpc_status {
-            GrpcStatus::UNAUTHENTICATED => Self::Unauthenticated,
-            GrpcStatus::Code(code) => Self::GrpcStatus(code),
-            GrpcStatus::NotValid => Self::ResponseNotValid,
+    fn from_status(status: &Status) -> Self {
+        if is_connection_error(status) {
+            return Self::NotAnswered;
+        }
+        match status.code() {
+            Code::Unauthenticated => Self::Unauthenticated,
+            // The status of the gRPC client for a response that it cannot read
+            Code::Internal | Code::OutOfRange => Self::ResponseNotValid,
+            code => Self::GrpcStatus(code as u32),
         }
     }
 
@@ -80,68 +67,6 @@ impl TriggerOutcome {
     }
 }
 
-/// The varint of the protobuf wire format
-fn put_varint(bytes: &mut Vec<u8>, mut value: u64) {
-    while value >= 0x80 {
-        // The low 7 bits with the flag of a next byte
-        bytes.push((value & 0x7f) as u8 | 0x80);
-        value >>= 7;
-    }
-    bytes.push(value as u8);
-}
-
-/// The varint at the start of the bytes, and the rest. None for a varint
-/// that is not complete or longer than 10 bytes.
-fn take_varint(bytes: &[u8]) -> Option<(u64, &[u8])> {
-    let mut value = 0u64;
-    for (index, &byte) in bytes.iter().enumerate().take(10) {
-        value |= u64::from(byte & 0x7f) << (7 * index);
-        if byte & 0x80 == 0 {
-            return Some((value, &bytes[index + 1..]));
-        }
-    }
-    None
-}
-
-fn encode_request(action_name: &str, hold_milliseconds: Option<u32>) -> Vec<u8> {
-    let mut message = Vec::with_capacity(action_name.len() + 8);
-    message.push(ACTION_NAME_TAG);
-    put_varint(&mut message, action_name.len() as u64);
-    message.extend_from_slice(action_name.as_bytes());
-    if let Some(hold_milliseconds) = hold_milliseconds {
-        message.push(HOLD_MILLISECONDS_TAG);
-        put_varint(&mut message, u64::from(hold_milliseconds));
-    }
-    message
-}
-
-/// The status in field 1. The other fields, for example a message, are
-/// skipped. None for a message that is not valid.
-fn decode_status(mut message: &[u8]) -> Option<u64> {
-    let mut status = 0;
-    while !message.is_empty() {
-        let (tag, rest) = take_varint(message)?;
-        let (field_number, wire_type) = (tag >> 3, tag & 0x7);
-        message = match wire_type {
-            VARINT_WIRE_TYPE => {
-                let (value, rest) = take_varint(rest)?;
-                if field_number == STATUS_FIELD_NUMBER {
-                    status = value;
-                }
-                rest
-            }
-            FIXED_64_WIRE_TYPE => rest.get(8..)?,
-            LENGTH_DELIMITED_WIRE_TYPE => {
-                let (length, rest) = take_varint(rest)?;
-                rest.get(usize::try_from(length).ok()?..)?
-            }
-            FIXED_32_WIRE_TYPE => rest.get(4..)?,
-            _ => return None,
-        };
-    }
-    Some(status)
-}
-
 /// Triggers the action in the game. `connect_timeout` is for the connection,
 /// `answer_timeout` for the answer after the send.
 pub(crate) async fn trigger_game_action(
@@ -152,8 +77,9 @@ pub(crate) async fn trigger_game_action(
     connect_timeout: Duration,
     answer_timeout: Duration,
 ) -> TriggerOutcome {
-    let connection = match tokio::time::timeout(connect_timeout, connect(address)).await {
-        Ok(Ok(connection)) => connection,
+    let connecting = GameClient::connect(address, passphrase);
+    let client = match tokio::time::timeout(connect_timeout, connecting).await {
+        Ok(Ok(client)) => client,
         Ok(Err(error)) => {
             tracing::debug!(%error, "the trigger of the game action did not connect");
             return TriggerOutcome::NotReached;
@@ -161,69 +87,26 @@ pub(crate) async fn trigger_game_action(
         Err(_) => return TriggerOutcome::NotReached,
     };
 
-    let request = encode_request(action_name, hold_milliseconds);
-    let answer = async {
-        let mut open_call = match call(connection, TRIGGER_GAME_ACTION_PATH, passphrase, &request)
-            .await
-        {
-            Ok(open_call) => open_call,
-            Err(CallError::Refused {
-                grpc_status: Some(grpc_status),
-                ..
-            }) => return TriggerOutcome::from_grpc_status(grpc_status),
-            Err(error) => {
-                tracing::debug!(%error, "the game did not answer the trigger of the game action");
-                return TriggerOutcome::NotAnswered;
-            }
-        };
-
-        let mut decoder = MessageDecoder::default();
-        while let Some(chunk) = open_call.body.data().await {
-            let Ok(chunk) = chunk else {
-                return TriggerOutcome::NotAnswered;
-            };
-            let _ = open_call.body.flow_control().release_capacity(chunk.len());
-            decoder.push(&chunk);
-        }
-        let trailers = match open_call.body.trailers().await {
-            Ok(trailers) => trailers,
-            Err(_) => return TriggerOutcome::NotAnswered,
-        };
-        match trailers.as_ref().and_then(grpc_status) {
-            Some(GrpcStatus::OK) => {}
-            Some(grpc_status) => return TriggerOutcome::from_grpc_status(grpc_status),
-            None => return TriggerOutcome::ResponseNotValid,
-        }
-
-        match decoder.next_message() {
-            Ok(Some(message)) => decode_status(&message)
-                .map_or(TriggerOutcome::ResponseNotValid, TriggerOutcome::Status),
-            Ok(None) | Err(_) => TriggerOutcome::ResponseNotValid,
-        }
+    let request = TriggerGameActionRequest {
+        action_name: action_name.to_owned(),
+        hold_ms: hold_milliseconds,
     };
-    tokio::time::timeout(answer_timeout, answer)
-        .await
-        .unwrap_or(TriggerOutcome::NotAnswered)
+    match tokio::time::timeout(answer_timeout, client.trigger_game_action(request)).await {
+        Ok(Ok(response)) => TriggerOutcome::Status(response.status),
+        Ok(Err(status)) => {
+            tracing::debug!(%status, "the trigger of the game action failed");
+            TriggerOutcome::from_status(&status)
+        }
+        Err(_) => TriggerOutcome::NotAnswered,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TriggerOutcome, decode_status, take_varint};
-    use crate::protocol::ActionResult;
+    use tonic::Status;
 
-    #[test]
-    fn decodes_the_status_and_skips_the_other_fields() {
-        assert_eq!(decode_status(&[0x08, 0x01]), Some(1));
-        assert_eq!(decode_status(&[]), Some(0));
-        // A message in field 2 before the status
-        assert_eq!(
-            decode_status(&[0x12, 0x02, b'o', b'k', 0x08, 0x04]),
-            Some(4)
-        );
-        assert_eq!(decode_status(&[0x08]), None);
-        assert_eq!(decode_status(&[0x12, 0x05, b'o']), None);
-        assert_eq!(take_varint(&[0xff; 11]), None);
-    }
+    use super::TriggerOutcome;
+    use crate::protocol::ActionResult;
 
     #[test]
     fn maps_the_statuses_of_the_game_to_the_reasons_of_the_result() {
@@ -258,5 +141,26 @@ mod tests {
             reason(TriggerOutcome::GrpcStatus(12)).1.as_deref(),
             Some("grpc_status_12")
         );
+    }
+
+    #[test]
+    fn maps_the_grpc_statuses_of_the_game() {
+        for (status, expected) in [
+            (
+                Status::unauthenticated("wrong"),
+                TriggerOutcome::Unauthenticated,
+            ),
+            (Status::unimplemented("old"), TriggerOutcome::GrpcStatus(12)),
+            (
+                Status::internal("not valid"),
+                TriggerOutcome::ResponseNotValid,
+            ),
+            (
+                Status::from_error("the connection failed".into()),
+                TriggerOutcome::NotAnswered,
+            ),
+        ] {
+            assert_eq!(TriggerOutcome::from_status(&status), expected);
+        }
     }
 }

@@ -20,11 +20,9 @@ fancy-regex = "=0.20.2"
 fastrand = "=2.5.0"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "=0.4.3"
-# The client of the gRPC interface of the game: HTTP/2 without TLS
-h2 = "=0.4.20"
 http = "=1.5.0"
 http-body-util = "=0.1.5"
-hyper = { version = "=1.12.0", features = ["http1", "server"] }
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "=0.1.21", features = ["tokio"] }
 keyring-core = "=1.0.1"
 # The signature of the release manifest (docs/updates.md)
@@ -32,10 +30,11 @@ minisign-verify = "=0.3.0"
 # shellexecute-on-windows: ShellExecuteExW, not powershell.exe. Windows
 # looks for powershell.exe in the folder of the program first.
 open = { version = "=5.4.5", features = ["shellexecute-on-windows"] }
+prost = "=0.14.6"
 regex = "=1.13.2"
 # Without a crypto provider: the client gets the TLS configuration of the
 # channel (ring and the certificate check of the operating system)
-reqwest = { version = "=0.13.5", default-features = false, features = ["form", "rustls-no-provider"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["form", "rustls-no-provider", "system-proxy"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = "=0.7.1"
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -44,7 +43,11 @@ sha2 = "=0.10.9"
 subtle = "=2.6.1"
 thiserror = "=2.0.21"
 tokio = { version = "=1.54.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
-tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-native-roots"] }
+# The HTTP client makes the connection (src/channel/socket.rs)
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+# The client of the gRPC interface of the game, without TLS
+tonic = { version = "=0.14.11", default-features = false, features = ["channel"] }
+tonic-prost = "=0.14.11"
 tracing = "=0.1.44"
 tracing-appender = "=0.2.5"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
@@ -60,3 +63,7 @@ windows-native-keyring-store = "=1.1.0"
 # zbus that the other crates of the program already use.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["rt-async-io-crypto-rust"] }
+
+[dev-dependencies]
+# The fake game of the tests
+h2 = "=0.4.20"
