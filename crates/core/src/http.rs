@@ -1,8 +1,10 @@
-//! The HTTP clients of the program: the requests to SAM and the releases of
-//! the program. The connector of `hyper-util` tries the other address family
-//! 300 milliseconds after the first one ("Happy Eyeballs"), thus a broken IPv6
-//! network does not block a request.
+//! The HTTP clients of the program: the requests to SAM, the handshake of the
+//! relay service and the releases of the program. They use the proxy of the
+//! operating system, like a browser. The connector of `hyper-util` tries the
+//! other address family 300 milliseconds after the first one ("Happy
+//! Eyeballs"), thus a broken IPv6 network does not block a request.
 
+use std::error::Error;
 use std::time::Duration;
 
 use reqwest::{Client, ClientBuilder, Response};
@@ -63,6 +65,20 @@ impl HttpClient {
             })
             .await
     }
+}
+
+/// The error with its causes, for the diagnostics log. Without the URL: it can
+/// contain a secret, for example the signature of a download address.
+pub(crate) fn describe_error(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut description = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        description.push_str(": ");
+        description.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    description
 }
 
 /// So that a broken answer cannot fill the memory

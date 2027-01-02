@@ -1,38 +1,34 @@
-//! The WebSocket connection to the relay service: the TCP connection with
-//! "Happy Eyeballs", TLS with the root certificates of the operating system,
-//! the limit of the message size, and a writer task with a timeout for each
-//! write
+//! The WebSocket connection to the relay service: the handshake with the HTTP
+//! client of the program, the limit of the message size, and a writer task
+//! with a timeout for each write
 
-use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::net::SocketAddr;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::stream::{FuturesUnordered, SplitSink, SplitStream};
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
-use tokio::net::TcpStream;
+use reqwest::header::{
+    CONNECTION, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE,
+};
+use reqwest::{StatusCode, Upgraded};
 use tokio::sync::mpsc;
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::http::Uri;
-use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
-use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::tungstenite::handshake::client::generate_key;
+use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use url::Url;
 
+use crate::http::{client_builder, describe_error};
 use crate::protocol::ValueNotValidError;
 use crate::settings::is_loopback_host;
-use crate::tls::{TlsConfigurationError, client_configuration};
 
 /// Longer than a `wss://` URL of a host. The same limit as the browser runtime.
 const MAXIMUM_RELAY_URL_LENGTH: usize = 2_048;
 
-const DEFAULT_WEBSOCKET_PORT: u16 = 80;
-const DEFAULT_SECURE_WEBSOCKET_PORT: u16 = 443;
-
-/// The recommended "Connection Attempt Delay" of RFC 8305
-const CONNECTION_ATTEMPT_DELAY: Duration = Duration::from_millis(250);
-
-pub(crate) type WebSocket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(crate) type WebSocket = WebSocketStream<Upgraded>;
 
 pub(crate) type SocketReader = SplitStream<WebSocket>;
 
@@ -43,10 +39,9 @@ pub(crate) type OpenSocketFuture =
 /// The WebSocket URL of the relay service (`ws` or `wss`)
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelayUrl {
-    uri: Uri,
-    /// Without the brackets of an IPv6 address
-    host: String,
-    port: u16,
+    /// With the scheme `http` or `https`: the handshake is an HTTP request
+    handshake_url: Url,
+    is_secure: bool,
 }
 
 impl RelayUrl {
@@ -56,152 +51,105 @@ impl RelayUrl {
             return Err(not_valid);
         }
 
-        let uri: Uri = text.parse().map_err(|_| not_valid)?;
-        let default_port = match uri.scheme_str() {
-            Some("ws") => DEFAULT_WEBSOCKET_PORT,
-            Some("wss") => DEFAULT_SECURE_WEBSOCKET_PORT,
+        let mut handshake_url = Url::parse(text).map_err(|_| not_valid)?;
+        let (is_secure, scheme) = match handshake_url.scheme() {
+            "ws" => (false, "http"),
+            "wss" => (true, "https"),
             _ => return Err(not_valid),
         };
-        let host = uri.host().ok_or(not_valid)?;
         // The `hello` and the renewals send the connection token, thus a
         // `ws` URL is valid only for the local stack, like the SAM address
         // with `http`
-        if uri.scheme_str() == Some("ws")
-            && !url::Host::parse(host).is_ok_and(|host| is_loopback_host(&host))
+        if !is_secure
+            && !handshake_url
+                .host()
+                .is_some_and(|host| is_loopback_host(&host))
         {
             return Err(not_valid);
         }
-        let host = host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(host)
-            .to_owned();
-        let port = uri.port_u16().unwrap_or(default_port);
+        handshake_url.set_scheme(scheme).map_err(|()| not_valid)?;
 
-        Ok(Self { uri, host, port })
-    }
-
-    fn is_secure(&self) -> bool {
-        self.uri.scheme_str() == Some("wss")
+        Ok(Self {
+            handshake_url,
+            is_secure,
+        })
     }
 }
 
 impl fmt::Debug for RelayUrl {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "RelayUrl({})", self.uri)
+        write!(formatter, "RelayUrl({})", self.handshake_url)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum OpenSocketError {
-    #[error(transparent)]
-    Tls(#[from] TlsConfigurationError),
-    #[error("the TCP connection failed")]
-    TcpConnection,
-    #[error("the WebSocket handshake failed")]
+    #[error("the HTTP client cannot be made")]
+    Client,
+    #[error("the relay service is not reachable")]
+    NotReachable,
+    #[error("the relay service did not accept the WebSocket handshake")]
     Handshake,
 }
 
-/// Alternates the address families, and starts with the family of the first
-/// address of the DNS answer (section 4 of RFC 8305)
-fn interleave_address_families(addresses: Vec<SocketAddr>) -> VecDeque<SocketAddr> {
-    let is_first_family_ipv6 = addresses.first().is_some_and(SocketAddr::is_ipv6);
-    let (first_family, second_family): (Vec<_>, Vec<_>) = addresses
-        .into_iter()
-        .partition(|address| address.is_ipv6() == is_first_family_ipv6);
-
-    let mut first_family = first_family.into_iter();
-    let mut second_family = second_family.into_iter();
-    let mut interleaved = VecDeque::new();
-    loop {
-        match (first_family.next(), second_family.next()) {
-            (None, None) => return interleaved,
-            (first, second) => interleaved.extend(first.into_iter().chain(second)),
-        }
-    }
-}
-
-/// Gives the first TCP connection that succeeds ("Happy Eyeballs", RFC 8305).
-/// The next attempt starts after `CONNECTION_ATTEMPT_DELAY` next to the
-/// running attempts, or at once after a failed attempt.
-///
-/// Reason: on a machine with a broken IPv6 network (for example some WSL2
-/// installations), a connection to an IPv6 address hangs until the timeout
-/// of the operating system, and the DNS answer often gives the IPv6
-/// addresses first. One attempt after the other (`TcpStream::connect` with a
-/// host name) would then wait for each IPv6 address before it tries IPv4.
-/// The handshake timeout of the channel bounds the full time.
-async fn connect_to_first_address(
-    mut addresses: VecDeque<SocketAddr>,
-) -> Result<TcpStream, OpenSocketError> {
-    let mut attempts = FuturesUnordered::new();
-    loop {
-        if attempts.is_empty() {
-            let address = addresses
-                .pop_front()
-                .ok_or(OpenSocketError::TcpConnection)?;
-            attempts.push(TcpStream::connect(address));
-        }
-
-        tokio::select! {
-            Some(result) = attempts.next() => match result {
-                Ok(stream) => return Ok(stream),
-                Err(_) => {
-                    if let Some(address) = addresses.pop_front() {
-                        attempts.push(TcpStream::connect(address));
-                    }
-                }
-            },
-            () = tokio::time::sleep(CONNECTION_ATTEMPT_DELAY), if !addresses.is_empty() => {
-                if let Some(address) = addresses.pop_front() {
-                    attempts.push(TcpStream::connect(address));
-                }
-            }
-            else => return Err(OpenSocketError::TcpConnection),
-        }
-    }
-}
-
-async fn connect_tcp(relay_url: &RelayUrl) -> Result<TcpStream, OpenSocketError> {
-    let addresses = tokio::net::lookup_host((relay_url.host.as_str(), relay_url.port))
-        .await
-        .map_err(|_| OpenSocketError::TcpConnection)?
-        .collect();
-    let stream = connect_to_first_address(interleave_address_families(addresses)).await?;
-    // Without the delay of Nagle's algorithm for the small messages, for
-    // example the heartbeats, like the WebSocket of a browser
-    stream
-        .set_nodelay(true)
-        .map_err(|_| OpenSocketError::TcpConnection)?;
-    Ok(stream)
-}
-
-/// Opens the connection: TCP, TLS for `wss`, and the WebSocket handshake. The
-/// channel bounds the time with the handshake timeout. A connection to the
-/// local stack (`ws`) does not read the root certificates.
+/// Opens the connection with the handshake of RFC 6455. The HTTP client makes
+/// the connection, thus the system proxy and the certificate check are the same
+/// as for the other requests. The channel bounds the time with the handshake
+/// timeout.
 pub(crate) fn open_socket(relay_url: RelayUrl, maximum_message_bytes: usize) -> OpenSocketFuture {
     Box::pin(async move {
-        let connector = if relay_url.is_secure() {
-            Connector::Rustls(client_configuration().await?)
-        } else {
-            Connector::Plain
-        };
+        let mut builder = client_builder()
+            .await
+            .map_err(|_| OpenSocketError::Client)?
+            .redirect(reqwest::redirect::Policy::none());
+        // A proxy gives no tunnel to the local stack
+        if !relay_url.is_secure {
+            builder = builder.no_proxy();
+        }
+        let client = builder.build().map_err(|_| OpenSocketError::Client)?;
+
+        let key = generate_key();
+        let response = client
+            .get(relay_url.handshake_url)
+            .header(CONNECTION, "Upgrade")
+            .header(UPGRADE, "websocket")
+            .header(SEC_WEBSOCKET_VERSION, "13")
+            .header(SEC_WEBSOCKET_KEY, &key)
+            .send()
+            .await
+            .map_err(not_reachable)?;
+        let is_accepted = response.status() == StatusCode::SWITCHING_PROTOCOLS
+            && response
+                .headers()
+                .get(SEC_WEBSOCKET_ACCEPT)
+                .is_some_and(|value| {
+                    value.as_bytes() == derive_accept_key(key.as_bytes()).as_bytes()
+                });
+        if !is_accepted {
+            tracing::info!(
+                status = response.status().as_u16(),
+                "the relay service did not accept the handshake"
+            );
+            return Err(OpenSocketError::Handshake);
+        }
+
         // A larger message from the relay service ends the connection
         let configuration = WebSocketConfig::default()
             .max_message_size(Some(maximum_message_bytes))
             .max_frame_size(Some(maximum_message_bytes));
-
-        let stream = connect_tcp(&relay_url).await?;
-        let (socket, _response) = tokio_tungstenite::client_async_tls_with_config(
-            relay_url.uri,
-            stream,
-            Some(configuration),
-            Some(connector),
-        )
-        .await
-        .map_err(|_| OpenSocketError::Handshake)?;
-        Ok(Box::new(socket))
+        let stream = response.upgrade().await.map_err(not_reachable)?;
+        Ok(Box::new(
+            WebSocketStream::from_raw_socket(stream, Role::Client, Some(configuration)).await,
+        ))
     })
+}
+
+fn not_reachable(error: reqwest::Error) -> OpenSocketError {
+    tracing::info!(
+        reason = describe_error(error),
+        "the relay service is not reachable"
+    );
+    OpenSocketError::NotReachable
 }
 
 /// Sends the messages of one connection in their order, without a wait of
@@ -262,33 +210,5 @@ mod tests {
             assert!(RelayUrl::parse(valid).is_ok(), "{valid}");
         }
         assert!(RelayUrl::parse("ws://relay.example.com/").is_err());
-    }
-
-    /// TEST-NET-1 (RFC 5737): no host answers. A network drops the packets
-    /// (the attempt hangs) or refuses them at once.
-    const ADDRESS_WITHOUT_ANSWER: &str = "192.0.2.1:9";
-
-    #[tokio::test]
-    async fn does_not_wait_for_an_address_that_does_not_answer() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a free port");
-        let address_without_answer: SocketAddr =
-            ADDRESS_WITHOUT_ANSWER.parse().expect("a valid address");
-        let addresses = VecDeque::from([
-            address_without_answer,
-            listener.local_addr().expect("a local address"),
-        ]);
-
-        // Far below the connection timeout of the operating systems
-        let stream =
-            tokio::time::timeout(Duration::from_secs(2), connect_to_first_address(addresses))
-                .await
-                .expect("a connection in time")
-                .expect("a connection");
-        assert_eq!(
-            stream.peer_addr().expect("a peer address"),
-            listener.local_addr().expect("a local address")
-        );
     }
 }

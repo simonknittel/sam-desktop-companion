@@ -1,25 +1,23 @@
-//! The task of the connector: the client of `TelemetryStream` with HTTP/2
-//! without TLS (prior knowledge), as
-//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM
-//! describes. The game has no reflection, thus the client sends the fixed path
-//! with an empty request message and the passphrase. The connector does not
-//! decode the messages: it gives each message as a frame to the runtime.
+//! The task of the connector: reads `TelemetryStream` (see
+//! `docs/architecture/remote-control-program/grpc-interface.md` of SAM). It
+//! does not decode the messages: it gives each message as a frame to the
+//! runtime.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
+use tonic::codec::Streaming;
+use tonic::{Code, Status};
 
-use super::call::{CallError, GrpcStatus, OpenCall, call, connect, grpc_status};
-use super::framing::MessageDecoder;
+use super::client::{GameClient, is_connection_error};
 use super::game_detection::{DetectedGame, GameFinder};
 use super::passphrase::GameTelemetryPassphrase;
 use super::{GrpcConnection, GrpcConnectorState, GrpcTimings};
 use crate::abort_on_drop::AbortOnDrop;
 use crate::channel::ObservedGrpcFrame;
-
-const TELEMETRY_STREAM_PATH: &str = "/sc.game.telemetry.v1.GameTelemetryService/TelemetryStream";
 
 /// The passphrase of the runtime. None: the owner did not give one. Each
 /// send, also of the same value, starts a new try at once.
@@ -60,8 +58,7 @@ enum StreamEnd {
     NotReached,
     /// The stream ended after one or more valid frames
     Ended,
-    /// The framing of a message is not valid: a compressed message, or a
-    /// message above 1 MiB (see `framing.rs`)
+    /// A message is above 1 MiB (see `client.rs`)
     MessageNotValid,
     /// The game refused the passphrase (`UNAUTHENTICATED`)
     PassphraseWrong,
@@ -74,13 +71,22 @@ enum StreamEnd {
     PassphraseChanged,
 }
 
-/// The end of a stream that the game refused before its first frame
-fn refused_end(grpc_status: Option<GrpcStatus>) -> StreamEnd {
-    match grpc_status {
-        Some(GrpcStatus::UNAUTHENTICATED) => StreamEnd::PassphraseWrong,
-        Some(GrpcStatus::RESOURCE_EXHAUSTED) => StreamEnd::Throttled,
-        Some(GrpcStatus::UNAVAILABLE) => StreamEnd::GameWithoutPassphrase,
-        _ => StreamEnd::NotReached,
+impl StreamEnd {
+    /// `has_frames`: the stream gave one or more valid frames
+    fn from_status(status: &Status, has_frames: bool) -> Self {
+        let code = if is_connection_error(status) {
+            None
+        } else {
+            Some(status.code())
+        };
+        match code {
+            Some(Code::OutOfRange) => Self::MessageNotValid,
+            Some(Code::Unauthenticated) => Self::PassphraseWrong,
+            _ if has_frames => Self::Ended,
+            Some(Code::ResourceExhausted) => Self::Throttled,
+            Some(Code::Unavailable) => Self::GameWithoutPassphrase,
+            _ => Self::NotReached,
+        }
     }
 }
 
@@ -116,8 +122,8 @@ async fn wait_for_passphrase(passphrase: &mut PassphraseReceiver) -> bool {
 
 /// One try after the start delay of `GrpcTimings`, then the cycle of the
 /// tries: the delay before each try doubles up to its maximum. The end of a
-/// connection starts the cycle again. Only a message whose framing is not
-/// valid ends the task.
+/// connection starts the cycle again. Only a message that is too long ends
+/// the task.
 ///
 /// The connector does not try without a passphrase, and after a refused
 /// passphrase it does not try the same passphrase again: it waits for the
@@ -222,19 +228,18 @@ async fn run(
     }
 }
 
+/// None: the game is not reachable
 async fn open_stream(
     game: &DetectedGame,
     passphrase: &GameTelemetryPassphrase,
-) -> Result<OpenCall, CallError> {
-    let connection = connect(game.address).await?;
-    // The request message is empty
-    call(connection, TELEMETRY_STREAM_PATH, passphrase, &[]).await
-}
-
-/// The data of the stream, or the end of the stream
-enum StreamData {
-    Chunk(bytes::Bytes),
-    End(Option<StreamEnd>),
+) -> Option<Result<Streaming<Bytes>, Status>> {
+    match GameClient::connect(game.address, passphrase).await {
+        Ok(client) => Some(client.telemetry_stream().await),
+        Err(error) => {
+            tracing::debug!(%error, "the gRPC connector did not connect to the game");
+            None
+        }
+    }
 }
 
 async fn read_stream(
@@ -249,97 +254,59 @@ async fn read_stream(
         Ok(()) = passphrase_changes.changed() => return StreamEnd::PassphraseChanged,
     };
     let mut stream = match open {
-        Ok(Ok(stream)) => stream,
-        Ok(Err(error)) => {
-            tracing::debug!(%error, "the gRPC connector did not open the stream");
-            let grpc_status = match error {
-                CallError::Refused { grpc_status, .. } => grpc_status,
-                _ => None,
-            };
-            return refused_end(grpc_status);
+        Ok(Some(Ok(stream))) => stream,
+        Ok(Some(Err(status))) => {
+            tracing::debug!(%status, "the gRPC connector did not open the stream");
+            return StreamEnd::from_status(&status, false);
         }
-        Err(_) => return StreamEnd::NotReached,
+        Ok(None) | Err(_) => return StreamEnd::NotReached,
     };
     let context = Arc::new(game.context.clone());
     // The connector is connected to the game only with the first valid
     // message
     let mut has_frames = false;
-    let mut decoder = MessageDecoder::default();
-    let end = loop {
-        let data = tokio::select! {
-            data = tokio::time::timeout(timings.idle_timeout, stream.body.data()) => match data {
-                Ok(Some(Ok(chunk))) => StreamData::Chunk(chunk),
-                Ok(Some(Err(error))) => {
-                    tracing::debug!(%error, "the stream of the gRPC interface failed");
-                    StreamData::End(None)
-                }
-                Ok(None) => match stream.body.trailers().await {
-                    Ok(Some(trailers)) => {
-                        let grpc_status = grpc_status(&trailers);
-                        tracing::info!(?grpc_status, "the game ended the stream");
-                        StreamData::End(match grpc_status {
-                            Some(GrpcStatus::UNAUTHENTICATED) => Some(StreamEnd::PassphraseWrong),
-                            _ if !has_frames => Some(refused_end(grpc_status)),
-                            _ => None,
-                        })
-                    }
-                    _ => StreamData::End(None),
-                },
-                Err(_) => {
-                    tracing::info!("the stream of the gRPC interface sent no data in time");
-                    StreamData::End(None)
-                }
-            },
-            Ok(()) = passphrase_changes.changed() => {
-                StreamData::End(Some(StreamEnd::PassphraseChanged))
+    loop {
+        let message = tokio::select! {
+            message = tokio::time::timeout(timings.idle_timeout, stream.message()) => message,
+            Ok(()) = passphrase_changes.changed() => return StreamEnd::PassphraseChanged,
+        };
+        let bytes = match message {
+            Ok(Ok(Some(bytes))) => bytes,
+            Ok(Err(status)) => {
+                tracing::info!(%status, "the stream of the gRPC interface failed");
+                return StreamEnd::from_status(&status, has_frames);
+            }
+            Ok(Ok(None)) => {
+                tracing::info!("the game ended the stream");
+                break;
+            }
+            Err(_) => {
+                tracing::info!("the stream of the gRPC interface sent no data in time");
+                break;
             }
         };
-        let chunk = match data {
-            StreamData::Chunk(chunk) => chunk,
-            StreamData::End(end) => break end,
-        };
-        // The game sends the next data only after the client releases the
-        // window of the flow control
-        let _ = stream.body.flow_control().release_capacity(chunk.len());
-        let received_at = Instant::now();
-        decoder.push(&chunk);
-
-        let mut messages = Vec::new();
-        let decode_error = loop {
-            match decoder.next_message() {
-                Ok(Some(message)) => messages.push(message),
-                Ok(None) => break None,
-                Err(error) => break Some(error),
-            }
-        };
-        for message in messages {
-            if !has_frames {
-                has_frames = true;
-                tracing::info!("the gRPC connector is connected to the game");
-                output.state.send_modify(|current| {
-                    current.connection = GrpcConnection::Connected;
-                    current.connected_address = Some(game.address);
-                });
-            }
-            let frame = ObservedGrpcFrame {
-                game: Arc::clone(&context),
-                bytes: message,
-                received_at,
-            };
-            if output.frames.send(frame).await.is_err() {
-                return StreamEnd::Ended;
-            }
+        if !has_frames {
+            has_frames = true;
+            tracing::info!("the gRPC connector is connected to the game");
+            output.state.send_modify(|current| {
+                current.connection = GrpcConnection::Connected;
+                current.connected_address = Some(game.address);
+            });
         }
-        if let Some(error) = decode_error {
-            tracing::warn!(%error, "a message of the gRPC interface is not valid");
-            break Some(StreamEnd::MessageNotValid);
+        let frame = ObservedGrpcFrame {
+            game: Arc::clone(&context),
+            bytes,
+            received_at: Instant::now(),
+        };
+        if output.frames.send(frame).await.is_err() {
+            return StreamEnd::Ended;
         }
-    };
+    }
 
-    match end {
-        Some(end) => end,
-        None if has_frames => StreamEnd::Ended,
-        None => StreamEnd::NotReached,
+    if has_frames {
+        StreamEnd::Ended
+    } else {
+        StreamEnd::NotReached
     }
 }
 

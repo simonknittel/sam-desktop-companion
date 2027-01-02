@@ -12,7 +12,7 @@ use url::Url;
 use super::definitions::LoginDefinitions;
 use super::pkce::AuthorizationSecrets;
 use super::redirect::AuthorizationCode;
-use crate::http::{HttpClient, HttpError, read_body};
+use crate::http::{HttpClient, HttpError, describe_error, read_body};
 use crate::settings::SamAddress;
 
 const MAXIMUM_METADATA_BYTES: usize = 64 * 1024;
@@ -190,17 +190,18 @@ pub(crate) struct TokenAnswer {
     pub expires_in: Duration,
 }
 
+fn not_reachable(error: reqwest::Error) -> SamRequestError {
+    tracing::info!(reason = describe_error(error), "SAM is not reachable");
+    SamRequestError::NotReachable
+}
+
 async fn get_json<Document: DeserializeOwned>(
     http: &Client,
     url: Url,
 ) -> Result<Document, SamRequestError> {
     // The path tells which document failed. It contains no personal data.
     let path = url.path().to_owned();
-    let response = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| SamRequestError::NotReachable)?;
+    let response = http.get(url).send().await.map_err(not_reachable)?;
     match response.status() {
         StatusCode::OK => {}
         StatusCode::SERVICE_UNAVAILABLE => return Err(SamRequestError::TemporarilyUnavailable),
@@ -347,7 +348,7 @@ async fn request_tokens(
         .form(form)
         .send()
         .await
-        .map_err(|_| SamRequestError::NotReachable)?;
+        .map_err(not_reachable)?;
     read_token_answer(response, client).await
 }
 
@@ -415,7 +416,7 @@ pub(crate) async fn revoke(
         ])
         .send()
         .await
-        .map_err(|_| SamRequestError::NotReachable)?;
+        .map_err(not_reachable)?;
     match response.status() {
         StatusCode::OK => Ok(()),
         StatusCode::SERVICE_UNAVAILABLE => Err(SamRequestError::TemporarilyUnavailable),

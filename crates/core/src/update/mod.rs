@@ -9,7 +9,6 @@ mod program_file;
 mod tests;
 mod version;
 
-use std::error::Error;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -23,7 +22,7 @@ pub use manifest::{AvailableUpdate, KeyNotValidError, ManifestError};
 pub use program_file::remove_leftover_files;
 pub use version::ReleaseVersion;
 
-use crate::http::{client_builder, read_body};
+use crate::http::{client_builder, describe_error, read_body};
 use manifest::{Platform, ReleaseFile, TrustedKeys, read_manifest};
 #[cfg(not(windows))]
 use program_file::copy_permissions;
@@ -129,19 +128,6 @@ pub enum InstallError {
 /// not after an answer that stays the same, for example 404
 fn can_try_again(error: &reqwest::Error) -> bool {
     !error.is_timeout() && error.status().is_none_or(|status| status.is_server_error())
-}
-
-/// Without the URL: GitHub redirects to an address with a signature
-fn describe(error: reqwest::Error) -> String {
-    let error = error.without_url();
-    let mut description = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        description.push_str(": ");
-        description.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    description
 }
 
 /// The client of the releases of the program
@@ -326,7 +312,7 @@ impl UpdateClient {
                 None
             };
             let Some(retry_delay) = retry_delay else {
-                let reason = describe(error);
+                let reason = describe_error(error);
                 tracing::info!(file_name, reason, "the release address gave no file");
                 return Err(CheckError::NotReachable);
             };

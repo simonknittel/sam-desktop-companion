@@ -225,7 +225,7 @@ pub enum ActionResultReason {
     HoldNotAllowed,
     Filtered,
     /// A different status of `TriggerGameAction`: `status_<status>`
-    GameStatus(u64),
+    GameStatus(i32),
     /// A gRPC status other than `OK` of the call: `grpc_status_<status>`
     GrpcStatus(u32),
 }
